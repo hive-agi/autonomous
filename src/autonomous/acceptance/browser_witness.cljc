@@ -1,10 +1,11 @@
 (ns autonomous.acceptance.browser-witness
-  "Adapt one run-bound hive-cljs browser capture to Autonomous observations.
+  "Adapt trusted structured browser witnesses from a Hive CLJS RunReport to Autonomous observations.
 
-   This namespace has no hive-cljs dependency. The host that owns the browser
-   injects a capture function and the pure hive-cljs.network/judge function.
-   The latter is called on the raw arm and raw events for this step; a verdict
-   already produced by a runner is deliberately ignored."
+   This namespace has no hive-cljs dependency. The host supplies a capture
+   function that projects report witnesses and binds them to the explicit
+   Autonomous run id for the same host invocation, because a Hive CLJS
+   RunReport carries no Autonomous run id. The adapter forwards raw request
+   values; Autonomous evaluates them against the declared expectation."
   (:require [autonomous.domain.answer :as answer]))
 
 (def capability :cap/browser)
@@ -78,6 +79,40 @@
       (process-snapshot run-id checked allowed snapshot))))
 
 (def ^:private network-obligations #{:dispatched :route-answered})
+
+(defn report-capture
+  "Project one Hive CLJS RunReport into the capture envelope consumed by adapter.
+
+   linked-checks maps Autonomous obligations to caller-selected check ids. Only
+   supported network obligations and unique report matches are linked. Missing
+   or duplicated matches are omitted, never represented as an absence witness.
+   The host witness record is retained unchanged."
+  [run-id linked-checks report]
+  (let [steps (:run/steps report)
+        linked-counts (frequencies (vals linked-checks))
+        available? (sequential? steps)
+        witnesses
+        (reduce-kv
+         (fn [out obligation check-id]
+           (if (or (not (contains? network-obligations obligation))
+                   (nil? check-id)
+                   (not= 1 (get linked-counts check-id))
+                   (not available?))
+             out
+             (let [matches (into []
+                                 (keep (fn [step]
+                                         (let [witness (:step/witness step)]
+                                           (when (= check-id (:witness/check-id witness))
+                                             witness))))
+                                 steps)]
+               (if (= 1 (count matches))
+                 (assoc out obligation (first matches))
+                 out))))
+         {}
+         linked-checks)]
+    {:run/id run-id
+     :available? available?
+     :witnesses witnesses}))
 
 (defn adapter
   "Create an Autonomous browser-network adapter from injected host ports.

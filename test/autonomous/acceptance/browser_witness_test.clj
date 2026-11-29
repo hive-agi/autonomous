@@ -17,6 +17,48 @@
 (defn- invoke [adapter checked]
   ((:adapter/observe adapter) op {:run/id run-id :step/checked checked}))
 
+(deftest run-report-witness-links-to-autonomous-check-through-adapter
+  (let [request {:request/method :post :request/origin "https://office.test"
+                 :request/path "/api/groups" :request/status 201
+                 :request/correlation 51}
+        witness {:witness/check-id :check/save
+                 :witness/source :browser
+                 :witness/capture {:visited 1 :matching 1 :dropped 0}
+                 :witness/request request
+                 :witness/details {:console-errors []}}
+        envelope (browser/report-capture run-id {obligation :check/save}
+                                         {:run/steps [{:step/id :step/save
+                                                       :step/witness witness}]})
+        adapter (adapter-for (fn [_] envelope))
+        result (invoke adapter #{obligation})
+        observed (first (:ok result))]
+    (is (= {:run/id run-id :available? true
+            :witnesses {obligation witness}}
+           envelope))
+    (is (= obligation (:observed/obligation observed)))
+    (is (= request (get-in observed [:observed/value :browser/request])))
+    (is (= {:console-errors []}
+           (get-in envelope [:witnesses obligation :witness/details])))))
+
+(deftest missing-or-duplicated-report-check-id-is-not-an-absence-witness
+  (let [witness (fn [check-id]
+                  {:witness/check-id check-id
+                   :witness/source :browser
+                   :witness/capture {:visited 0 :matching 0 :dropped 0}})
+        missing (browser/report-capture run-id {obligation :check/save}
+                                        {:run/steps [{:step/witness
+                                                      (witness :other/check)}]})
+        duplicated (browser/report-capture run-id {obligation :check/save}
+                                           {:run/steps [{:step/witness
+                                                         (witness :check/save)}
+                                                        {:step/witness
+                                                         (witness :check/save)}]})]
+    (is (:available? missing))
+    (is (not (contains? (:witnesses missing) obligation)))
+    (is (:available? duplicated))
+    (is (not (contains? (:witnesses duplicated) obligation)))
+    (is (empty? (:ok (invoke (adapter-for (fn [_] duplicated)) #{obligation}))))))
+
 (deftest the-browser-observation-preserves-raw-request-identity
   (let [captured (atom nil)
         request {:request/method :post
