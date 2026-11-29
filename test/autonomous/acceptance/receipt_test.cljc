@@ -27,6 +27,7 @@
             [autonomous.acceptance.plan :as plan]
             [autonomous.acceptance.planos-fixture :as fx]
             [autonomous.acceptance.receipt :as receipt]
+            [autonomous.acceptance.wire :as awire]
             [autonomous.domain.answer :as answer]
             [autonomous.domain.wire :as wire]
             [clojure.test :refer [deftest is testing]]))
@@ -754,3 +755,120 @@
             (wire/print-edn (receipt/canonical (array-map :c 3 :b 2 :a 1)))))))
   (testing "and the same declaration always yields the same pin"
     (is (receipt/same-pin? (receipt/pin (own-plan)) (receipt/pin (own-plan))))))
+
+;; =============================================================================
+;; ONE host-neutral wrapper carries the compiler's concrete pins into BOTH
+;; the receipt and the replay
+;; =============================================================================
+
+(def ^:private pinned-wire
+  "The wire a compile is pinned to, as PROJECTED data.
+
+   Built with `wire/inventory` from a spec map rather than read off disk, so
+   this proof needs no JVM file access: it is the same host-neutral wrapper a
+   ClojureWasm or ClojureScript host would run. `plan-artifact-test` already
+   proves the JVM intake reads the REAL released artifact; this proves the
+   wrapper does not drop what that intake projected."
+  (awire/inventory
+   {:domain/id      :svc/v1
+    :domain/version "0.3.0"
+    :metadata       {:source      :protobuf
+                     :proto/files ["svc/v1/svc.proto"]}
+    :operations     {:svc/create-thing {:operation/input :svc/Thing}
+                     :svc/delete-thing {:operation/input :svc/Id}}}))
+
+(def ^:private pinned-authority
+  "An authz-contract projection, as data.
+
+   Not a grants table: `escritorio` holds WRITE_THING because the projection's
+   own composite says so, and READ_THING is atomic yet absent from that
+   composite, which is what makes a capability check mean something."
+  {:registry-version    "1.27.0"
+   :schema-version      "1.0"
+   :atomic-capabilities #{"WRITE_THING" "READ_THING"}
+   :composites          {"escritorio" ["WRITE_THING" "funcionario"]}})
+
+(defn- anchored-workflow
+  "`own-workflow` with BOTH anchors attached and a step DECLARING the capability
+   it needs, so the compile is gated on wire membership and on the projection
+   and not merely on the app declaration."
+  [wire* authority*]
+  (-> own-workflow
+      (update :workflow/context assoc :wire wire* :authority authority*)
+      (assoc-in [:workflow/cases 0 :case/steps 0 :step/binding :binding/authority]
+                {:authority/persona    :escritorio
+                 :authority/capability :perm/WRITE_THING})
+      (assoc :workflow/id :wf/svc-pinned)))
+
+(deftest the-one-wrapper-carries-the-compilers-pins-into-receipt-and-replay
+  (let [a (plan/generate (anchored-workflow pinned-wire pinned-authority))]
+    (is (answer/ok? a) (str "the anchored compile refused: " (pr-str (:error a))))
+    (let [p       (:ok a)
+          anchors (:plan/anchors p)]
+      (testing "the compiler projects both anchors by identity, apart"
+        (is (= :svc/v1 (get-in anchors [:wire :wire/id])))
+        (is (= "0.3.0" (get-in anchors [:wire :wire/version])))
+        (is (= :domain-spec/edn (get-in anchors [:wire :wire/format])))
+        (is (= :authz/contract (get-in anchors [:authority :authority/id])))
+        (is (= "1.27.0" (get-in anchors [:authority :authority/version])))
+        (is (not= (get-in anchors [:wire :wire/version])
+                  (get-in anchors [:authority :authority/version]))
+            "a wire change must not look like an authority change"))
+
+      (testing "the anchors GATE the compile: an undeclared operation is refused"
+        (let [r (plan/generate
+                 (assoc-in (anchored-workflow pinned-wire pinned-authority)
+                           [:workflow/cases 0 :case/steps 1 :step/binding
+                            :binding/contract :contract/operation]
+                           :svc/drop-thing))]
+          (is (= :wire-operation-undeclared (answer/outcome r)))
+          (is (= :svc/drop-thing (get-in r [:error :data :want])))
+          (is (= :svc/v1 (get-in r [:error :data :wire :wire/id]))
+              "the refusal names the artifact it actually read")))
+
+      (testing "and a withheld capability is refused, not assumed"
+        (let [r (plan/generate
+                 (assoc-in (anchored-workflow pinned-wire pinned-authority)
+                           [:workflow/cases 0 :case/steps 0 :step/binding
+                            :binding/authority :authority/capability]
+                           :perm/READ_THING))]
+          (is (= :authority-refused (answer/outcome r))
+              "READ_THING is atomic but not in escritorio's composite")))
+
+      (testing "the wrapper seals the SAME concrete pins into the receipt"
+        (let [{:keys [answer]} (execute p :case/svc-write {:run-id "run-pinned"})
+              r  (:ok answer)]
+          (is (answer/ok? answer) (str "the run refused: " (pr-str (:error answer))))
+          (is (= :passed (:receipt/verdict r)))
+          (let [rp (:receipt/pin r)]
+            (testing "the receipt pins the canonical plan, anchors included"
+              (is (= anchors (get-in rp [:pin/plan :plan/anchors]))
+                  "the exact anchors the compiler projected survive into the pin")
+              (is (= :svc/v1 (get-in rp [:pin/plan :plan/anchors :wire :wire/id])))
+              (is (= "0.3.0" (get-in rp [:pin/plan :plan/anchors :wire :wire/version])))
+              (is (= "1.27.0"
+                     (get-in rp [:pin/plan :plan/anchors :authority :authority/version]))))
+
+            (testing "replay accepts it against its own pin, with no adapter call"
+              (let [rr (receipt/replay {:diagnosis reference-diagnosis} r {:pin rp})]
+                (is (answer/ok? rr) (str "replay refused: " (pr-str (:error rr))))
+                (is (= :passed (:replay/verdict (:ok rr))))
+                (is (true? (:replay/agrees? (:ok rr))))))
+
+            (testing "and refuses a receipt written against ANOTHER authority edition"
+              (let [drifted (receipt/pin
+                             (assoc-in p [:plan/anchors :authority :authority/version]
+                                       "1.28.0"))
+                    rr      (receipt/replay {:diagnosis reference-diagnosis}
+                                            r {:pin drifted})]
+                (is (= :pin-mismatch (answer/outcome rr)))
+                (is (not= (:pin/plan-digest drifted) (:pin/plan-digest rp))
+                    "the label differs too, but the canonical plan is what decides")))
+
+            (testing "and refuses one written against ANOTHER wire"
+              (let [drifted (receipt/pin
+                             (assoc-in p [:plan/anchors :wire :wire/version] "0.4.0"))]
+                (is (= :pin-mismatch
+                       (answer/outcome (receipt/replay
+                                        {:diagnosis reference-diagnosis} r {:pin drifted})))
+                    "a wire drift is caught at replay, not silently re-baselined")))))))))
