@@ -8,10 +8,8 @@
    shape the wrapper produces is the shape `hive-test.evidence/diagnose`
    actually reads.
 
-   This namespace closes that gap and nothing else. `hive-test.evidence` is
-   loaded from SOURCE through an extra path on the CLI (`-Sdeps
-   :paths`, no declared dependency), so the real function is exercised while
-   `autonomous` still declares no unreleased coordinate.
+   The test alias pins the actual Hive Test evidence provider. The production
+   Autonomous classpath has no dependency on that provider.
 
    What is shown here, once, on a service-only case:
 
