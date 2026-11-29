@@ -98,7 +98,10 @@
                                                       :check/expect     (get c :check/expect
                                                                             (get expects obligation))}
                                                (contains? c :check/readback)
-                                               (assoc :check/readback (:check/readback c)))))
+                                               (assoc :check/readback (:check/readback c))
+
+                                               (contains? c :check/fixture)
+                                               (assoc :check/fixture (:check/fixture c)))))
                                          (or (mapcat :checks steps) []))
                      :case/intent  (:case/intent case)})))))
 

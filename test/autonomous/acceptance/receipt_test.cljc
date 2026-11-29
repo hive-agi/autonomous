@@ -864,6 +864,26 @@
                  :authority/capability :perm/WRITE_THING})
       (assoc :workflow/id :wf/svc-pinned)))
 
+(deftest the-workflow-can-pin-a-fixture-readiness-check
+  (let [pin {:fixture/id "service-test"
+             :fixture/fingerprint (str "sha256:" (apply str (repeat 64 "a")))
+             :fixture/services ["api"]}
+        check {:check/obligation :fixture-ready :check/step "create"
+               :check/expect {:expect/ready true} :check/fixture pin}
+        workflow (update-in own-workflow [:workflow/cases 0 :case/steps 0 :checks] conj check)
+        compiled (:ok (plan/generate workflow))
+        case-id (get-in compiled [:plan/cases 0 :case/id])
+        gate (some #(when (= :fixture-ready (:check/obligation %)) %)
+                   (:ok (receipt/checks-of compiled case-id)))]
+    (is (= :infrastructure (:check/layer gate)))
+    (is (= #{:harness} (:check/sources gate)))
+    (is (= pin (:check/fixture gate)))
+    (let [bad (update-in compiled [:plan/cases 0 :case/checks]
+                         #(mapv (fn [row] (if (= :fixture-ready (:check/obligation row))
+                                           (assoc row :check/fixture "unbound")
+                                           row)) %))]
+      (is (= :invalid-fixture-check (answer/outcome (receipt/checks-of bad case-id)))))))
+
 (deftest the-one-wrapper-carries-the-compilers-pins-into-receipt-and-replay
   (let [a (plan/generate (anchored-workflow pinned-wire pinned-authority))]
     (is (answer/ok? a) (str "the anchored compile refused: " (pr-str (:error a))))

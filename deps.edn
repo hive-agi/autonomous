@@ -113,6 +113,14 @@
   {:extra-paths ["test-planos-denial-model"]
    :main-opts ["-m" "kaocha.runner" "--config-file" "tests-planos-denial-model.edn"]}
 
+  ;; Supply the Hive Test and Hive Compose providers on this isolated basis.
+  :fixture-readiness-test
+  {:extra-paths ["test" "test-fixture-readiness"]
+   :extra-deps {lambdaisland/kaocha {:mvn/version "1.91.1392"}
+                io.github.hive-agi/hive-acceptance-replay-preview
+                {:local/root "hive/acceptance-replay-preview"}}
+   :main-opts ["-m" "kaocha.runner" "--config-file" "tests-fixture-readiness.edn"]}
+
   ;; Supply the Hive Test and Hive Datahike providers on this isolated basis.
   :datahike-evidence-test
   {:extra-paths ["test" "test-datahike"]
