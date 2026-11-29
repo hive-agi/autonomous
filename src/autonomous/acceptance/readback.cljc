@@ -12,16 +12,21 @@
   (= :before-action (:readback/record-source target)))
 
 (defn- has-target? [target]
-  (case (:readback/record-source target)
-    :browser-response (not-any? #(contains? target %) [:readback/record-id :readback/version])
-    :before-action (and (some? (:readback/record-id target))
-                        (not (contains? target :readback/version)))
-    nil (and (some? (:readback/record-id target)) (some? (:readback/version target)))
-    false))
+  (let [{:readback/keys [record-source version-precision]} target]
+    (and (or (nil? version-precision)
+             (and (= :browser-response record-source) (= :microseconds version-precision)))
+         (case record-source
+           :browser-response (not-any? #(contains? target %) [:readback/record-id :readback/version])
+           :before-action (and (some? (:readback/record-id target))
+                               (not (contains? target :readback/version)))
+           nil (and (some? (:readback/record-id target)) (some? (:readback/version target)))
+           false))))
 
 (defn target?
   "A joined read requires a concrete route and one record identity source.
-   The record can be declared, projected from a response, or read before dispatch."
+   The record can be declared, projected from a response, or read before dispatch.
+   Response targets may declare :readback/version-precision :microseconds for
+   a storage driver that discards nanoseconds below one microsecond."
   [target route]
   (let [request (:readback/request target)]
     (and (map? target)
@@ -32,6 +37,23 @@
             [(:request/method request) (:request/path request)])
          (has-target? target))))
 
+(defn- timestamp-parts [version]
+  (when (string? version)
+    (next (re-matches #"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]{1,9}))?Z"
+                      version))))
+
+(defn- microsecond-key [[second fraction]]
+  [second (subs (str fraction "000000") 0 6)])
+
+(defn- matching-version? [target expected persisted]
+  (if (= :microseconds (:readback/version-precision target))
+    (let [response (timestamp-parts expected)
+          stored (timestamp-parts persisted)]
+      (and response stored
+           (every? #{\0} (drop 6 (second stored)))
+           (= (microsecond-key response) (microsecond-key stored))))
+    (= expected persisted)))
+
 (defn- request-record [target browser]
   (if (= :browser-response (:readback/record-source target))
     (let [{:record/keys [id version] :as record} (:response/record browser)
@@ -39,8 +61,7 @@
       (when (and (int? status) (<= 200 status 299)
                  (string? id)
                  (re-matches #"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}" id)
-                 (string? version)
-                 (re-matches #"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?Z" version))
+                 (timestamp-parts version))
         record))
     {:record/id (:readback/record-id target)
      :record/version (:readback/version target)}))
@@ -177,7 +198,8 @@
 
       (nil? record) :fail
 
-      (= version (:record/version (record-state query record)))
+      (matching-version? (:check/readback check) version
+                         (:record/version (record-state query record)))
       (if (= (get-in check [:check/declared :expect/value]) (:record/value record))
         :ok
         :fail))))

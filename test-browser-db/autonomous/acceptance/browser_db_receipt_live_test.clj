@@ -187,25 +187,35 @@
         (mount/shutdown! host id)
         (mount/unregister! host id)))))
 
-(defn- exercise-generated-record [container]
+(defn- exercise-generated-record [container submicrosecond?]
   (let [path "/api/groups"
+        previous-count (parse-long (sql container "SELECT count(*) FROM created_groups;"))
         writes (atom [])
         reads (atom [])
         create! (fn [_]
-                  [201 (sql container (str "INSERT INTO created_groups (name) VALUES ('after')"
-                                            " RETURNING " record-json ";"))])
+                  (let [body (sql container (str "INSERT INTO created_groups (name) VALUES ('after')"
+                                                 " RETURNING " record-json ";"))]
+                    [201 (if submicrosecond?
+                           (-> (json/read-str body)
+                               (update "updated_at" #(str (.plusNanos (Instant/parse %) 789)))
+                               json/write-str)
+                           body)]))
         server (start-server :post path create! writes)
         origin (str "http://localhost:" (.getPort (.getAddress server)))
         adapter (browser-adapter server 201 {:method :post :path path
                                             :response-record {:id-field "id"
                                                               :version-field "updated_at"}})]
     (try
-      (let [declared (plan origin :post path 201 {:readback/record-source :browser-response})
+      (let [target (cond-> {:readback/record-source :browser-response}
+                     submicrosecond? (assoc :readback/version-precision :microseconds))
+            declared (plan origin :post path 201 target)
             answer (receipt/run {:diagnosis evidence/diagnose :adapters [adapter]
                                  :readback (fn [lookup]
                                              (swap! reads conj lookup)
                                              (query-generated-record container lookup))}
-                                {:plan declared :run/id "live-generated-db" :run/case :case/db})
+                                {:plan declared
+                                 :run/id (if submicrosecond? "live-microseconds-db" "live-generated-db")
+                                 :run/case :case/db})
             saved (:ok answer)
             [browser db] (:receipt/observations saved)
             projected (get-in browser [:evidence/value :browser/request :response/record])
@@ -214,13 +224,17 @@
                                     (wire/read-edn (wire/print-edn saved)) {})]
         (is (= :passed (:receipt/verdict saved)) (pr-str answer))
         (is (= #{:record/id :record/version} (set (keys projected))))
-        (is (= projected (dissoc stored :record/value)))
+        (is (= (:record/id projected) (:record/id stored)))
+        (is (= (str (.plusNanos (Instant/parse (:record/version stored))
+                               (if submicrosecond? 789 0)))
+               (:record/version projected)))
         (is (= [(:record/id projected)] (mapv :record/id @reads)))
         (is (not (contains? (first @reads) :record/version)))
         (is (= :passed (get-in replay [:ok :replay/verdict])))
         (verify-preview-replay declared saved :passed)
         (is (= ["POST"] @writes))
-        (is (= "2" (sql container "SELECT count(*) FROM created_groups;"))))
+        (is (= (inc previous-count)
+               (parse-long (sql container "SELECT count(*) FROM created_groups;")))))
       (finally (.stop server 0)))))
 
 (defn- direct-service-adapter [origin timeline]
@@ -336,7 +350,8 @@
         (sql container (str "CREATE TABLE created_groups (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), "
                             "updated_at timestamptz NOT NULL DEFAULT clock_timestamp(), name text NOT NULL); "
                             "INSERT INTO created_groups (name) VALUES ('unrelated');"))
-        (exercise-generated-record container))
+        (exercise-generated-record container false)
+        (exercise-generated-record container true))
       (testing "actual service-only 403 with independent before and after SQL"
         (sql container "CREATE TABLE denial_effects (group_id text NOT NULL);")
         (exercise-denial container false :passed)

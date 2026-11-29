@@ -152,6 +152,32 @@
           (is (= :incomplete (get-in answer [:ok :receipt/verdict])))
           (is (empty? @calls)))))))
 
+(deftest a-declared-postgresql-precision-joins-the-measured-microsecond
+  (let [target {:readback/request route :readback/record-source :browser-response}
+        record {:record/id "197ccb26-8598-480e-956d-2eac004db994"
+                :record/version "2026-11-29T12:00:00.123456789Z"}
+        observe (fn [precision version]
+                  (let [workflow (assoc-in plan [:plan/cases 0 :case/checks 1 :check/readback]
+                                          (cond-> target precision
+                                            (assoc :readback/version-precision precision)))
+                        result (fn [lookup]
+                                 {:readback/identity lookup
+                                  :readback/record (assoc record :record/version version
+                                                                 :record/value {:name "after"})})]
+                    (get-in (execute {:workflow workflow
+                                      :requests [(assoc request :response/record record)]
+                                      :result result})
+                            [:answer :ok])))]
+    (is (= :incomplete (:receipt/verdict (observe nil "2026-11-29T12:00:00.123456Z"))))
+    (let [saved (observe :microseconds "2026-11-29T12:00:00.123456Z")]
+      (is (= :passed (:receipt/verdict saved)))
+      (is (= (:record/version record)
+             (get-in saved [:receipt/observations 0 :evidence/value
+                            :browser/request :response/record :record/version])))
+      (is (= :passed (get-in (replay saved) [:ok :replay/verdict]))))
+    (doseq [different ["2026-11-29T12:00:00.123457Z" "2026-11-29T12:00:00.123456789Z"]]
+      (is (= :incomplete (:receipt/verdict (observe :microseconds different))) different))))
+
 (deftest a-readback-target-that-disagrees-with-the-resolved-route-is-refused-before-dispatch
   (let [workflow (assoc-in plan [:plan/cases 0 :case/checks 1 :check/readback
                                  :readback/request :request/path] "/api/groups/other")
