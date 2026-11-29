@@ -82,4 +82,7 @@
   ;; for the example. Its suite is a bridge suite: example/orders/README.md.
   :example/orders-dev
   {:extra-paths ["example/orders/src" "example/orders/test"]}
-  :recife-test {:extra-paths ["test-recife"]}}}
+  :recife-test {:extra-paths ["test-recife"]}
+
+  :cli-test {:extra-paths ["bridge/src" "bridge/test"]
+             :main-opts ["-m" "kaocha.runner" "--config-file" "tests-cli.edn"]}}}
