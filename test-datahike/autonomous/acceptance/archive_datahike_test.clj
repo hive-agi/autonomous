@@ -41,19 +41,30 @@
    (cond-> {:diagnosis evidence/diagnose :run-id run-id}
      after (assoc :state-after after))))
 
-(defn- verify-preview-replay [plan restored expected]
+(defn- verify-preview-replay [plan archive run-id expected]
   (let [host (mount/atom-mount-host)
-        instance (preview/make-addon {:diagnosis evidence/diagnose})
+        reads (atom [])
+        instance (preview/make-addon
+                  {:diagnosis evidence/diagnose
+                   :read-receipt (fn [id]
+                                   (swap! reads conj id)
+                                   (archive/fetch archive id))})
         id (addon/addon-id instance)]
     (mount/register! host instance)
     (try
       (is (true? (:success? (mount/init! host id {}))))
       (let [handler (:handler (first (addon/tools (mount/registered host id))))
-            result (handler {"command" "replay" "plan" plan
-                             "run_id" (:receipt/run restored) "receipt" restored})
-            replay (-> result :content first :text wire/read-edn)]
-        (is (not (:isError result)) (pr-str result))
-        (is (= expected (get-in replay [:ok :replay/verdict])))
+            request {"command" "replay" "plan" plan "run_id" run-id}
+            invoke (fn [params]
+                     (-> (handler params) :content first :text wire/read-edn))
+            replay (invoke request)]
+        (is (= expected (get-in replay [:ok :replay/verdict])) (pr-str replay))
+        (is (= [run-id] @reads))
+        (is (= :pin-mismatch
+               (answer/outcome
+                (invoke (assoc-in request ["plan" :workflow/version] "foreign")))))
+        (is (= :archive/missing
+               (answer/outcome (invoke (assoc request "run_id" "foreign-run")))))
         (is (zero? @(-> instance :state deref :calls))))
       (finally
         (mount/shutdown! host id)
@@ -104,7 +115,7 @@
                        (get-in value [:readback/record :record/version])))
                 (is (= (:receipt/verdict saved) (get-in replay [:ok :replay/verdict])))
                 (is (true? (get-in replay [:ok :replay/agrees?])))
-                (verify-preview-replay plan restored (:receipt/verdict saved))
+                (verify-preview-replay plan archive run-id (:receipt/verdict saved))
                 (is (= [:before :dispatch :after] @timelines))))
             (is (empty? (port/-query store payload-query ["foreign-run" :check/unchanged]))))))
       (finally

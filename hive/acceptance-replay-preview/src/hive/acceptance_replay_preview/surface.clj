@@ -1,5 +1,5 @@
 (ns hive.acceptance-replay-preview.surface
-  "Pure, data-only surface of the acceptance replay PREVIEW.
+  "Data-only command surface of the acceptance replay preview.
 
    This namespace composes the VERIFIED wrapper
    (`autonomous.acceptance.plan` and `autonomous.acceptance.receipt`) and adds
@@ -8,7 +8,7 @@
 
      plan     compile a DECLARED workflow into a data-only plan
      receipt  run one planned case over a CLOSED synthetic service and seal it
-     replay   re-derive a sealed receipt's verdict, reaching nothing
+     replay   re-derive a verdict from a supplied or archived sealed receipt
 
    Four closedness rules, each a way a preview could become an escape hatch:
 
@@ -17,9 +17,9 @@
         (`data-only?` refuses one). A caller injects a diagnosis by CONSTRUCTING
         the addon, which is host wiring, not a request.
 
-     2. NO I/O. No filesystem, no URL, no socket, no secret, no shared store.
-        The only effect is the synthetic adapter's own atom, handed in by the
-        addon and reset on every run and on shutdown.
+     2. HOST SCOPING. The synthetic service uses the addon's private state.
+        A host may configure a receipt reader for its archive. The request
+        supplies a run ID and an independent plan.
 
      3. NO AMBIENT CAPABILITY. The capability, effect and obligation
         vocabularies are the wrapper's OWN constants, re-exposed here so a
@@ -31,7 +31,7 @@
         the caller's separate plan and run identity and the host diagnosis.
         Preview scope lives on the envelope, leaving the receipt unchanged.
 
-   Pure except the adapter the caller supplies. Data in, data out."
+   Replay derives its report from sealed measurements."
   (:require [autonomous.acceptance.adapter :as adapter]
             [autonomous.acceptance.binding :as binding]
             [autonomous.acceptance.plan :as plan]
@@ -447,7 +447,7 @@
                        :preview/op :replay
                        :preview/run (:replay/run out))))))
 
-(defn- replay-native [diagnosis raw {:keys [plan run-id]}]
+(defn- replay-native [diagnosis {:keys [plan run-id]} resolve-receipt]
   (cond
     (not (and (map? plan) (sequential? (:plan/cases plan))
               (string? run-id) (seq run-id)))
@@ -461,38 +461,62 @@
                     {:preview/scope scope-id})
 
     :else
-    (replay-answer diagnosis raw {:pin (receipt/pin plan) :run/id run-id})))
+    (let [expected {:pin (receipt/pin plan) :run/id run-id}]
+      (answer/bind (resolve-receipt run-id)
+                   #(replay-answer diagnosis % expected)))))
+
+(defn- read-archived-receipt [reader run-id]
+  (try
+    (let [result (reader run-id)]
+      (if (and (map? result)
+               (or (and (= #{:ok} (set (keys result))) (map? (:ok result)))
+                   (and (= #{:error} (set (keys result)))
+                        (keyword? (get-in result [:error :type])))))
+        result
+        (answer/refusal :preview/invalid-archive-answer "the host returned an invalid archive answer"
+                        {:preview/scope scope-id :run/id run-id})))
+    (catch Exception _
+      (answer/refusal :preview/archive-read-failed "the host could not read the archive"
+                      {:preview/scope scope-id :run/id run-id}))))
 
 (defn replay-op
-  "Replay a scoped preview envelope or a native receipt with its separate plan
-   and run identity. No adapter or application request is involved."
-  [diagnosis req]
-  (let [env (:receipt req)
-        scope (:preview/scope env)
-        r (:preview/receipt env)]
-    (cond
-      (or (nil? env) (and (map? env) (empty? env)))
-      (answer/refusal :preview/no-receipt
-                      "a replay needs a sealed receipt"
-                      {:preview/scope scope-id})
+  "Replay a preview envelope, a supplied native receipt, or an archived native run.
+   Native replay uses the caller's plan, run ID and the host diagnosis."
+  ([diagnosis req] (replay-op diagnosis nil req))
+  ([diagnosis reader req]
+   (let [env (:receipt req)
+         scope (:preview/scope env)
+         r (:preview/receipt env)]
+     (cond
+       (and (map? req) (not (contains? req :receipt))
+            (or (contains? req :run-id) (contains? req :plan)))
+       (if (fn? reader)
+         (replay-native diagnosis req #(read-archived-receipt reader %))
+         (answer/refusal :preview/archive-unavailable "the host has no archived receipt reader"
+                         {:preview/scope scope-id}))
 
-      (and (map? env) (not (contains? env :preview/scope)) (contains? env :receipt/format))
-      (replay-native diagnosis env req)
+       (or (nil? env) (and (map? env) (empty? env)))
+       (answer/refusal :preview/no-receipt
+                       "a replay needs a sealed receipt"
+                       {:preview/scope scope-id})
 
-      (not= scope scope-id)
-      (answer/refusal :preview/foreign-scope
-                      (str "this envelope was written under " (pr-str scope)
-                           ", not this preview's scope")
-                      {:preview/scope-target scope-id
-                       :preview/scope-got scope})
+       (and (map? env) (not (contains? env :preview/scope)) (contains? env :receipt/format))
+       (replay-native diagnosis req (constantly (answer/ok env)))
 
-      (nil? r)
-      (answer/refusal :preview/no-receipt
-                      "a replay needs a sealed receipt (:preview/receipt)"
-                      {:preview/scope scope-id})
+       (not= scope scope-id)
+       (answer/refusal :preview/foreign-scope
+                       (str "this envelope was written under " (pr-str scope)
+                            ", not this preview's scope")
+                       {:preview/scope-target scope-id
+                        :preview/scope-got scope})
 
-      :else
-      (replay-answer (or diagnosis reference-diagnosis) r {}))))
+       (nil? r)
+       (answer/refusal :preview/no-receipt
+                       "a replay needs a sealed receipt (:preview/receipt)"
+                       {:preview/scope scope-id})
+
+       :else
+       (replay-answer (or diagnosis reference-diagnosis) r {})))))
 
 ;; =============================================================================
 ;; dispatch — the closed entry point
@@ -501,9 +525,8 @@
 (defn dispatch
   "Run one operation against this preview.
 
-   `env` is {:store atom :calls atom :diagnosis fn-or-nil}. The operation set is
-   CLOSED: anything outside `ops` is refused with the list."
-  [{:keys [store calls diagnosis]} op req]
+   `env` carries the fixture state, diagnosis and optional archived receipt reader."
+  [{:keys [store calls diagnosis read-receipt]} op req]
   (let [req (or req {})]
     (cond
       (not (contains? ops op))
@@ -517,13 +540,12 @@
       (answer/ok {:preview/scope scope-id
                   :preview/op    :help
                   :preview/ops   (vec op-order)
-                  :preview/hint  (str "describe reports the admitted vocabulary;"
-                                      " plan compiles a declaration; receipt runs one"
-                                      " case over the synthetic service; replay re-derives"
-                                      " a sealed verdict")})
+                  :preview/hint  (str "Use describe for the available commands. Replay accepts a"
+                                      " receipt or reads an archived run when the host configures a reader.")})
 
       (= :describe op)
-      (answer/ok (assoc (describe) :preview/op :describe))
+      (answer/ok (assoc (describe) :preview/op :describe
+                          :preview/archived-replay? (and (fn? diagnosis) (fn? read-receipt))))
 
       :else
       (if-let [bad (data-refusal req)]
@@ -531,4 +553,4 @@
         (case op
           :plan    (plan-op req)
           :receipt (receipt-op store calls diagnosis req)
-          :replay  (replay-op diagnosis req))))))
+          :replay  (replay-op diagnosis read-receipt req))))))

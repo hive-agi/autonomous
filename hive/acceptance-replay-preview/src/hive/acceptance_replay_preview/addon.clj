@@ -16,19 +16,17 @@
      plan      compile a DECLARED workflow into the wrapper's data-only plan
      receipt   run ONE planned case over the closed synthetic service and seal
                a portable receipt
-     replay    re-derive a sealed receipt's verdict from stored data, reaching
-               nothing
+     replay    re-derive a verdict from a supplied or archived sealed receipt
 
    Isolation, which is what makes an offline preview safe to mount:
 
      - The service is a PRIVATE in-memory atom pair (store, call counter) owned
        by this instance. Nothing is shared between instances or with any other
-       addon. No socket, no file, no URL, no secret, no external traffic.
+       addon.
      - `initialize!` and `shutdown!` are IDEMPOTENT, and `shutdown!` resets the
        store so a stopped addon holds no observations.
-     - The diagnosis port is INJECTED at construction (`make-addon`), never
-       accepted over the wire: a request carrying a fn is refused, so the tool
-       cannot be coaxed into evaluating anything.
+     - The host supplies the diagnosis and optional scoped receipt reader.
+       Requests carry data for those ports.
 
    The addon is otherwise stateless between calls: it keeps no history, no
    cache and no session."
@@ -105,12 +103,13 @@
 ;; =============================================================================
 
 (defn- initial-state
-  "A fresh, uninitialized state. `diagnosis` is the injected port or nil."
-  [diagnosis]
+  "A fresh, uninitialized state with the host ports."
+  [diagnosis read-receipt]
   {:lifecycle :new
    :store     (atom {})
    :calls     (atom 0)
    :diagnosis diagnosis
+   :read-receipt read-receipt
    :runs      0})
 
 (defn- env-of
@@ -118,7 +117,8 @@
   [state]
   {:store     (:store state)
    :calls     (:calls state)
-   :diagnosis (:diagnosis state)})
+   :diagnosis (:diagnosis state)
+   :read-receipt (:read-receipt state)})
 
 ;; =============================================================================
 ;; Tool
@@ -131,9 +131,8 @@
   {:name tool-name
    :description (str "Acceptance replay PREVIEW (offline, data-only). Compile a declared workflow into "
                      "a plan, run one planned case over a CLOSED synthetic in-memory service, and "
-                     "re-derive a sealed receipt's verdict with no live call. No evaluation, no file or "
-                     "URL loading, no socket, no secret, no shared data: the only effect is a private "
-                     "atom that shutdown clears. command=describe lists the admitted vocabulary.")
+                     "replay a sealed receipt offline. A host can configure archived replay by run ID. "
+                     "Use command=describe to check whether archived replay is available.")
    :inputSchema {:type "object"
                  :properties {"command" {:type "string"
                                          :enum (vec surface/op-order)
@@ -143,13 +142,13 @@
                               "plan" {:type "object"
                                       :description "[receipt] a compiled plan; [replay] the independent plan for a native receipt"}
                               "run_id" {:type "string"
-                                        :description "[receipt] run identity (default run-preview); [replay] expected run of a native receipt"}
+                                        :description "[receipt] run identity (default run-preview). [replay] expected run ID for a supplied or archived native receipt"}
                               "case" {:type "string"
                                       :description "[receipt] the case id to run (default :case/preview-write)"}
                               "faults" {:type "object"
                                         :description "[receipt] override one obligation's observed value, to drive a declared-vs-observed mismatch"}
                               "receipt" {:type "object"
-                                         :description "[replay] a scoped preview envelope or native receipt"}
+                                         :description "[replay] a preview envelope or native receipt. Omit to request an archived run"}
                               "agent_id" {:type "string"
                                           :description "you: for attribution; never a filter"}}
                  :required ["command"]}})
@@ -170,10 +169,11 @@
   [state params]
   (let [op  (op-of params)
         req (request-of params)
-        {:keys [lifecycle]} @state]
+        snapshot @state
+        lifecycle (:lifecycle snapshot)]
     (cond
       (contains? #{:help :describe} op)
-      (surface/dispatch (env-of @state) op req)
+      (surface/dispatch (env-of snapshot) op req)
 
       (not= :active lifecycle)
       (answer/refusal :preview/not-running
@@ -181,7 +181,7 @@
                       {:preview/scope surface/scope-id :preview/lifecycle lifecycle})
 
       :else
-      (let [a (surface/dispatch (env-of @state) op req)]
+      (let [a (surface/dispatch (env-of snapshot) op req)]
         (when (= :receipt op)
           (swap! state update :runs inc))
         a))))
@@ -248,17 +248,21 @@
 (defn make-addon
   "Construct an UNINITIALIZED addon.
 
-   `opts` {:diagnosis fn} — an optional diagnosis port `[run-id checks run] ->
-   report`, injected HERE (host wiring) and never over the wire. Omitted, the
-   preview uses `surface/reference-diagnosis`, the port contract written
-   locally, so it works offline with no unreleased coordinate."
+   The host can supply `:diagnosis` to produce a report from run ID, checks
+   and observations. It can also supply `:read-receipt` to read a sealed native
+   receipt by run ID. The reader returns an Answer and owns its archive scope.
+   The preview uses its reference diagnosis for synthetic runs by default."
   ([] (make-addon {}))
   ([opts]
-   (let [diag (or (:diagnosis opts) (param opts "diagnosis"))]
+   (let [diag (or (:diagnosis opts) (param opts "diagnosis"))
+         read-receipt (get opts :read-receipt (get opts "read-receipt"))]
      (when (and (some? diag) (not (fn? diag)))
        (throw (ex-info "the injected :diagnosis must be a fn of [run-id checks run]"
                        {:preview/scope surface/scope-id})))
-     (->AcceptanceReplayPreview (atom (initial-state diag))))))
+     (when (and (some? read-receipt) (not (fn? read-receipt)))
+       (throw (ex-info "the injected :read-receipt must be a fn of [run-id]"
+                       {:preview/scope surface/scope-id})))
+     (->AcceptanceReplayPreview (atom (initial-state diag read-receipt))))))
 
 (defn addon-ctor
   "Pipeline: the hive-addon.mount constructor, config -> uninitialized IAddon."

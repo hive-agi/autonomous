@@ -239,6 +239,55 @@
     (testing "an envelope with no receipt says so"
       (is (= :preview/no-receipt (outcome ad {"command" "replay" "receipt" {}}))))))
 
+(deftest archived-replay-requires-a-host-reader-and-independent-identity
+  (let [run-id "archive-r1"
+        seed (started)
+        plan (:preview/plan (ok-of seed {"command" "plan"}))
+        saved (:preview/receipt (ok-of seed {"command" "receipt" "run_id" run-id}))
+        reads (atom [])
+        reader (fn [id]
+                 (swap! reads conj id)
+                 (case id
+                   "archive-r1" (answer/ok saved)
+                   "foreign" (answer/ok saved)
+                   "broken" (throw (ex-info "private path" {}))
+                   "invalid" :bad-result))
+        ad (addon/make-addon {:diagnosis surface/reference-diagnosis
+                              :read-receipt reader})
+        request {"command" "replay" "plan" plan "run_id" run-id}]
+    (is (= :preview/not-running (outcome ad request)))
+    (is (empty? @reads))
+    (is (= :preview/archive-unavailable (outcome seed request)))
+    (is (true? (:success? (p/initialize! ad {}))))
+    (try
+      (is (true? (:preview/archived-replay? (ok-of ad {"command" "describe"}))))
+      (is (false? (:preview/archived-replay? (ok-of seed {"command" "describe"}))))
+      (doseq [[params expected] [[(dissoc request "plan") :preview/expected-identity]
+                                  [(dissoc request "run_id") :preview/expected-identity]
+                                  [(assoc request "run_id" "") :preview/expected-identity]
+                                  [(assoc request "receipt" nil) :preview/no-receipt]
+                                  [(assoc request "read_receipt" identity) :preview/not-data]]]
+        (is (= expected (outcome ad params))))
+      (is (empty? @reads))
+      (let [without-diagnosis (addon/make-addon {:read-receipt reader})]
+        (p/initialize! without-diagnosis {})
+        (is (= :preview/diagnosis-required (outcome without-diagnosis request)))
+        (is (empty? @reads))
+        (p/shutdown! without-diagnosis))
+      (is (= :passed (:replay/verdict (ok-of ad (assoc request "receipt" saved)))))
+      (is (empty? @reads))
+      (is (= :passed (get-in (call ad request) [:answer :ok :replay/verdict])))
+      (is (= [run-id] @reads))
+      (is (= :foreign-run (outcome ad (assoc request "run_id" "foreign"))))
+      (is (= :preview/archive-read-failed (outcome ad (assoc request "run_id" "broken"))))
+      (is (= :preview/invalid-archive-answer (outcome ad (assoc request "run_id" "invalid"))))
+      (is (zero? @(-> ad :state deref :calls)))
+      (finally
+        (p/shutdown! ad)))
+    (is (= :preview/not-running (outcome ad request)))
+    (is (= [run-id "foreign" "broken" "invalid"] @reads))
+    (is (thrown? clojure.lang.ExceptionInfo (addon/make-addon {:read-receipt false})))))
+
 ;; =============================================================================
 ;; Layer 1 — the closed safety boundary
 ;; =============================================================================
@@ -273,6 +322,23 @@
                                                 :bulk (vec (range 5000)))}))]
     (is (= :preview/too-large (answer/outcome a)))
     (is (= surface/max-nodes (get-in a [:error :data :preview/max-nodes])))))
+
+(deftest archived-replay-keeps-the-request-size-limit
+  (let [seed (started)
+        run-id "large-receipt"
+        plan (:preview/plan (ok-of seed {"command" "plan"}))
+        saved (-> (:preview/receipt (ok-of seed {"command" "receipt" "run_id" run-id}))
+                  (assoc-in [:receipt/observations 0 :evidence/detail]
+                            (vec (range (inc surface/max-nodes)))))
+        ad (addon/make-addon {:diagnosis surface/reference-diagnosis
+                              :read-receipt (constantly (answer/ok saved))})
+        request {"command" "replay" "plan" plan "run_id" run-id}]
+    (p/initialize! ad {})
+    (try
+      (is (= :preview/too-large (outcome ad (assoc request "receipt" saved))))
+      (is (= :passed (:replay/verdict (ok-of ad request))))
+      (finally
+        (p/shutdown! ad)))))
 
 (deftest the-adapter-is-the-closed-synthetic-one-and-only-that
   (let [ad  (started)
