@@ -164,15 +164,24 @@
         (fn [invoke]
           (invoke {"command" "receipt" "target" "durable-denial" "run_id" run-id}))))}))
 
-(defn- receipt-write-failure [archive persist?]
-  (update archive :store-facts!
-          (fn [store!]
-            (fn [run-id facts]
-              (if (some :receipt/body facts)
-                (do
-                  (when persist? (store! run-id facts))
-                  (throw (ex-info "fixture lost receipt write acknowledgment" {})))
-                (store! run-id facts))))))
+(defn- archive-fault [{:keys [query store-facts!] :as archive} fault]
+  (let [miss-read? (atom false)]
+    (assoc archive
+           :query
+           (fn [query-form inputs]
+             (if (compare-and-set! miss-read? true false)
+               (throw (ex-info "fixture could not confirm the published row" {}))
+               (query query-form inputs)))
+           :store-facts!
+           (fn [run-id facts]
+             (if (some :receipt/body facts)
+               (case fault
+                 :before-commit (throw (ex-info "fixture lost write before commit" {}))
+                 :ack-lost (do (store-facts! run-id facts)
+                               (throw (ex-info "fixture lost write acknowledgment" {})))
+                 :read-lost (do (store-facts! run-id facts)
+                                (reset! miss-read? true)))
+               (store-facts! run-id facts))))))
 
 (defn- db-witness [saved]
   (some #(when (= :db (:evidence/source %)) (:evidence/value %))
@@ -189,15 +198,17 @@
       (db/with-postgres
         (fn [container]
           (db/prepare-protected-record! container "group-1")
-          (let [[passed failed]
+          (let [[passed failed unconfirmed]
                 (with-store
                   opts
                   (fn [store]
                     (let [archive (archive-port store)
-                          passed (target-denial container (receipt-write-failure archive true)
+                          passed (target-denial container (archive-fault archive :ack-lost)
                                                 "durable-pass" false)
-                          failed (target-denial container (receipt-write-failure archive false)
+                          failed (target-denial container (archive-fault archive :before-commit)
                                                 "durable-fail" true)
+                          unconfirmed (target-denial container (archive-fault archive :read-lost)
+                                                     "durable-unconfirmed" false)
                           missing (target-denial container
                                                  (assoc archive :store-facts! (constantly nil))
                                                  "unconfirmed-claim" false)]
@@ -205,19 +216,23 @@
                       (is (= [] (:writes missing) (:timeline missing)))
                       (is (= :archive/missing
                              (answer/outcome (archive/fetch archive "unconfirmed-claim"))))
-                      [passed failed])))
+                      [passed failed unconfirmed])))
                 passed-receipt (get-in passed [:result :ok :preview/receipt])
-                failed-receipt (get-in failed [:result :ok :preview/receipt])]
+                failed-receipt (get-in failed [:result :ok :preview/receipt])
+                unconfirmed-receipt (get-in unconfirmed [:result :ok :preview/receipt])]
             (is (= {:status :saved} (get-in passed [:result :ok :preview/archive])))
             (is (= :passed (:receipt/verdict passed-receipt)))
             (is (= {:status :incomplete :outcome :archive/write-failed}
                    (get-in failed [:result :ok :preview/archive])))
             (is (= :failed (:receipt/verdict failed-receipt)))
+            (is (= {:status :incomplete :outcome :archive/write-failed}
+                   (get-in unconfirmed [:result :ok :preview/archive])))
+            (is (= :passed (:receipt/verdict unconfirmed-receipt)))
             (let [witness (db-witness failed-receipt)]
               (is (= 0 (get-in witness [:readback/before :readback/record
                                         :record/value :effect-count])))
               (is (= 1 (get-in witness [:readback/record :record/value :effect-count]))))
-            (doseq [result [passed failed]]
+            (doseq [result [passed failed unconfirmed]]
               (is (= ["PUT"] (:writes result)))
               (is (= [:before :dispatch :after] (:timeline result))))
             (with-store
@@ -225,6 +240,8 @@
               (fn [store]
                 (let [archive (archive-port store)]
                   (is (= passed-receipt (:ok (archive/fetch archive "durable-pass"))))
+                  (is (= unconfirmed-receipt
+                         (:ok (archive/fetch archive "durable-unconfirmed"))))
                   (is (= :archive/run-incomplete
                          (answer/outcome (archive/fetch archive "durable-fail"))))
                   (let [db-value (db-witness passed-receipt)]
@@ -235,15 +252,17 @@
                   (with-preview-tool
                     {:receipt-archive archive}
                     (fn [invoke]
-                      (let [replay (invoke {"command" "replay" "plan" (:plan passed)
-                                            "run_id" "durable-pass"})]
-                        (is (= :passed (get-in replay [:ok :replay/verdict])))
-                        (is (true? (get-in replay [:ok :replay/agrees?]))))
+                      (doseq [[run-id result] [["durable-pass" passed]
+                                               ["durable-unconfirmed" unconfirmed]]]
+                        (let [replay (invoke {"command" "replay" "plan" (:plan result)
+                                              "run_id" run-id})]
+                          (is (= :passed (get-in replay [:ok :replay/verdict])))
+                          (is (true? (get-in replay [:ok :replay/agrees?])))))
                       (is (= :archive/run-incomplete
                              (answer/outcome
                               (invoke {"command" "replay" "plan" (:plan failed)
                                        "run_id" "durable-fail"}))))))
-                  (doseq [run-id ["durable-pass" "durable-fail"]]
+                  (doseq [run-id ["durable-pass" "durable-fail" "durable-unconfirmed"]]
                     (let [retry (target-denial container archive run-id true)]
                       (is (= :archive/run-id-used (answer/outcome (:result retry))))
                       (is (= [] (:writes retry) (:timeline retry)))))))))))
