@@ -553,6 +553,12 @@
       (is (= :passed (:replay/stored (:ok a))))
       (is (true? (:replay/agrees? (:ok a)))))))
 
+(deftest replay-accepts-a-receipt-written-without-sensor-records
+  (let [older (dissoc (receipt-of) :receipt/sensors)
+        replayed (receipt/replay {:diagnosis reference-diagnosis} older {})]
+    (is (answer/ok? replayed))
+    (is (true? (get-in replayed [:ok :replay/agrees?])))))
+
 (deftest replay-calls-no-adapter-and-needs-none
   (let [{:keys [svc answer]} (execute (own-plan) :case/svc-write {:run-id "run-11"})
         r      (:ok answer)
@@ -639,6 +645,7 @@
   (doseq [bad [(assoc (receipt-of) :receipt/format "other/9")
                (dissoc (receipt-of) :receipt/checks)
                (dissoc (receipt-of) :receipt/observations)
+               (assoc (receipt-of) :receipt/sensors {})
                (assoc-in (receipt-of) [:receipt/report :report/status] :green)
                "not a receipt"]]
     (let [a (receipt/replay {:diagnosis reference-diagnosis} bad {})]

@@ -26,6 +26,7 @@
   (:require [autonomous.acceptance.plan :as plan]
             [autonomous.acceptance.receipt :as receipt]
             [autonomous.domain.answer :as answer]
+            [autonomous.domain.wire :as wire]
             [clojure.test :refer [deftest is testing]]
             [hive-test.evidence :as evidence]))
 
@@ -235,6 +236,42 @@
       (is (= 4 (count a))))
     (testing "the ids name run, step and obligation, so a report joins on them"
       (is (= ["run-same" :case/svc-only.create :route-answered] (first a))))))
+
+(deftest replay-preserves-the-cause-of-a-missing-readback
+  (let [run-id "run-missing-readback"
+        check-id :case/svc-only.create.readback-independent
+        selected (update (:adapter (service {})) :adapter/observe
+                         (fn [observe]
+                           (fn [operation context]
+                             (answer/bind
+                              (observe operation context)
+                              (fn [observations]
+                                (answer/ok
+                                 (filterv #(not= :readback-independent
+                                                 (:observed/obligation %))
+                                          observations)))))))]
+    (doseq [[status cause] [[:absent :sensor-absent]
+                            [:dependency-failed :dependency-unavailable]]]
+      (let [sensor (cond-> {:sensor/id :sensor/readback
+                           :sensor/run run-id
+                           :sensor/status status
+                           :sensor/witnesses [check-id]}
+                     (= status :dependency-failed)
+                     (assoc :sensor/dependency :svc/storage))
+            result (receipt/run {:diagnosis real-diagnosis
+                                 :adapters [selected]
+                                 :sensors [sensor]}
+                                {:plan (the-plan)
+                                 :run/id run-id
+                                 :run/case :case/svc-only})
+            saved (wire/read-edn (wire/print-edn (:ok result)))
+            replayed (receipt/replay {:diagnosis real-diagnosis} saved {})
+            report (:receipt/report saved)]
+        (is (answer/ok? result))
+        (is (= :incomplete (:report/status report)))
+        (is (= cause (get-in report [:report/causes check-id])))
+        (is (= [sensor] (:receipt/sensors saved)))
+        (is (= report (get-in replayed [:ok :replay/report])))))))
 
 (deftest replay-reaches-nothing-and-writes-nothing-twice
   (let [svc   (service {})

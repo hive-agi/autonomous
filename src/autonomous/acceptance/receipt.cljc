@@ -450,13 +450,14 @@
   (when-not (fn? diagnosis)
     {:problem ":diagnosis must be a fn of [run-id checks run]"}))
 
-(defn- seal [run-id case-id plan checks observations report]
+(defn- seal [run-id case-id plan checks {:keys [evidence sensors]} report]
   {:receipt/format       receipt-format
    :receipt/run          run-id
    :receipt/case         case-id
    :receipt/pin          (pin plan)
    :receipt/checks       checks
-   :receipt/observations observations
+   :receipt/observations evidence
+   :receipt/sensors      sensors
    :receipt/report       report
    :receipt/verdict      (:report/status report)})
 
@@ -467,11 +468,11 @@
      (answer/bind
       (run-steps selected (case-of plan case-id) checks run-id)
       (fn [observations]
-        (answer/ok
-         (seal run-id case-id plan checks observations
-               (diagnosis run-id checks
-                          {:evidence observations
-                           :sensors  (vec (:sensors port))}))))))))
+        (let [run {:evidence observations
+                   :sensors (vec (:sensors port))}]
+          (answer/ok
+           (seal run-id case-id plan checks run
+                 (diagnosis run-id checks run)))))))))
 
 (defn run
   "Execute one case of `plan` over the port's adapters and seal the result.
@@ -527,6 +528,10 @@
     (not (sequential? (:receipt/observations receipt)))
     {:problem "a receipt must carry :receipt/observations"}
 
+    (and (contains? receipt :receipt/sensors)
+         (not (sequential? (:receipt/sensors receipt))))
+    {:problem "a receipt's :receipt/sensors must be a sequence"}
+
     (not (contains? verdicts (get-in receipt [:receipt/report :report/status])))
     {:problem "a receipt's report must carry a known :report/status"
      :got     (get-in receipt [:receipt/report :report/status])}
@@ -537,7 +542,7 @@
   (let [run-id (:receipt/run receipt)
         report (diagnosis run-id (:receipt/checks receipt)
                           {:evidence (vec (:receipt/observations receipt))
-                           :sensors  []})
+                           :sensors  (vec (:receipt/sensors receipt))})
         stored (get-in receipt [:receipt/report :report/status])]
     {:replay/run     run-id
      :replay/verdict (:report/status report)
@@ -546,7 +551,7 @@
      :replay/report  report}))
 
 (defn replay
-  "Re-derive a receipt's verdict from its STORED observations.
+  "Re-derive a receipt's verdict from its stored observations and sensor records.
 
    Nothing is dispatched: this function takes no adapters and no request, so it
    cannot reach the application. `expected` optionally names the identity the
