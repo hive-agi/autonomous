@@ -578,6 +578,35 @@
       (is (= :passed (:replay/stored (:ok a))))
       (is (true? (:replay/agrees? (:ok a)))))))
 
+(deftest replay-refuses-checks-that-disagree-with-the-pinned-plan
+  (let [saved (receipt-of)
+        replay (fn [r] (receipt/replay {:diagnosis reference-diagnosis} r {}))]
+    (doseq [edited [(assoc saved :receipt/checks [])
+                   (assoc-in saved [:receipt/checks 0 :check/declared :expect/status] 200)
+                   (update saved :receipt/pin dissoc :pin/plan)
+                   (assoc-in saved [:receipt/pin :pin/contract :contract/version] "other")]]
+      (is (= :malformed-receipt (answer/outcome (replay edited)))))))
+
+(deftest replay-rederives-ordinary-checks-from-measured-values-and-identity
+  (let [saved (receipt-of)
+        fact [:receipt/observations 0]
+        replay (fn [r] (:ok (receipt/replay {:diagnosis reference-diagnosis} r {})))]
+    (testing "a stored green badge cannot override the status"
+      (let [r (replay (assoc-in saved (conj fact :evidence/value :expect/status) 503))]
+        (is (= :failed (:replay/verdict r)))
+        (is (false? (:replay/agrees? r)))))
+    (testing "a missing measurement or foreign step cannot fill the check"
+      (is (= :incomplete
+             (:replay/verdict (replay (update-in saved (conj fact :evidence/value)
+                                                dissoc :expect/status)))))
+      (is (= :incomplete
+             (:replay/verdict (replay (assoc-in saved (conj fact :evidence/step) :step/other))))))
+    (testing "native status wins over its stale copied value"
+      (let [with-response (assoc-in saved (conj fact :evidence/value :api/request)
+                                    {:request/correlation (get-in saved (conj fact :evidence/request))
+                                     :request/status 409})]
+        (is (= :failed (:replay/verdict (replay with-response))))))))
+
 (deftest replay-accepts-a-receipt-written-without-sensor-records
   (let [older (dissoc (receipt-of) :receipt/sensors)
         replayed (receipt/replay {:diagnosis reference-diagnosis} older {})]
@@ -670,7 +699,10 @@
   (doseq [bad [(assoc (receipt-of) :receipt/format "other/9")
                (dissoc (receipt-of) :receipt/checks)
                (dissoc (receipt-of) :receipt/observations)
+               (dissoc (receipt-of) :receipt/case)
+               (assoc (receipt-of) :receipt/observations [42])
                (assoc (receipt-of) :receipt/sensors {})
+               (assoc (receipt-of) :receipt/sensors [:not-a-sensor-row])
                (assoc-in (receipt-of) [:receipt/report :report/status] :green)
                "not a receipt"]]
     (let [a (receipt/replay {:diagnosis reference-diagnosis} bad {})]

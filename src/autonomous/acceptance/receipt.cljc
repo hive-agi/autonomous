@@ -354,6 +354,22 @@
   (or (:observed/provenance obs)
       :dispatch))
 
+(defn- measured-value [check value]
+  (let [request-key (when (contains? #{:route-answered :dispatched} (:check/obligation check))
+                      (case (first (:check/sources check))
+                        :browser :browser/request
+                        :api :api/request
+                        nil))]
+    (if (and request-key (map? value) (contains? value request-key))
+      (let [request (get value request-key)
+            status (:request/status request)
+            answered? (and (int? status) (<= 100 status 599))]
+        (cond-> (dissoc value :expect/present :expect/status)
+          answered? (assoc :expect/status status)
+          (or answered? (and (= :dispatched (:check/obligation check)) (map? request)))
+          (assoc :expect/present true)))
+      value)))
+
 (defn- evidence-row
   "One observation as evidence. The wrapper stamps only what the port owns (the
    id, the case, the step); every identity claim the adapter made is kept.
@@ -363,7 +379,8 @@
    its check stays :incomplete instead of quietly green."
   [run-id chk step obs]
   (let [obligation (:check/obligation chk)
-        verdict    (expectation-verdict (:check/declared chk) (:observed/value obs))
+        verdict    (expectation-verdict (:check/declared chk)
+                                        (measured-value chk (:observed/value obs)))
         shown      (provenance-of obs)]
     (cond
       (nil? verdict)
@@ -540,6 +557,9 @@
 ;; Replay: the same verdict from stored observations, and no live call
 ;; =============================================================================
 
+(defn- evidence-rows? [rows]
+  (and (sequential? rows) (every? map? rows)))
+
 (defn- receipt-problem
   "Why `receipt` is not a receipt this namespace can replay, or nil."
   [receipt]
@@ -554,15 +574,18 @@
     (nil? (:receipt/run receipt))
     {:problem "a receipt must carry :receipt/run"}
 
+    (nil? (:receipt/case receipt))
+    {:problem "a receipt must carry :receipt/case"}
+
     (not (sequential? (:receipt/checks receipt)))
     {:problem "a receipt must carry :receipt/checks"}
 
-    (not (sequential? (:receipt/observations receipt)))
-    {:problem "a receipt must carry :receipt/observations"}
+    (not (evidence-rows? (:receipt/observations receipt)))
+    {:problem "a receipt must carry :receipt/observations as a sequence of maps"}
 
     (and (contains? receipt :receipt/sensors)
-         (not (sequential? (:receipt/sensors receipt))))
-    {:problem "a receipt's :receipt/sensors must be a sequence"}
+         (not (evidence-rows? (:receipt/sensors receipt))))
+    {:problem "a receipt's :receipt/sensors must be a sequence of maps"}
 
     (not (contains? verdicts (get-in receipt [:receipt/report :report/status])))
     {:problem "a receipt's report must carry a known :report/status"
@@ -571,18 +594,57 @@
     :else nil))
 
 (defn- replay-checks-problem [receipt]
-  (let [plan (get-in receipt [:receipt/pin :pin/plan])
+  (let [pin (:receipt/pin receipt)
+        plan (:pin/plan pin)
         case-id (:receipt/case receipt)
-        checks (:receipt/checks receipt)
-        declared (:case/checks (case-of plan case-id))]
-    (when (and (or (some :check/readback checks) (some :check/readback declared))
-               (not= checks (:ok (checks-of plan case-id))))
-      {:problem "joined checks must match the pinned plan"})))
+        cases (:plan/cases plan)]
+    (cond
+      (not (and (map? plan) (sequential? cases) (every? map? cases)))
+      {:problem "a receipt must carry its full plan pin"}
+
+      (not= [(:pin/workflow pin) (:pin/workflow-version pin) (:pin/contract pin)]
+            [(:workflow/id plan) (:workflow/version plan) (:workflow/contract plan)])
+      {:problem "the pin identity disagrees with the embedded plan"}
+
+      :else
+      (let [case (case-of plan case-id)
+            steps (:case/steps case)
+            checks (:case/checks case)]
+        (cond
+          (not (and case (sequential? steps) (every? map? steps)
+                    (sequential? checks) (every? map? checks)))
+          {:problem "the pinned plan must carry the receipt case and its check definitions"}
+
+          (not= (:receipt/checks receipt) (:ok (checks-of plan case-id)))
+          {:problem "receipt checks must match the pinned plan"})))))
+
+(defn- replay-facts [checks observations]
+  (let [by-id (into {} (map (juxt :check/id identity)) checks)]
+    (into []
+          (keep
+           (fn [fact]
+             (let [check (get by-id (:evidence/check-id fact))
+                   obligation (:check/obligation check)]
+               (when (and check
+                          (= [(:check/case check) (:check/step check) obligation]
+                             ((juxt :evidence/case :evidence/step :evidence/obligation) fact)))
+                 (cond
+                   (:check/readback check) fact
+
+                   (and (contains? readback-obligations obligation)
+                        (not= :readback (:evidence/provenance fact))) nil
+
+                   :else
+                   (when-let [verdict (expectation-verdict
+                                       (:check/declared check)
+                                       (measured-value check (:evidence/value fact)))]
+                     (assoc fact :evidence/observed (observed-value obligation verdict))))))))
+          observations)))
 
 (defn- replay-report [diagnosis receipt]
   (let [run-id (:receipt/run receipt)
         checks (:receipt/checks receipt)
-        facts (readback/verify run-id checks (:receipt/observations receipt))
+        facts (readback/verify run-id checks (replay-facts checks (:receipt/observations receipt)))
         report (diagnosis run-id checks
                           {:evidence (readback/usable checks facts)
                            :sensors  (vec (:receipt/sensors receipt))})
@@ -594,7 +656,7 @@
      :replay/report  report}))
 
 (defn replay
-  "Re-derive a receipt's verdict from its stored observations and sensor records.
+  "Re-derive a receipt's verdict from the pinned plan, stored measurements and sensors.
 
    Nothing is dispatched: this function takes no adapters and no request, so it
    cannot reach the application. `expected` optionally names the identity the
