@@ -12,12 +12,14 @@
    Pure. Data in, a capability set out.")
 
 (defn capability-name
-  "The bare name of capability `c`, which a projection may spell as the string
-   `\"WRITE_REFERENCE\"` or as the keyword `:perm/WRITE_REFERENCE`. Comparing
-   names is what lets both spellings denote the same authority instead of
-   silently denoting nothing."
+  "Normalize a capability or persona name from the projection."
   [c]
-  (when (some? c) (name c)))
+  (cond
+    (string? c) c
+    (or (keyword? c) (symbol? c)) (name c)))
+
+(defn- atomic-capabilities [contract]
+  (into #{} (keep capability-name) (:atomic-capabilities contract)))
 
 (defn capabilities-of
   "The capabilities `persona` holds in `contract`, or nil when the projection
@@ -28,7 +30,7 @@
    composite cannot leak into a capability check."
   [contract persona]
   (when (and contract persona)
-    (let [atoms     (into #{} (map capability-name) (:atomic-capabilities contract))
+    (let [atoms     (atomic-capabilities contract)
           composite (get (:composites contract) (capability-name persona))]
       (when composite
         (into #{} (comp (map capability-name) (filter atoms)) composite)))))
@@ -58,21 +60,24 @@
      :authority/schema  (:schema-version contract)}))
 
 (defn defect
-  "Why the authority cannot discharge a declared requirement, or nil when it
-   can. Each reason is distinguishable, because 'no projection' and 'not
-   granted' are different repairs."
-  [contract {:authority/keys [persona capability]}]
-  (cond
-    (nil? contract)              {:reason :no-authority-anchor
-                                  :want {:persona persona :capability (capability-name capability)}}
-    (not (projected? contract))  {:reason :no-authority-projection
-                                  :want {:persona persona :capability (capability-name capability)}
-                                  :pinned (:contract/version contract)}
-    (nil? (capabilities-of contract persona))
-    {:reason :unknown-persona
-     :want {:persona persona :capability (capability-name capability)}
-     :known (vec (sort (map str (keys (:composites contract)))))}
-    (not (granted? contract persona capability))
-    {:reason :not-granted
-     :want {:persona persona :capability (capability-name capability)}
-     :held (vec (sort (capabilities-of contract persona)))}))
+  "Check a declared capability against the pinned projection.
+   A denial requires a known persona and a named atomic capability."
+  [contract {:authority/keys [persona capability expect] :or {expect :granted}}]
+  (let [capability (capability-name capability)
+        denied? (= :denied expect)
+        held (capabilities-of contract persona)
+        reason (cond
+                 (not (contains? #{:granted :denied} expect)) :invalid-authority-expectation
+                 (nil? contract) :no-authority-anchor
+                 (not (projected? contract)) :no-authority-projection
+                 (nil? held) :unknown-persona
+                 (and denied? (not (contains? (atomic-capabilities contract) capability)))
+                 :unknown-capability
+                 (contains? held capability) (when denied? :unexpected-grant)
+                 :else (when-not denied? :not-granted))]
+    (when reason
+      (cond-> {:reason reason :want {:persona persona :capability capability}}
+        (= :invalid-authority-expectation reason) (assoc :authority/expect expect)
+        (= :no-authority-projection reason) (assoc :pinned (:contract/version contract))
+        (= :unknown-persona reason) (assoc :known (vec (sort (map str (keys (:composites contract))))))
+        (contains? #{:unexpected-grant :not-granted} reason) (assoc :held (vec (sort held)))))))

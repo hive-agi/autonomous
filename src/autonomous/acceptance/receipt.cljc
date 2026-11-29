@@ -363,8 +363,12 @@
     (if (and request-key (map? value) (contains? value request-key))
       (let [request (get value request-key)
             status (:request/status request)
+            api? (= :api/request request-key)
+            refusal (:response/refusal request)
             answered? (and (int? status) (<= 100 status 599))]
         (cond-> (dissoc value :expect/present :expect/status)
+          api? (dissoc :expect/refusal)
+          (and api? answered? (string? refusal) (seq refusal)) (assoc :expect/refusal refusal)
           answered? (assoc :expect/status status)
           (or answered? (and (= :dispatched (:check/obligation check)) (map? request)))
           (assoc :expect/present true)))

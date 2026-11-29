@@ -225,6 +225,28 @@
                                         :binding/authority] req))]
         (is (= :no-authority-projection (answer/outcome a)))))))
 
+(deftest an-explicit-denial-needs-a-known-missing-capability-for-the-case-persona
+  (let [req {:authority/persona :agentes
+             :authority/capability :perm/WRITE_REFERENCE
+             :authority/expect :denied}
+        make-case (fn [persona requirement projection]
+                    (-> (with-anchors fx/read-workflow reference-wire projection)
+                        (assoc-in [:workflow/cases 0 :case/persona] persona)
+                        (assoc-in [:workflow/cases 0 :case/steps 0 :step/binding
+                                   :binding/authority] requirement)))
+        accepted (plan/generate (make-case :agentes req authz))]
+    (is (answer/ok? accepted) (pr-str accepted))
+    (is (= req (get-in accepted [:ok :plan/cases 0 :case/steps 0 :op/authority])))
+    (doseq [[persona requirement projection outcome]
+            [[:escritorio (assoc req :authority/persona :escritorio) authz :authority-unexpected-grant]
+             [:unknown (assoc req :authority/persona :unknown) authz :unknown-persona]
+             [:agentes (assoc req :authority/capability :perm/WRITE_REFERNCE) authz :unknown-capability]
+             [:agentes (dissoc req :authority/capability) authz :unknown-capability]
+             [:escritorio req authz :authority-persona-mismatch]
+             [:agentes (assoc req :authority/expect :maybe) authz :invalid-authority-expectation]
+             [:agentes req nil :no-authority-anchor]]]
+      (is (= outcome (answer/outcome (plan/generate (make-case persona requirement projection))))))))
+
 ;; -----------------------------------------------------------------------------
 ;; Negative: each declared defect is its own refusal
 

@@ -193,6 +193,8 @@
   {:no-authority-anchor     :no-authority-anchor
    :no-authority-projection :no-authority-projection
    :unknown-persona         :unknown-persona
+   :unknown-capability      :unknown-capability
+   :unexpected-grant        :authority-unexpected-grant
    :not-granted             :authority-refused})
 
 (defn- authority-defect
@@ -208,7 +210,15 @@
    :no-authority-anchor rather than quietly passing."
   [ctx binding]
   (when-let [req (:binding/authority binding)]
-    (authority/defect (:authority ctx) req)))
+    (let [persona (:authority/persona req)]
+      (if (and (= :denied (:authority/expect req))
+               (contains? ctx :case/persona)
+               (not= (authority/capability-name (:case/persona ctx))
+                     (authority/capability-name persona)))
+        {:reason :authority-persona-mismatch
+         :want {:persona persona :capability (authority/capability-name (:authority/capability req))}
+         :case/persona (:case/persona ctx)}
+        (authority/defect (:authority ctx) req)))))
 
 (defn resolve-binding
   "Resolve `binding` against the app declaration `ctx` into a plan operation,
@@ -247,6 +257,8 @@
         form-effect* (form-effect form)
         route-authority (:route ctx)
         route-operation (route-op binding)
+        authority-claim (:binding/authority binding)
+        authority-error (authority-defect ctx binding)
         membership-refusal (route/refuse (route/op-defect route-authority route-operation))]
     (cond
       (nil? id)
@@ -315,16 +327,13 @@
       membership-refusal
       membership-refusal
 
-      ;; and the authority must actually hold the capability declared. Derived
-      ;; from the projection's own composites, never from a table here.
-      (authority-defect ctx binding)
-      (let [d (authority-defect ctx binding)]
-        (answer/refusal (get authority-refusals (:reason d) :authority-refused)
-                        (str "the authority cannot discharge "
-                             (pr-str (:authority/capability (:want d)))
-                             " for persona " (pr-str (:authority/persona (:want d)))
-                             " (" (name (:reason d)) ")")
-                        (assoc d :binding/id id)))
+      authority-error
+      (let [{:keys [reason want]} authority-error]
+        (answer/refusal (get authority-refusals reason reason)
+                        (str "the authority cannot discharge " (pr-str (:capability want))
+                             " for persona " (pr-str (:persona want))
+                             " (" (name reason) ")")
+                        (assoc authority-error :binding/id id)))
 
       :else
       (let [declared-obs (:binding/obligations binding)
@@ -404,4 +413,6 @@
                     :op/expect      declared}
              route-authority (assoc :op/route-authority
                                     (route/operation route-authority route-operation))
+             (contains? authority-claim :authority/expect)
+             (assoc :op/authority authority-claim)
              tool (assoc :op/tool tool))))))))

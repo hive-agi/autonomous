@@ -227,20 +227,28 @@
                              :form {:id "34ad904f-50f0-4380-af42-05e32115246a"}})
             (check :delete :effect-deleted))]}]})
 
+(defn- http-action-binding [action operation]
+  (-> (action-binding (assoc action :dispatch [:catalogos/enviar]))
+      (update :binding/contract dissoc :contract/operation)
+      (assoc-in [:binding/contract :contract/openapi-operation] operation)))
+
+(defn- http-request [action origin]
+  (let [base (:binding/base-path action)
+        id (get-in action [:binding/form :id])]
+    {:request/method (get-in action [:binding/expect :expect/method])
+     :request/origin origin
+     :request/path (if id (str base "/" id) base)}))
+
 (defn- browser-write-step
   [step-name operation origin form value]
-  (let [action (-> (action-binding {:id (keyword "op" (name step-name))
-                                    :effect step-name :form form
-                                    :dispatch [:catalogos/enviar]
-                                    :authority {:authority/persona :escritorio
-                                                :authority/capability :perm/WRITE_REFERENCE}})
-                   (update :binding/contract dissoc :contract/operation)
-                   (assoc-in [:binding/contract :contract/openapi-operation] operation))
-        base (:binding/base-path action)
+  (let [action (http-action-binding {:id (keyword "op" (name step-name))
+                                     :effect step-name :form form
+                                     :authority {:authority/persona :escritorio
+                                                 :authority/capability :perm/WRITE_REFERENCE}}
+                                    operation)
         id (:id form)
-        {:expect/keys [method status]} (:binding/expect action)
-        target (cond-> {:readback/request {:request/method method :request/origin origin
-                                           :request/path (if id (str base "/" id) base)}
+        status (get-in action [:binding/expect :expect/status])
+        target (cond-> {:readback/request (http-request action origin)
                         :readback/record-source :browser-response
                         :readback/version-precision :microseconds}
                  id (assoc :readback/record-id id))]
@@ -264,6 +272,32 @@
            :case/steps [(browser-write-step :create "createGroup" origin nil create-value)
                         (browser-write-step :update "updateGroup" origin update-form
                                             (dissoc update-form :id))]}]))
+
+(defn native-direct-denial-workflow
+  "Declare an authenticated direct edit by a persona missing WRITE_REFERENCE."
+  [origin update-form]
+  (let [expect {:expect/status 403 :expect/refusal "capability-denied"}
+        action (-> (http-action-binding {:id :op/denied-update :effect :update :form update-form
+                                         :authority {:authority/persona :agentes
+                                                     :authority/capability :perm/WRITE_REFERENCE
+                                                     :authority/expect :denied}}
+                                        "updateGroup")
+                   (assoc :binding/expect (assoc expect :expect/method :put)))]
+    (assoc writer-workflow
+           :workflow/id :wf/planos-native-denial
+           :workflow/cases
+           [{:case/id :case/agentes-denied-update
+             :case/persona :agentes
+             :case/intent :intent/denial
+             :case/steps
+             [(assoc (step :update action
+                           (assoc (check :update :route-answered) :check/expect expect)
+                           (assoc (check :update :readback-independent)
+                                  :check/expect {:expect/present true :expect/unchanged true}
+                                  :check/readback {:readback/request (http-request action origin)
+                                                   :readback/record-id (:id update-form)
+                                                   :readback/record-source :before-action}))
+                     :step/capability :cap/service)]}])))
 
 (def read-workflow
   "A case whose only step names an operation the released wire DOES export.

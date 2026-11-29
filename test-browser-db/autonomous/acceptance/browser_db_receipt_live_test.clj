@@ -281,89 +281,126 @@
      :adapter/observe
      (fn [op {:keys [run/id]}]
        (let [{:route/keys [method path]} (:op/route op)
+             actor (or (some-> op :op/authority :authority/persona name) "agent")
+             body (json/write-str (dissoc (:op/args op) :id))
              outbound (-> (HttpRequest/newBuilder (URI/create (str origin path)))
                           (.timeout (Duration/ofSeconds 5))
-                          (.header "X-Fixture-Role" "agent")
+                          (.header "X-Fixture-Role" actor)
                           (.header "X-Request-Id" id)
-                          (.method (str/upper-case (name method)) (HttpRequest$BodyPublishers/noBody))
+                          (.header "Content-Type" "application/json")
+                          (.method (str/upper-case (name method))
+                                   (HttpRequest$BodyPublishers/ofString body))
                           .build)]
          (swap! timeline conj :dispatch)
-         (let [response (.send client outbound (HttpResponse$BodyHandlers/discarding))
+         (let [response (.send client outbound (HttpResponse$BodyHandlers/ofString))
                actual (.request response)
                uri (.uri actual)
                status (.statusCode response)
-               correlation (some-> (.headers response) (.firstValue "X-Request-Id") (.orElse nil))]
+               correlation (some-> (.headers response) (.firstValue "X-Request-Id") (.orElse nil))
+               refusal (get (json/read-str (.body response)) "reason")]
            (answer/ok
             [{:observed/obligation :route-answered
               :observed/source :api
               :observed/request id
-              :observed/value {:expect/status status
-                               :api/request {:request/method (keyword (str/lower-case (.method actual)))
-                                             :request/origin (str (.getScheme uri) "://" (.getAuthority uri))
-                                             :request/path (.getRawPath uri)
-                                             :request/correlation correlation
-                                             :request/status status}}}]))))}))
+              :observed/value
+              {:expect/status status
+               :api/request
+               (cond-> {:request/method (keyword (str/lower-case (.method actual)))
+                        :request/origin (str (.getScheme uri) "://" (.getAuthority uri))
+                        :request/path (.getRawPath uri)
+                        :request/correlation correlation
+                        :request/status status}
+                 (string? refusal) (assoc :response/refusal refusal))}}]))))}))
 
-(defn- query-protected-record [container lookup]
-  (when-not (= "group-1" (:record/id lookup))
+(defn- protected-id [id]
+  (if (and (string? id)
+           (or (= "group-1" id) (re-matches #"[0-9a-f-]{36}" id)))
+    id
+    (throw (ex-info "Unexpected protected record key" {}))))
+
+(defn prepare-protected-record! [container id]
+  (sql container (str "CREATE TABLE groups (id text PRIMARY KEY, version bigint NOT NULL, "
+                      "name text NOT NULL); CREATE TABLE denial_effects (group_id text NOT NULL); "
+                      "INSERT INTO groups VALUES ('" (protected-id id) "', 1, 'before');")))
+
+(defn- query-protected-record [container record-id lookup]
+  (when-not (= record-id (:record/id lookup))
     (throw (ex-info "Unexpected protected record key" {})))
   (let [row (sql container (str "SELECT g.id, g.version, g.name, "
                                "(SELECT count(*) FROM denial_effects WHERE group_id = g.id) "
-                               "FROM groups g WHERE g.id = 'group-1';"))
+                               "FROM groups g WHERE g.id = '" (protected-id record-id) "';"))
         [id version name effects] (str/split row #"\|")]
     {:readback/identity lookup
      :readback/record (when-not (str/blank? row)
                         {:record/id id :record/version (parse-long version)
                          :record/value {:name name :effect-count (parse-long effects)}})}))
 
-(defn- exercise-denial [container emit-effect? expected]
+(defn run-direct-denial!
+  "Run a service-only case over a loopback refusal and independent PostgreSQL readback."
+  [container {:keys [path record-id plan-for-origin case-id run-id actor refusal emit-effect?]
+              :or {actor "agent"}}]
   (sql container "DELETE FROM denial_effects;")
   (let [writes (atom [])
         timeline (atom [])
         deny! (fn [^HttpExchange exchange]
                 (let [headers (.getRequestHeaders exchange)]
-                  (if (= "agent" (.getFirst headers "X-Fixture-Role"))
+                  (if (= actor (.getFirst headers "X-Fixture-Role"))
                     (do
                       (when emit-effect?
-                        (sql container "INSERT INTO denial_effects VALUES ('group-1');"))
+                        (sql container (str "INSERT INTO denial_effects VALUES ('"
+                                            (protected-id record-id) "');")))
                       (.set (.getResponseHeaders exchange) "X-Request-Id"
                             (.getFirst headers "X-Request-Id"))
-                      [403 "{}"])
+                      [403 (json/write-str (if refusal
+                                            {:error "forbidden" :reason refusal}
+                                            {}))])
                     [401 "{}"])))
         server (start-server :put path deny! writes)
-        origin (str "http://127.0.0.1:" (.getPort (.getAddress server)))
-        declared (plan origin :put path 403 {:readback/record-id "group-1"
-                                             :readback/record-source :before-action})
-        run-id (str "direct-denial-" (name expected))]
+        origin (str "http://127.0.0.1:" (.getPort (.getAddress server)))]
     (try
-      (let [answer (receipt/run {:diagnosis evidence/diagnose
+      (let [declared (plan-for-origin origin)
+            result (receipt/run {:diagnosis evidence/diagnose
                                  :adapters [(direct-service-adapter origin timeline)]
                                  :readback (fn [lookup]
                                              (swap! timeline conj (:readback/phase lookup))
-                                             (query-protected-record container lookup))}
-                                {:plan declared :run/id run-id :run/case :case/db})
-            saved (:ok answer)
-            [api db] (:receipt/observations saved)
-            readback (:evidence/value db)
-            replay (receipt/replay {:diagnosis evidence/diagnose}
-                                    (wire/read-edn (wire/print-edn saved))
-                                    {:pin (receipt/pin declared)})]
-        (is (= expected (:receipt/verdict saved)) (pr-str answer))
-        (is (= [:api :db] (mapv :evidence/source [api db])))
-        (is (= 403 (get-in api [:evidence/value :api/request :request/status])))
-        (is (= run-id (:evidence/request api) (:evidence/request db)))
-        (is (= 0 (get-in readback [:readback/before :readback/record :record/value :effect-count])))
-        (is (= (if emit-effect? 1 0)
-               (get-in readback [:readback/record :record/value :effect-count])))
-        (is (= expected (get-in replay [:ok :replay/verdict])))
-        (is (= expected (some #(when (= db-check (:check/id %)) (:check/status %))
-                              (get-in replay [:ok :replay/report :report/checks]))))
-        (verify-preview-replay declared saved expected)
-        (is (= ["PUT"] @writes))
-        (is (= [:before :dispatch :after] @timeline)))
+                                             (query-protected-record container record-id lookup))}
+                                {:plan declared :run/id run-id :run/case case-id})]
+        {:result result :plan declared :writes @writes :timeline @timeline})
       (finally (.stop server 0)))))
 
-(deftest chromium-response-joins-independent-postgresql-readback
+(defn- exercise-denial [container emit-effect? expected]
+  (let [run-id (str "direct-denial-" (name expected))
+        {:keys [result plan timeline writes]}
+        (run-direct-denial!
+         container
+         {:path path :record-id "group-1" :case-id :case/db :run-id run-id
+          :emit-effect? emit-effect?
+          :plan-for-origin (fn [origin]
+                            (plan origin :put path 403 {:readback/record-id "group-1"
+                                                         :readback/record-source :before-action}))})
+        saved (:ok result)
+        [api db] (:receipt/observations saved)
+        readback (:evidence/value db)
+        replay (receipt/replay {:diagnosis evidence/diagnose}
+                               (wire/read-edn (wire/print-edn saved))
+                               {:pin (receipt/pin plan)})]
+    (is (= expected (:receipt/verdict saved)) (pr-str result))
+    (is (= [:api :db] (mapv :evidence/source [api db])))
+    (is (= 403 (get-in api [:evidence/value :api/request :request/status])))
+    (is (= run-id (:evidence/request api) (:evidence/request db)))
+    (is (= 0 (get-in readback [:readback/before :readback/record :record/value :effect-count])))
+    (is (= (if emit-effect? 1 0)
+           (get-in readback [:readback/record :record/value :effect-count])))
+    (is (= expected (get-in replay [:ok :replay/verdict])))
+    (is (= expected (some #(when (= db-check (:check/id %)) (:check/status %))
+                          (get-in replay [:ok :replay/report :report/checks]))))
+    (verify-preview-replay plan saved expected)
+    (is (= ["PUT"] writes))
+    (is (= [:before :dispatch :after] timeline))))
+
+(defn with-postgres
+  "Run a fixture with its own PostgreSQL container and no network attachment."
+  [f]
   (let [container (str/trim
                    (docker "run" "--detach" "--rm" "--network" "none"
                            "--name" (str "autonomous-witness-" (UUID/randomUUID))
@@ -371,6 +408,12 @@
                            "-e" "POSTGRES_HOST_AUTH_METHOD=trust" "postgres:16-alpine"))]
     (try
       (wait-for-postgres container)
+      (f container)
+      (finally (docker "rm" "-f" container)))))
+
+(deftest chromium-response-joins-independent-postgresql-readback
+  (with-postgres
+    (fn [container]
       (sql container (str "CREATE TABLE groups (id text PRIMARY KEY, version bigint NOT NULL, "
                           "name text NOT NULL); INSERT INTO groups VALUES "
                           "('group-1', 1, 'before'), ('group-2', 2, 'after');"))
@@ -399,5 +442,4 @@
       (testing "actual service-only 403 with independent before and after SQL"
         (sql container "CREATE TABLE denial_effects (group_id text NOT NULL);")
         (exercise-denial container false :passed)
-        (exercise-denial container true :failed))
-      (finally (docker "rm" "-f" container)))))
+        (exercise-denial container true :failed)))))

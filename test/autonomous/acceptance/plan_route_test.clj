@@ -116,11 +116,13 @@
           (map (fn [[id e]] [id (update e :op #(doc/resolve-node b root %))]))
           (operations-by-id b))))
 
-(defn- inventory
-  "The route authority of the real document."
-  []
-  (let [b (:ok (bundle))]
-    (route/inventory (doc/root-doc b) (vals (resolved-ops b)))))
+(defn route-inventory
+  "Project the route authority from a loaded OpenAPI bundle."
+  [b]
+  (route/inventory (doc/root-doc b) (vals (resolved-ops b))))
+
+(defn- inventory []
+  (route-inventory (:ok (bundle))))
 
 ;; -----------------------------------------------------------------------------
 ;; Intake: the real files are the pinned ones
@@ -290,13 +292,13 @@
            (mapv :readback/version-precision [create-target update-target])))
     (is (= (receipt/pin compiled) (receipt/pin (:ok (plan/generate workflow)))))))
 
-(deftest the-pinned-update-route-omits-the-denial-status
-  (let [update (-> (fx/action-binding {:id :op/denied-update :effect :update
-                                      :form {:id "197ccb26-8598-480e-956d-2eac004db994"}
-                                      :dispatch [:catalogos/enviar]})
-                   (assoc-in [:binding/contract :contract/openapi-operation] "updateGroup")
-                   (assoc :binding/expect {:expect/method :put :expect/status 403}))
-        result (binding/resolve-binding (readonly-ctx) update)]
+(deftest the-historical-pinned-contract-refuses-the-native-denial-declaration
+  (let [workflow (-> (fx/native-direct-denial-workflow
+                      "http://127.0.0.1:18493"
+                      {:id "197ccb26-8598-480e-956d-2eac004db994"})
+                     (update :workflow/context assoc :route (inventory)
+                             :authority (:ok (pinned/read-authz))))
+        result (plan/generate workflow)]
     (is (= :wire-status-undeclared (answer/outcome result)) (pr-str result))
     (is (= {:reason :status-undeclared :want [200 400 404 500] :got 403}
            (get-in result [:error :data])))))

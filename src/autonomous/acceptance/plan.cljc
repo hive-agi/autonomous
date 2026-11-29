@@ -68,6 +68,7 @@
   ;; UNQUALIFIED :id and reads nil — the same trap on every namespaced key
   (let [id      (:case/id case)
         persona (:case/persona case)
+        ctx     (assoc ctx :case/persona persona)
         ;; a declaration may spell these namespaced or bare; accept either, so
         ;; a fixture written plainly is not silently an empty case
         steps   (or (:case/steps case) (:steps case))

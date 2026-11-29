@@ -31,13 +31,16 @@
    :record/value {:name "original" :effects []}})
 
 (defn- execute
-  [{:keys [api-request state-after reader diagnosis run-id]
+  [{:keys [api-request state-after reader diagnosis run-id expected-refusal reported-refusal]
     :or {api-request (assoc target :request/correlation "request-17" :request/status 403)
          state-after protected
          reader identity
          diagnosis reference-diagnosis
          run-id "denial-17"}}]
-  (let [timeline (atom [])
+  (let [plan (cond-> plan expected-refusal
+               (assoc-in [:plan/cases 0 :case/checks 0 :check/expect :expect/refusal]
+                         expected-refusal))
+        timeline (atom [])
         queries (atom [])
         persist (atom protected)
         adapter {:adapter/id :http/direct :adapter/capability :cap/service
@@ -49,8 +52,9 @@
                     [{:observed/obligation :route-answered
                       :observed/request "request-17"
                       :observed/source :api
-                      :observed/value {:expect/status (:request/status api-request)
-                                       :api/request api-request}}]))}
+                      :observed/value (cond-> {:expect/status (:request/status api-request)
+                                               :api/request api-request}
+                                        reported-refusal (assoc :expect/refusal reported-refusal))}]))}
         result (receipt/run
                 {:diagnosis diagnosis
                  :adapters [adapter]
@@ -59,12 +63,36 @@
                              (swap! queries conj query)
                              (reader {:readback/identity query :readback/record @persist}))}
                 {:plan plan :run/id run-id :run/case :case/denial})]
-    {:result result :timeline timeline :queries queries}))
+    {:result result :timeline timeline :queries queries :plan plan}))
 
 (defn denial-example
   "Seal a direct denial receipt with optional injected diagnosis and protected-row fault."
   [options]
-  (assoc (execute options) :plan plan))
+  (execute options))
+
+(deftest a-native-denial-is-judged-by-the-raw-http-reason
+  (let [expected "capability-denied"
+        other "scope-denied"
+        request (assoc target :request/correlation "request-17" :request/status 403)
+        exercised (fn [raw reported]
+                    (execute {:api-request (cond-> request raw (assoc :response/refusal raw))
+                              :expected-refusal expected
+                              :reported-refusal reported}))
+        passed (exercised expected other)
+        saved (get-in passed [:result :ok])
+        replay (fn [observed]
+                 (receipt/replay {:diagnosis reference-diagnosis} observed
+                                 {:run/id (:receipt/run saved)
+                                  :pin (receipt/pin (:plan passed))}))]
+    (is (= :passed (:receipt/verdict saved)))
+    (is (= [:before :dispatch :after] @(:timeline passed)))
+    (is (= :failed (get-in (exercised other expected) [:result :ok :receipt/verdict])))
+    (is (= :incomplete (get-in (exercised nil expected) [:result :ok :receipt/verdict])))
+    (is (= :passed (get-in (replay saved) [:ok :replay/verdict])))
+    (is (= :failed
+           (get-in (replay (assoc-in saved [:receipt/observations 0 :evidence/value :api/request
+                                           :response/refusal] other))
+                   [:ok :replay/verdict])))))
 
 (defn- replay [saved]
   (receipt/replay {:diagnosis reference-diagnosis}
