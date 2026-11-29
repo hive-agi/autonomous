@@ -268,15 +268,16 @@
    answering 409 where the plan declared 201 FAILS even though a response
    arrived.
 
-   nil means unjudgeable -- no declaration, no comparable value, or an unknown
-   form -- and an unjudgeable observation yields NO evidence, leaving the check
-   :incomplete rather than quietly green."
+   A contradiction on a supported field fails the check. A pass requires an
+   observation for every supported field in the declaration. An incomplete
+   observation without a contradiction yields nil."
   [declared value]
-  (let [declared (into {} (filter (fn [[k _]] (contains? expectation-keys k))) declared)]
+  (let [declared (select-keys declared expectation-keys)]
     (when (and (seq declared) (map? value))
-      (let [vs (keep #(compare-key declared value %) (sort-by str (keys declared)))]
-        (when (seq vs)
-          (if (every? #(= :ok %) vs) :ok :fail))))))
+      (let [verdicts (mapv #(compare-key declared value %) (keys declared))]
+        (cond
+          (some #{:fail} verdicts) :fail
+          (every? #{:ok} verdicts) :ok)))))
 
 (defn observed-value
   "The diagnosis's :evidence/observed for `verdict` on `obligation`. The two

@@ -15,10 +15,10 @@
 
 (defn- browser-value [request]
   (cond-> {:expect/present (some? request)}
-    request (assoc :expect/status (:request/status request)
-                   :browser/request request
+    request (assoc :browser/request request
                    :browser/correlation (:request/correlation request)
-                   :browser/at (:request/at request))))
+                   :browser/at (:request/at request))
+    (some? (:request/status request)) (assoc :expect/status (:request/status request))))
 
 (defn- observation [run-id obligation witness]
   (let [request (:witness/request witness)

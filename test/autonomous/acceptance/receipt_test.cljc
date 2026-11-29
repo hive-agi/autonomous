@@ -415,6 +415,12 @@
   (testing "a present but wrong value fails"
     (is (= :fail (receipt/expectation-verdict {:expect/status 201}
                                               {:expect/status 409}))))
+  (testing "positive evidence must cover every comparable expectation"
+    (let [declared {:expect/status 201 :expect/present true}]
+      (is (nil? (receipt/expectation-verdict declared {:expect/status 201})))
+      (is (= :fail (receipt/expectation-verdict declared {:expect/status 409})))
+      (is (= :ok (receipt/expectation-verdict declared
+                                              {:expect/status 201 :expect/present true})))))
   (testing "an absent expectation is its own declared outcome"
     (is (= :ok (receipt/expectation-verdict {:expect/present :absent}
                                             {:expect/present :absent}))))

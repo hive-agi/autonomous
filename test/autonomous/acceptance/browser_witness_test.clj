@@ -84,8 +84,7 @@
     (is (= :browser (:observed/source observed)))
     (is (= obligation (:observed/obligation observed)))
     (is (= true (:expect/present value)))
-    (is (contains? value :expect/status))
-    (is (nil? (:expect/status value)))
+    (is (not (contains? value :expect/status)))
     (is (= 17 (:browser/correlation value)))
     (is (= request (:browser/request value)))))
 
