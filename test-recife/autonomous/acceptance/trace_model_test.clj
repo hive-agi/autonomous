@@ -1,6 +1,7 @@
 (ns autonomous.acceptance.trace-model-test
-  "TLC checks the trace verifier over bounded arrival and replay schedules."
-  (:require [autonomous.acceptance.trace :as trace]
+  "TLC checks trace and log binding over bounded arrival and replay schedules."
+  (:require [autonomous.acceptance.log :as log]
+            [autonomous.acceptance.trace :as trace]
             [clojure.test :refer [deftest is testing]]
             [hive-recife.core :as recife]
             [recife.core :as r]
@@ -42,6 +43,22 @@
    :left (dissoc (assoc matched :span/id "left") :span/request)
    :right (dissoc (assoc matched :span/id "right") :span/revision)})
 
+(def ^:private log-check
+  (-> check
+      (dissoc :check/trace)
+      (assoc :check/id :check/log :check/obligation :log-observed
+             :check/log {:log/request endpoint :log/service "reference"})))
+
+(def ^:private log-fields
+  {:span/service :log/service :span/run :log/run :span/case :log/case
+   :span/operation :log/operation :span/revision :log/revision :span/request :log/request})
+
+(defn- log-line [span]
+  (reduce-kv (fn [entry field key]
+               (if (contains? span field) (assoc entry key (get span field)) entry))
+             {:log/check :check/log}
+             log-fields))
+
 (defn- verifier [state]
   (let [seen (::seen state)
         samples (mapv candidates seen)
@@ -51,13 +68,22 @@
                 (conj (assoc (merge (:left candidates) (:right candidates)) :span/id "stitched"))
                 (and (= :relabel fault) (contains? seen :foreign))
                 (conj (assoc (:foreign candidates) :span/id "relabeled" :span/request request-id)))
-        raw (merge context {:evidence/check-id :check/trace :evidence/source :harness
-                            :evidence/obligation :trace-observed
-                            :evidence/provenance :fixture-span
+        log? (= :log (::kind state))
+        check (if log? log-check check)
+        raw (merge context {:evidence/check-id (:check/id check)
+                            :evidence/source (if log? :log :harness)
+                            :evidence/obligation (:check/obligation check)
+                            :evidence/provenance (if log? :fixture-log :fixture-span)
                             :evidence/observed :ok
-                            :evidence/value spans})
-        evidence (cond-> [raw] (::dispatched? state) (conj reply))]
-    (or (:evidence/observed (first (trace/verify run-id [check] evidence))) :incomplete)))
+                            :evidence/value (if log?
+                                              (into [] (comp (remove #(= "error" (:span/id %)))
+                                                             (map log-line)) spans)
+                                              spans)})
+        evidence (cond-> [raw] (::dispatched? state) (conj reply))
+        verify (if log? log/verify trace/verify)]
+    (if (= :trust-summary fault)
+      (:evidence/observed raw)
+      (or (:evidence/observed (first (verify run-id [check] evidence))) :incomplete))))
 
 (defn- step [{:keys [action candidate] :as state}]
   (case (::phase state)
@@ -94,11 +120,14 @@
 (rh/definvariant a-match-is-unreachable [state]
   (not= :ok (::replay state)))
 
-(defn- model [fault invariants]
-  {:name ::trace-check :init-state {::phase :open ::seen #{} ::dispatched? false
-                                    ::verdict :none ::replay :none ::fault fault}
-   :components (into [trace-lifecycle] (map first) invariants)
-   :safety (mapv second invariants)})
+(defn- model
+  ([fault invariants] (model :trace fault invariants))
+  ([kind fault invariants]
+   {:name ::response-evidence :init-state {::phase :open ::seen #{} ::dispatched? false
+                                           ::verdict :none ::replay :none ::fault fault
+                                           ::kind kind}
+    :components (into [trace-lifecycle] (map first) invariants)
+    :safety (mapv second invariants)}))
 
 (def ^:private binding-law
   [passing-requires-one-complete-span "passing-requires-one-complete-span"])
@@ -124,3 +153,25 @@
         (is (= :ok (::verdict broken)))
         (is (every? (::seen broken) required))
         (is (not (contains? (::seen broken) :complete)))))))
+
+(rh/definvariant passing-requires-one-complete-log-line [state]
+  (or (not= :ok (::verdict state))
+      (and (::dispatched? state) (contains? (::seen state) :complete))))
+
+(deftest log-replay-requires-its-own-complete-entry
+  (let [law [passing-requires-one-complete-log-line "passing-requires-one-complete-log-line"]
+        stable [replay-agrees-with-seal "replay-agrees-with-seal"]
+        result (recife/check! (model :log :none [law stable]))
+        reachable (recife/check! (model :log :none [[a-match-is-unreachable "a-match-is-unreachable"]]))]
+    (is (= :ok (:status result)) (pr-str result))
+    (is (= :ok (::replay (last (get-in reachable [:details :counterexample :states]))))
+        (pr-str reachable))
+    (doseq [fault [:stitch :relabel :trust-summary]]
+      (testing (name fault)
+        (let [result (recife/check! (model :log fault [law]))
+              trace (get-in result [:details :counterexample])
+              broken (last (:states trace))]
+          (is (= :fail (:status result)) (pr-str result))
+          (is (= :safety (:violation-type trace)))
+          (is (= :ok (::verdict broken)))
+          (is (not (contains? (::seen broken) :complete))))))))

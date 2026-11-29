@@ -300,3 +300,144 @@
                        (trace-check-status
                         (replay! (alter trace-check-id #(assoc % :evidence/observed :fail)))))))
               (is (= 1 (count @calls))))))))))
+
+(def ^:private log-check-id :check/log)
+(def ^:private log-message "fixture diagnostic payload stays local")
+
+(defn- logged-case-plan [origin]
+  (update-in (traced-case-plan origin) [:plan/cases 0 :case/checks] conj
+             {:check/id log-check-id :check/step :step/update
+              :check/obligation :log-observed :check/expect {:expect/log true}
+              :check/log {:log/service span-service
+                          :log/request {:request/method :put :request/origin origin
+                                        :request/path "/api/groups/group-1"}}}))
+
+(defn- observed-logs [received mode]
+  (let [line (fn [run case request]
+               (str "hive.run.id=" run " test.id=" case
+                    " hive.operation=catalog/update hive.artifact.revision=catalog-1"
+                    " hive.request.id=" request " message=\"" log-message "\""))
+        run (:run/id received)
+        request (:request/id received)
+        wanted (line run ":case/denial" request)
+        foreign (line run ":case/denial" "unrelated-request")
+        prefixed (line run ":case/denial-shadow" request)]
+    (case mode
+      :wrong-request {span-service foreign}
+      :wrong-case {span-service prefixed}
+      :wrong-service {"decoy-service" wanted}
+      :conflict {span-service (str wanted " hive.request.id=unrelated-request")}
+      :qualified-decoy {span-service (line run ":case/denial" (str ":" request))}
+      :numeric-decoy {span-service (line run ":case/denial" "42")}
+      {"unavailable-service" nil
+       span-service (str/join "\n" [foreign prefixed
+                                    (line "different-run" ":case/denial" request)
+                                    wanted wanted])})))
+
+(defn- request-for [mode]
+  (case mode
+    :numeric-request "0042"
+    :numeric-decoy "0042"
+    :qualified-request "req/observed"
+    :qualified-decoy "req/target"
+    (str (name mode) "-request")))
+
+(defn- log-run [container mode probes]
+  (let [run-id (name mode)
+        recorded (atom nil)
+        trace (host-fixture/trace-port
+               (fn [_]
+                 (if (= :missing-trace mode) [] (observed-traces (server-span @recorded) :ready)))
+               fixture/trace-joins fixture/->evidence-run)
+        log (host-fixture/log-port
+             (fn [scope]
+               (swap! probes conj scope)
+               (observed-logs @recorded mode))
+             fixture/log-joins fixture/->evidence-run)
+        readiness (when (not= :blocked mode)
+                    (host-fixture/readiness-port fixture-plan fixture/observation
+                                                 (fn [_] (engine-health (str "id=" container)))))]
+    (db/run-direct-denial!
+     container
+     {:path "/api/groups/group-1" :record-id "group-1" :case-id :case/denial
+      :run-id run-id :request-id (request-for mode)
+      :response-correlation (when (= :wrong-response mode) "wrong-echo")
+      :refusal "capability-denied" :plan-for-origin logged-case-plan
+      :record-http! #(reset! recorded %)
+      :execute (fn [application request]
+                 (execute-target readiness run-id (assoc application :trace trace :log log) request))})))
+
+(defn- log-check-status [report]
+  (:check/status (some #(when (= log-check-id (:check/id %)) %) (:report/checks report))))
+
+(deftest hosted-log-evidence-replays-against-the-observed-http-response
+  (db/with-postgres
+    (fn [container]
+      (db/prepare-protected-record! container "group-1")
+      (doseq [[mode expected log-status]
+              [[:ready :passed :passed]
+               [:numeric-request :passed :passed]
+               [:qualified-request :passed :passed]
+               [:qualified-decoy :incomplete :incomplete]
+               [:numeric-decoy :incomplete :incomplete]
+               [:wrong-request :incomplete :incomplete]
+               [:wrong-case :incomplete :incomplete]
+               [:wrong-service :incomplete :incomplete]
+               [:conflict :incomplete :incomplete]
+               [:missing-trace :incomplete :passed]
+               [:wrong-response :incomplete :incomplete]
+               [:blocked :incomplete :incomplete]]]
+        (testing (name mode)
+          (let [calls (atom [])
+                {:keys [result plan writes timeline]} (log-run container mode calls)
+                {:keys [saved replay]} result
+                trace-status (if (contains? #{:missing-trace :blocked :wrong-response} mode)
+                               :incomplete :passed)
+                rows (:receipt/observations saved)]
+            (is (= (if (= :blocked mode) [] ["PUT"]) writes))
+            (is (= (case mode :blocked [] :wrong-response [:before :dispatch]
+                         [:before :dispatch :after]) timeline))
+            (is (= expected (:receipt/verdict saved) (:replay/verdict replay)))
+            (is (true? (:replay/agrees? replay)))
+            (is (= trace-status (trace-check-status (:replay/report replay))))
+            (is (= log-status (log-check-status (:receipt/report saved))
+                   (log-check-status (:replay/report replay))))
+            (is (= (if (contains? #{:blocked :wrong-response} mode) []
+                       [{:run/id (name mode) :run/case :case/denial
+                         :check/id log-check-id :step/id :step/update :op/id :catalog/update
+                         :contract/version "catalog-1" :request/id (request-for mode)}])
+                   @calls))
+            (is (not (str/includes? (wire/print-edn saved) log-message)))
+            (when (= :ready mode)
+              (let [i (first (keep-indexed (fn [i row]
+                                            (when (= log-check-id (:evidence/check-id row)) i))
+                                          rows))
+                    path [:receipt/observations i]
+                    row (get rows i)
+                    sample-path (into path [:evidence/value 0])
+                    replay! (fn [candidate]
+                              (-> (receipt/replay {:diagnosis evidence/diagnose} candidate
+                                                  {:run/id "ready" :pin (receipt/pin plan)})
+                                  :ok :replay/report log-check-status))]
+                (is (= :log (:evidence/source row)))
+                (is (= [{:log/service span-service :log/run "ready" :log/case ":case/denial"
+                         :log/check log-check-id :log/operation :catalog/update
+                         :log/revision "catalog-1" :log/request "ready-request"}]
+                       (:evidence/value row)))
+                (doseq [[field value] [[:log/request "foreign-request"]
+                                       [:log/run "foreign-run"]
+                                       [:log/revision "stale"]]]
+                  (is (= :incomplete (replay! (assoc-in saved (conj sample-path field)
+                                                         value)))))
+                (is (= :incomplete (replay! (assoc-in saved (conj path :evidence/source) :harness))))
+                (is (= :passed (replay! (assoc-in saved (conj path :evidence/observed) :fail))))
+                (let [api-index (first (keep-indexed (fn [i ev]
+                                                      (when (= :check/refused (:evidence/check-id ev)) i))
+                                                    rows))
+                      api [:receipt/observations api-index]]
+                  (is (= :incomplete
+                         (replay! (-> saved
+                                      (assoc-in (conj api :evidence/request) "swapped")
+                                      (assoc-in (into api [:evidence/value :api/request :request/correlation])
+                                                "swapped"))))))
+                (is (= 1 (count @calls)))))))))))

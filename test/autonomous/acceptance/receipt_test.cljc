@@ -24,6 +24,7 @@
    an independent observable. No test oracle is generated from the observations:
    expectations come from the plan."
   (:require [autonomous.acceptance.adapter :as adapter]
+            [autonomous.acceptance.log :as log]
             [autonomous.acceptance.plan :as plan]
             [autonomous.acceptance.planos-fixture :as fx]
             [autonomous.acceptance.receipt :as receipt]
@@ -903,6 +904,33 @@
     (let [missing (update-in plan [:plan/cases 0 :case/checks]
                              #(remove (comp #{:route-answered} :check/obligation) %))]
       (is (= :invalid-trace-check (answer/outcome (receipt/checks-of missing case-id)))))))
+
+(deftest unbound-log-evidence-cannot-carry-a-verdict
+  (let [row {:evidence/check-id :check/removed
+             :evidence/obligation :log-observed :evidence/observed :ok}
+        verified (log/verify "run" [] [row])]
+    (is (= [(dissoc row :evidence/observed)] verified))
+    (is (empty? (log/usable verified)))))
+
+(deftest a-log-check-pins-the-service-and-paired-response
+  (let [check {:check/obligation :log-observed :check/step "create"
+               :check/expect {:expect/log true}
+               :check/log {:log/service "thing-service"
+                           :log/request {:request/method :post
+                                         :request/origin "https://things.invalid"
+                                         :request/path "/api/things"}}}
+        with-log (update-in own-workflow [:workflow/cases 0 :case/steps 0 :checks] conj check)
+        plan (:ok (plan/generate with-log))
+        case-id :case/svc-write
+        log-check (some #(when (= :log-observed (:check/obligation %)) %)
+                        (:ok (receipt/checks-of plan case-id)))]
+    (is (= (:check/log check) (:check/log log-check)))
+    (is (= :api (:check/response-source log-check)))
+    (is (= #{:log} (:check/sources log-check)))
+    (is (= 201 (get-in log-check [:check/response :expect/status])))
+    (let [missing (update-in plan [:plan/cases 0 :case/checks]
+                             #(remove (comp #{:route-answered} :check/obligation) %))]
+      (is (= :invalid-log-check (answer/outcome (receipt/checks-of missing case-id)))))))
 
 (deftest the-one-wrapper-carries-the-compilers-pins-into-receipt-and-replay
   (let [a (plan/generate (anchored-workflow pinned-wire pinned-authority))]

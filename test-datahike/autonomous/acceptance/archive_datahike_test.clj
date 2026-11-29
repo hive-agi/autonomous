@@ -164,6 +164,67 @@
         (fn [invoke]
           (invoke {"command" "receipt" "target" "durable-denial" "run_id" run-id}))))}))
 
+(deftest a-file-backed-log-receipt-replays-by-run-id
+  (let [root (doto (io/file "target/datahike-archive-test") .mkdirs)
+        dir (.toFile (Files/createTempDirectory (.toPath root) "log-"
+                                                (make-array FileAttribute 0)))
+        opts {:backend :file :db-path (.getAbsolutePath (io/file dir "db"))
+              :store-name (str (random-uuid))}
+        run-id "archived-log"
+        request-id "archived-log-request"
+        observed (atom nil)
+        log-check :check/log
+        plan-for (fn [origin]
+                   (update-in (denial/fixture-plan origin) [:plan/cases 0 :case/checks] conj
+                              {:check/id log-check :check/step :step/update
+                               :check/obligation :log-observed :check/expect {:expect/log true}
+                               :check/log {:log/service "catalog"
+                                           :log/request {:request/method :put :request/origin origin
+                                                         :request/path "/api/groups/group-1"}}}))
+        log-probe (fn [_]
+                    [{:log/run (:run/id @observed) :log/request (:request/id @observed)
+                      :log/case ":case/denial" :log/check log-check
+                      :log/operation :catalog/update :log/revision "catalog-1"
+                      :log/service "catalog"}])]
+    (try
+      (let [{:keys [result plan writes timeline]}
+            (db/with-postgres
+              (fn [container]
+                (db/prepare-protected-record! container "group-1")
+                (with-store
+                  opts
+                  (fn [store]
+                    (db/run-direct-denial!
+                     container
+                     {:path "/api/groups/group-1" :record-id "group-1" :case-id :case/denial
+                      :run-id run-id :request-id request-id :refusal "capability-denied"
+                      :plan-for-origin plan-for :record-http! #(reset! observed %)
+                      :execute (fn [port request]
+                                 (with-preview-tool
+                                   {:receipt-archive (archive-port store)
+                                    :targets {"durable-log" {:plan (:plan request) :case (:run/case request)
+                                                             :port (assoc port :log log-probe)}}}
+                                   (fn [invoke]
+                                     (invoke {"command" "receipt" "target" "durable-log" "run_id" run-id}))))})))))
+            saved (get-in result [:ok :preview/receipt])]
+        (is (= ["PUT"] writes))
+        (is (= [:before :dispatch :after] timeline))
+        (is (= :passed (:receipt/verdict saved)))
+        (is (= {:status :saved} (get-in result [:ok :preview/archive])))
+        (with-store
+          opts
+          (fn [store]
+            (let [archive (archive-port store)
+                  fact (some #(when (= log-check (:evidence/check-id %)) %)
+                             (filter :evidence/source (port/-facts-of store run-id)))]
+              (is (= saved (:ok (archive/fetch archive run-id))))
+              (is (= :log (:evidence/source fact)))
+              (is (= request-id (get-in fact [:evidence/value 0 :log/request])))
+              (verify-preview-replay plan archive run-id :passed)))))
+      (finally
+        (doseq [f (reverse (file-seq dir))]
+          (io/delete-file f true))))))
+
 (defn- archive-fault [{:keys [query store-facts!] :as archive} fault]
   (let [miss-read? (atom false)]
     (assoc archive

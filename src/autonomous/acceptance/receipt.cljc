@@ -36,6 +36,7 @@
    required and a host or a caller may supply it. Pure: the only effect is the
    adapter fn the caller supplied."
   (:require [autonomous.acceptance.adapter :as adapter]
+            [autonomous.acceptance.log :as log]
             [autonomous.acceptance.readback :as readback]
             [autonomous.acceptance.readiness :as readiness]
             [autonomous.acceptance.trace :as trace]
@@ -77,7 +78,8 @@
    :rendered             :render
    :dispatched           :client
    :fixture-ready        :infrastructure
-   :trace-observed       :infrastructure})
+   :trace-observed       :infrastructure
+   :log-observed         :infrastructure})
 
 (def absent-obligations
   "Obligations whose declared outcome is that something is NOT there."
@@ -176,6 +178,7 @@
         target (:check/readback chk)
         fixture? (readiness/check? chk)
         trace? (trace/check? chk)
+        log? (log/check? chk)
         before? (readback/unchanged-target? target)
         view? (readback/browser-view? chk)
         declared (:check/expect chk)]
@@ -201,6 +204,15 @@
                      (not (contains? chk :check/readback)))))
       (answer/refusal :invalid-trace-check
                       "trace requires a service, pinned request and paired response check"
+                      {:check/id (:check/id chk)})
+
+      (and (or log? (contains? chk :check/log))
+           (not (and log? response
+                     (log/target? (:check/log chk) (:op/route step))
+                     (= {:expect/log true} declared)
+                     (not (contains? chk :check/readback)))))
+      (answer/refusal :invalid-log-check
+                      "log requires a service, pinned request and paired response check"
                       {:check/id (:check/id chk)})
 
       (and (contains? chk :check/readback)
@@ -231,13 +243,16 @@
                 :check/layer      layer
                 :check/want       (if (contains? absent-obligations obligation)
                                     :absent :present)
-                :check/sources    #{(cond (or fixture? trace?) :harness
+                :check/sources    #{(cond log? :log
+                                          (or fixture? trace?) :harness
                                           (readback/persistence-check? chk) :db
                                           :else source)}
                 :check/declared   declared}
          fixture? (assoc :check/fixture (:check/fixture chk))
          trace? (assoc :check/trace (:check/trace chk) :check/response response
                        :check/response-source source)
+         log? (assoc :check/log (:check/log chk) :check/response response
+                     :check/response-source source)
          target (assoc :check/readback target :check/response response))))))
 
 (defn- paired-response [checks step]
@@ -268,7 +283,7 @@
                              (or (:op/capability step) default-capability)
                              :api)
                         chk step
-                        (when (or (:check/readback chk) (trace/check? chk))
+                        (when (or (:check/readback chk) (trace/check? chk) (log/check? chk))
                           (paired-response checks (:step/id step))))
              #(answer/ok (conj rows %))))))))
    (answer/ok [])
@@ -588,10 +603,11 @@
 (defn- verify-observations [run-id checks evidence]
   (->> evidence
        (readback/verify run-id checks)
-       (trace/verify run-id checks)))
+       (trace/verify run-id checks)
+       (log/verify run-id checks)))
 
 (defn- diagnostic-evidence [checks evidence]
-  (trace/usable (readback/usable checks evidence)))
+  (->> evidence (readback/usable checks) trace/usable log/usable))
 
 (defn- execute-with [diagnosis port plan run-id case-id checks]
   (answer/bind
@@ -601,8 +617,7 @@
            application (filterv (complement readiness/check?) checks)
            {:keys [ready? evidence sensors]} (fixture-gate (:readiness port) run-id case-id
                                                            gates application)
-           app-checks (filterv (complement trace/check?) application)
-           trace-checks (filterv trace/check? application)
+           app-checks (filterv #(not (or (trace/check? %) (log/check? %))) application)
            executed (if ready?
                       (run-steps selected (:readback port) (case-of plan case-id)
                                  app-checks run-id)
@@ -610,7 +625,9 @@
        (answer/bind
         executed
         (fn [observations]
-          (let [observations (trace/collect (:trace port) run-id trace-checks observations)
+          (let [observations (->> observations
+                                  (trace/collect (:trace port) run-id application)
+                                  (log/collect (:log port) run-id application))
                 run {:evidence (into evidence (verify-observations run-id application observations))
                      :sensors (into (vec (:sensors port)) sensors)}]
             (answer/ok
@@ -621,7 +638,8 @@
   "Execute one case of `plan` over the port's adapters and seal the result.
 
    `port`    {:diagnosis fn :adapters [adapter ..] :sensors [sensor ..]
-              :readback optional-fn :readiness optional-fn :trace optional-fn}
+              :readback optional-fn :readiness optional-fn
+              :trace optional-fn :log optional-fn}
 
    A fixture-ready check uses :readiness before application I/O. The port
    receives only the run and case and returns the measured fixture identity
@@ -629,6 +647,8 @@
 
    A trace-observed check passes the measured response identity to :trace
    after dispatch. The port returns projected spans for that request.
+   A log-observed check similarly passes the response identity to :log,
+   which returns projected log entries.
 
    The independent readback port receives the lookup identity after a joined
    check's response. Protected-record checks also read a baseline before dispatch.
@@ -735,7 +755,7 @@
                           (= [(:check/case check) (:check/step check) obligation]
                              ((juxt :evidence/case :evidence/step :evidence/obligation) fact)))
                  (cond
-                   (or (:check/readback check) (trace/check? check)) fact
+                   (or (:check/readback check) (trace/check? check) (log/check? check)) fact
 
                    (and (readiness/check? check)
                         (not= :fixture-readiness (:evidence/provenance fact))) nil
