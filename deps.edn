@@ -86,6 +86,10 @@
   ;; for the example. Its suite is a bridge suite: example/orders/README.md.
   :example/orders-dev
   {:extra-paths ["example/orders/src" "example/orders/test"]}
+  ;; Use with :test, Hive CLJS, and Chromium installed for Playwright.
+  :browser-witness-test {:extra-paths ["test-browser"]
+                         :main-opts ["-m" "kaocha.runner" "--config-file" "tests-browser-witness.edn"]}
+
   ;; Use with :test and the JVM Hive Recife dependency on the classpath.
   :recife-test {:extra-paths ["test-recife"]
                 :main-opts ["-m" "kaocha.runner" "--config-file" "tests-recife.edn"]}

@@ -1,0 +1,4 @@
+#kaocha/v1
+{:tests [{:id :browser-witness
+          :test-paths ["test-browser"]
+          :ns-patterns ["-test$"]}]}
