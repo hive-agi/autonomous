@@ -1,0 +1,12 @@
+{:addon/id           "hive.acceptance-replay-preview"
+ :addon/kind         :addon
+ :addon/type         :native
+ :addon/init-ns      "hive.acceptance-replay-preview.addon"
+ :addon/init-fn      "addon-ctor"
+ :addon/version      "0.0.1"
+ :addon/capabilities #{:tools :health-reporting}
+ :addon/config       {}
+ :addon/description  "PREVIEW: the first, smallest host surface over the verified Autonomous acceptance wrapper. Data-only plan, receipt and replay for a service-only case, over one closed synthetic in-memory service. No evaluation, no filesystem or URL loading, no external traffic, no secrets, no shared data; stateless between calls and cleared on shutdown."
+ :addon/license      "MIT"
+ :addon/maturity     :experimental
+ :addon/trust-class  :foss}

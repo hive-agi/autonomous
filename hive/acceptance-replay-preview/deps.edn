@@ -1,0 +1,56 @@
+{:paths ["src" "resources"]
+
+ ;; A PREVIEW host surface over the verified acceptance wrapper. It is a SIBLING
+ ;; MODULE, not part of the portable runner: the runner never depends on it, and
+ ;; the core library never grows a hive dependency.
+ ;;
+ ;; PACKAGING, measured rather than assumed:
+ ;;
+ ;;   * `autonomous.acceptance.plan` / `.receipt` are NOT in the published
+ ;;     autonomous 0.3.0 jar (`unzip -l autonomous-0.3.0.jar` carries no
+ ;;     acceptance namespace), so the wrapper must come from SOURCE.
+ ;;   * `hive-test.evidence` is NOT in hive-test 0.5.2 or 0.5.3, so the real
+ ;;     diagnosis is likewise a SOURCE leg, never a declared coordinate.
+ ;;
+ ;; hive-addon.hot.inject/project-paths reads ONLY this file's :paths — it
+ ;; deliberately does not resolve :deps. So a hot inject with
+ ;; :resolve-deps? false would put `src`/`resources` on the classpath and
+ ;; resolve NOTHING else: autonomous and hive-addon must already be on the host
+ ;; classpath. That is the real activation constraint, stated in the report.
+ ;; Declaring them here is what makes the module testable on its own.
+ :deps
+ {org.clojure/clojure   {:mvn/version "1.12.1"}
+  io.github.hive-agi/hive-addon {:mvn/version "1.1.14"}}
+
+ :aliases
+ {;; DEFAULT suite — offline, no unpublished coordinate:
+ ;;
+ ;;   hive-clj -J-Xmx2g -M:test
+ ;;
+ ;; :local/root "../.." is the in-workspace worktree of autonomous itself, so the
+ ;; VERIFIED acceptance wrapper is exercised at its own source.
+ :test
+ {:extra-paths ["test"]
+  :extra-deps {io.github.hive-agi/autonomous {:local/root "../.."}
+               lambdaisland/kaocha          {:mvn/version "1.91.1392"}
+               org.clojure/test.check       {:mvn/version "1.1.3"}}
+  :main-opts ["-m" "kaocha.runner"]}
+
+ ;; The real diagnosis suite uses the evidence implementation from hive-test.
+ ;; Add its pinned source directory through a CLI alias, for example:
+ ;;   clojure -Sdeps '{:aliases {:evidence-source {:extra-paths ["<hive-test-worktree>/src"]}}}' -M:evidence-source:test-real
+ :test-real
+ {:extra-paths ["test"]
+  :extra-deps {io.github.hive-agi/autonomous {:local/root "../.."}
+               lambdaisland/kaocha          {:mvn/version "1.91.1392"}
+               org.clojure/test.check       {:mvn/version "1.1.3"}}
+  :main-opts ["-m" "kaocha.runner" "--config-file" "tests-real.edn"]}
+
+ ;; A REPL for hand inspection of the same surface.
+ :dev
+ {:extra-deps {io.github.hive-agi/autonomous {:local/root "../.."}
+               nrepl/nrepl                  {:mvn/version "1.3.1"}
+               cider/cider-nrepl            {:mvn/version "0.58.0"}}}
+
+ :nrepl
+ {:extra-deps {cider/cider-nrepl {:mvn/version "0.58.0"}}}}}

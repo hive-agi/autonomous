@@ -1,0 +1,10 @@
+#kaocha/v1
+;; The DEFAULT suite: this module and the autonomous source tree only. No
+;; unpublished coordinate. `tests-real.edn` carries the hive-test.evidence leg
+;; separately, because that namespace is absent from the published jars.
+{:tests [{:id :preview
+          :test-paths ["test"]
+          ;; explicit: the real-diagnosis namespace needs a source path this
+          ;; default run does not carry, so it must not be loaded here
+          :ns-patterns ["^hive\\.acceptance-replay-preview\\.addon-test$"]}]
+ :plugins []}

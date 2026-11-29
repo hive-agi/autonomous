@@ -1,0 +1,266 @@
+(ns hive.acceptance-replay-preview.addon
+  "IAddon `hive.acceptance-replay-preview`: the first, smallest HOST SURFACE over
+   the verified Autonomous acceptance wrapper.
+
+   A thin adapter and nothing more. It composes
+   `hive.acceptance-replay-preview.surface`, which itself composes the verified
+   `autonomous.acceptance.plan` / `autonomous.acceptance.receipt` and changes
+   neither. The portable runner is untouched: this module depends on it, never
+   the reverse.
+
+   One tool, `acceptance_replay_preview`, with a command per operation:
+
+     help      the operation list
+     describe  the admitted vocabulary: operations, capabilities, effects,
+               obligations, verdicts, the port and the adapter class
+     plan      compile a DECLARED workflow into the wrapper's data-only plan
+     receipt   run ONE planned case over the closed synthetic service and seal
+               a portable receipt
+     replay    re-derive a sealed receipt's verdict from stored data, reaching
+               nothing
+
+   Isolation, which is what makes an offline preview safe to mount:
+
+     - The service is a PRIVATE in-memory atom pair (store, call counter) owned
+       by this instance. Nothing is shared between instances or with any other
+       addon. No socket, no file, no URL, no secret, no external traffic.
+     - `initialize!` and `shutdown!` are IDEMPOTENT, and `shutdown!` resets the
+       store so a stopped addon holds no observations.
+     - The diagnosis port is INJECTED at construction (`make-addon`), never
+       accepted over the wire: a request carrying a fn is refused, so the tool
+       cannot be coaxed into evaluating anything.
+
+   The addon is otherwise stateless between calls: it keeps no history, no
+   cache and no session."
+  (:require [autonomous.domain.answer :as answer]
+            [autonomous.domain.wire :as wire]
+            [clojure.string :as str]
+            [hive.acceptance-replay-preview.surface :as surface]
+            [hive-addon.protocol :as addon]))
+
+(def addon-id-value
+  "The registry key: a new, unique id. No pre-existing addon claims it."
+  "hive.acceptance-replay-preview")
+
+(def tool-name
+  "The one tool this addon contributes."
+  "acceptance_replay_preview")
+
+;; =============================================================================
+;; Request normalization (pure)
+;; =============================================================================
+
+(defn param
+  "Read `k` from host `params`, which may spell keys as strings or keywords."
+  [params k]
+  (or (get params k) (get params (keyword k))))
+
+(defn op-of
+  "The operation `params` names, as a keyword. Accepts \"plan\" and :plan."
+  [params]
+  (let [c (param params "command")]
+    (cond
+      (keyword? c) c
+      (string? c)  (keyword c)
+      :else        nil)))
+
+(def ^:private request-keys
+  "Host field spellings -> the request keys the surface reads.
+
+   A JSON host names `run_id`; the surface reads `:run-id`. Keywordizing blindly
+   would bind `:run_id`, read nil, and silently fall back to a default -- a run
+   identity quietly replaced by \"run-preview\". The mapping is explicit so a
+   field the host sends always lands on the key that consumes it."
+  {"workflow" :workflow
+   "plan"     :plan
+   "run_id"   :run-id
+   "case"     :case
+   "faults"   :faults
+   "receipt"  :receipt
+   "request"  :request
+   "req"      :req})
+
+(defn request-key
+  "The request key host field `k` names: a mapped spelling, else keyword kebab."
+  [k]
+  (let [s (if (keyword? k) (name k) (str k))]
+    (or (get request-keys s)
+        (keyword (str/replace s "_" "-")))))
+
+(defn request-of
+  "The request map `params` carries: its `request`/`req` member, else the params
+   themselves minus the routing keys.
+
+   A host hands one flat map; this keeps that usable while letting a caller be
+   explicit. Nothing is read or evaluated: whatever is here is passed as data."
+  [params]
+  (let [p        (into {} (map (fn [[k v]] [(request-key k) v])) params)
+        explicit (or (:request p) (:req p))]
+    (if (some? explicit)
+      explicit
+      (dissoc p :command :request :req :agent-id))))
+
+;; =============================================================================
+;; State
+;; =============================================================================
+
+(defn- initial-state
+  "A fresh, uninitialized state. `diagnosis` is the injected port or nil."
+  [diagnosis]
+  {:lifecycle :new
+   :store     (atom {})
+   :calls     (atom 0)
+   :diagnosis diagnosis
+   :runs      0})
+
+(defn- env-of
+  "The dispatch environment the surface needs."
+  [state]
+  {:store     (:store state)
+   :calls     (:calls state)
+   :diagnosis (:diagnosis state)})
+
+;; =============================================================================
+;; Tool
+;; =============================================================================
+
+(def ^:private tool-template
+  "The advertised tool: a closed command enum plus the operation's own fields.
+   The description states the isolation so a caller knows the blast radius
+   before calling."
+  {:name tool-name
+   :description (str "Acceptance replay PREVIEW (offline, data-only). Compile a declared workflow into "
+                     "a plan, run one planned case over a CLOSED synthetic in-memory service, and "
+                     "re-derive a sealed receipt's verdict with no live call. No evaluation, no file or "
+                     "URL loading, no socket, no secret, no shared data: the only effect is a private "
+                     "atom that shutdown clears. command=describe lists the admitted vocabulary.")
+   :inputSchema {:type "object"
+                 :properties {"command" {:type "string"
+                                         :enum (vec surface/op-order)
+                                         :description "help | describe | plan | receipt | replay"}
+                              "workflow" {:type "object"
+                                          :description "[plan|receipt] a declared workflow; omit for the built-in smoke declaration"}
+                              "plan" {:type "object"
+                                      :description "[receipt] a plan already compiled by command=plan"}
+                              "run_id" {:type "string"
+                                        :description "[receipt] the run identity (default run-preview)"}
+                              "case" {:type "string"
+                                      :description "[receipt] the case id to run (default :case/preview-write)"}
+                              "faults" {:type "object"
+                                        :description "[receipt] override one obligation's observed value, to drive a declared-vs-observed mismatch"}
+                              "receipt" {:type "object"
+                                         :description "[replay] the envelope command=receipt answered"}
+                              "agent_id" {:type "string"
+                                          :description "you: for attribution; never a filter"}}
+                 :required ["command"]}})
+
+(defn- content
+  "The MCP content envelope: the Answer as EDN text, marked an error when it is
+   a refusal."
+  [a]
+  (cond-> {:content [{:type "text" :text (wire/print-edn a)}]}
+    (answer/refused? a) (assoc :isError true)))
+
+(defn- run-op
+  "Pipeline: normalize, check the lifecycle, dispatch. Help and describe need no
+   initialized addon; everything else does.
+
+   `state` is the instance's state ATOM (the defrecord field), taken directly:
+   destructuring it as a map would read `@nil` and throw."
+  [state params]
+  (let [op  (op-of params)
+        req (request-of params)
+        {:keys [lifecycle]} @state]
+    (cond
+      (contains? #{:help :describe} op)
+      (surface/dispatch (env-of @state) op req)
+
+      (not= :active lifecycle)
+      (answer/refusal :preview/not-running
+                      "the acceptance replay preview is not initialized"
+                      {:preview/scope surface/scope-id :preview/lifecycle lifecycle})
+
+      :else
+      (let [a (surface/dispatch (env-of @state) op req)]
+        (when (= :receipt op)
+          (swap! state update :runs inc))
+        a))))
+
+(defn tool
+  "Boundary: attach the handler to the advertised schema."
+  [state]
+  (assoc tool-template
+         :handler (fn [params] (content (run-op state params)))))
+
+;; =============================================================================
+;; IAddon
+;; =============================================================================
+
+(defrecord AcceptanceReplayPreview [state]
+  addon/IAddon
+  (addon-id [_] addon-id-value)
+  (addon-type [_] :native)
+  (capabilities [_] #{:tools :health-reporting})
+  (initialize! [_ config]
+    (locking state
+      (if (= :active (:lifecycle @state))
+        ;; idempotent: a second call says so and touches nothing
+        {:success? true :already-initialized? true
+         :metadata {:preview/scope surface/scope-id}}
+        (let [cfg  (or config {})
+              diag (or (param cfg "diagnosis")
+                       (:diagnosis cfg)
+                       (:diagnosis @state))]
+          (if (and (some? diag) (not (fn? diag)))
+            {:success? false
+             :errors ["the injected :diagnosis must be a fn of [run-id checks run]"]}
+            (do
+              (swap! state assoc
+                     :lifecycle :active
+                     :diagnosis diag
+                     :runs 0)
+              (reset! (:store @state) {})
+              (reset! (:calls @state) 0)
+              {:success? true
+               :errors []
+               :metadata {:preview/scope surface/scope-id
+                          :preview/ops (vec surface/op-order)}}))))))
+  (shutdown! [_]
+    (locking state
+      ;; idempotent, and it leaves no observation behind
+      (reset! (:store @state) {})
+      (reset! (:calls @state) 0)
+      (swap! state assoc :lifecycle :stopped :runs 0))
+    nil)
+  (tools [_] [(tool state)])
+  (schema-extensions [_] {})
+  (health [_]
+    (let [{:keys [lifecycle runs]} @state]
+      (if (= :active lifecycle)
+        {:status :ok
+         :details {:preview/scope surface/scope-id
+                   :preview/runs runs
+                   :preview/ops (vec surface/op-order)}}
+        {:status :down :details {:lifecycle lifecycle}})))
+  (excluded-tools [_] #{})
+  (hooks [_] {}))
+
+(defn make-addon
+  "Construct an UNINITIALIZED addon.
+
+   `opts` {:diagnosis fn} — an optional diagnosis port `[run-id checks run] ->
+   report`, injected HERE (host wiring) and never over the wire. Omitted, the
+   preview uses `surface/reference-diagnosis`, the port contract written
+   locally, so it works offline with no unreleased coordinate."
+  ([] (make-addon {}))
+  ([opts]
+   (let [diag (or (:diagnosis opts) (param opts "diagnosis"))]
+     (when (and (some? diag) (not (fn? diag)))
+       (throw (ex-info "the injected :diagnosis must be a fn of [run-id checks run]"
+                       {:preview/scope surface/scope-id})))
+     (->AcceptanceReplayPreview (atom (initial-state diag))))))
+
+(defn addon-ctor
+  "Pipeline: the hive-addon.mount constructor, config -> uninitialized IAddon."
+  [config]
+  (make-addon (or config {})))
