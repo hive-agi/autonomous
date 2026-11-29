@@ -31,10 +31,12 @@
    :record/value {:name "original" :effects []}})
 
 (defn- execute
-  [{:keys [api-request state-after reader]
+  [{:keys [api-request state-after reader diagnosis run-id]
     :or {api-request (assoc target :request/correlation "request-17" :request/status 403)
          state-after protected
-         reader identity}}]
+         reader identity
+         diagnosis reference-diagnosis
+         run-id "denial-17"}}]
   (let [timeline (atom [])
         queries (atom [])
         persist (atom protected)
@@ -50,14 +52,19 @@
                       :observed/value {:expect/status (:request/status api-request)
                                        :api/request api-request}}]))}
         result (receipt/run
-                {:diagnosis reference-diagnosis
+                {:diagnosis diagnosis
                  :adapters [adapter]
                  :readback (fn [query]
                              (swap! timeline conj (:readback/phase query))
                              (swap! queries conj query)
                              (reader {:readback/identity query :readback/record @persist}))}
-                {:plan plan :run/id "denial-17" :run/case :case/denial})]
+                {:plan plan :run/id run-id :run/case :case/denial})]
     {:result result :timeline timeline :queries queries}))
+
+(defn denial-example
+  "Seal a direct denial receipt with optional injected diagnosis and protected-row fault."
+  [options]
+  (assoc (execute options) :plan plan))
 
 (defn- replay [saved]
   (receipt/replay {:diagnosis reference-diagnosis}

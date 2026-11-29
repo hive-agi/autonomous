@@ -98,6 +98,14 @@
                 {:local/root "hive/acceptance-replay-preview"}}
    :main-opts ["-m" "kaocha.runner" "--config-file" "tests-browser-db-witness.edn"]}
 
+  ;; Supply the Hive Test and Hive Datahike providers on this isolated basis.
+  :datahike-evidence-test
+  {:extra-paths ["test" "test-datahike"]
+   :extra-deps {lambdaisland/kaocha {:mvn/version "1.91.1392"}
+                io.github.hive-agi/hive-acceptance-replay-preview
+                {:local/root "hive/acceptance-replay-preview"}}
+   :main-opts ["-m" "kaocha.runner" "--config-file" "tests-datahike-evidence.edn"]}
+
   ;; Use with :test and the JVM Hive Recife dependency on the classpath.
   :recife-test {:extra-paths ["test-recife"]
                 :main-opts ["-m" "kaocha.runner" "--config-file" "tests-recife.edn"]}
