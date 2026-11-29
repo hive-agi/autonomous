@@ -29,6 +29,8 @@
             --config PATH      EDN file (default ./autonomous.edn)
      token  mint a bearer token
             --actor NAME --scopes read,write
+     plan   compile one workflow EDN file to canonical plan EDN
+     graph  emit a stable-ID graph from the same compiled plan
 
    Only stdout carries MCP in stdio mode; everything else goes to stderr."
   (:require [autonomous.bridge.client :as client]
@@ -185,10 +187,36 @@
               (println (wire/print-edn (:entry minted)))
               0))))))
 
+(defn- export-command [command args renderer-qn]
+  (if (= 1 (count args))
+    (let [compile-file (requiring-resolve 'autonomous.acceptance.export/compile-file)
+          render       (requiring-resolve renderer-qn)
+          result       (compile-file (first args))]
+      (if (answer/ok? result)
+        (do (println (render (:ok result))) 0)
+        (do (err (wire/print-edn result)) 2)))
+    (do (err (wire/print-edn {:error {:type :usage
+                                      :message (str "autonomous " command
+                                                    " requires one workflow EDN path")}}))
+        2)))
+
+(defn- plan-command [args]
+  (export-command "plan" args 'autonomous.acceptance.export/print-plan))
+
+(defn- graph-command [args]
+  (export-command "graph" args 'autonomous.acceptance.export/print-graph))
+
+(defn dispatch
+  "Public command dispatch. Plan reads and compiles workflow data without starting a runtime."
+  [command args]
+  (case command
+    "serve" (serve args)
+    "token" (token args)
+    "plan" (plan-command args)
+    "graph" (graph-command args)
+    (do (err "usage: autonomous serve|token|plan|graph [options]") 2)))
+
 (defn -main [& [command & args]]
-  (let [code (case command
-               "serve" (serve args)
-               "token" (token args)
-               (do (err "usage: autonomous serve|token [options]") 2))]
+  (let [code (dispatch command args)]
     (shutdown-agents)
     (System/exit code)))
