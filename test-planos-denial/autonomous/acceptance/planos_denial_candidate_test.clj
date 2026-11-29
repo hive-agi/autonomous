@@ -12,7 +12,7 @@
             [clojure.test :refer [deftest is]]
             [hive-test.evidence :as evidence]))
 
-(def ^:private backend-pin
+(def backend-pin
   {:artifact/commit "cd5eb3047030fca32eef5f7d8d1e81f60270161f"
    :artifact/patch-sha256 "41b45c1e3cdca49618eeeca78d879a42939a5e36c26ed1fbec5fbc9d2f089afc"
    :artifact/sha256 "6fbf8b9f963aeda2aa7c69c02fe52b59cfceaa0aa85b45fb34c908fa4b6d2434"})

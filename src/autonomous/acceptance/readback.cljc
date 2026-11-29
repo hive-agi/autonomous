@@ -1,10 +1,18 @@
 (ns autonomous.acceptance.readback
-  "Join a response to independent persisted observations of its declared record.
-   The host owns the query. The same identity comparisons apply when sealing a
-   run and replaying its saved evidence."
+  "Join a response to database, application-state and rendered observations of its record.
+   The same identity comparisons apply when sealing a run and replaying its evidence."
   (:require [autonomous.domain.answer :as answer]))
 
 (def ^:private route-keys [:request/method :request/origin :request/path])
+
+(def browser-view-obligations #{:app-state :rendered})
+
+(defn browser-view? [check]
+  (and (:check/readback check)
+       (contains? browser-view-obligations (:check/obligation check))))
+
+(defn persistence-check? [check]
+  (and (:check/readback check) (not (browser-view? check))))
 
 (defn unchanged-target?
   "Whether a readback compares a protected record before and after a direct request."
@@ -210,9 +218,40 @@
         :ok
         :fail))))
 
+(defn- view-verdict [run-id check {:keys [query version]} row]
+  (let [view (get-in row [:evidence/value :browser/view])
+        record (record-state query view)
+        rendered? (= :rendered (:check/obligation check))]
+    (when (and query record
+               (= [run-id (:check/case check) (:check/step check) (:check/operation check)
+                   (:check/revision check) (:check/obligation check) :browser :browser-view]
+                  ((juxt :evidence/run :evidence/case :evidence/step :evidence/operation
+                         :evidence/revision :evidence/obligation :evidence/source
+                         :evidence/provenance) row))
+               (= (:request/id query) (:evidence/request row) (:view/correlation view))
+               (or (not rendered?) (boolean? (:view/visible? view))))
+      (if (and (= version (:record/version record))
+               (= (get-in check [:check/declared :expect/value]) (:record/value record))
+               (or (not rendered?) (:view/visible? view)))
+        :ok
+        :fail))))
+
+(defn- verify-db-row [run-id check target unique? row]
+  (let [result (:evidence/value row)
+        observed (when (and unique? (= :db (:evidence/source row))
+                            (= :readback (:evidence/provenance row)))
+                   (verdict run-id check target result))
+        reported (:readback/identity result)]
+    (cond-> (assoc row
+                   :evidence/run (:run/id reported)
+                   :evidence/operation (:op/id reported)
+                   :evidence/step (:step/id reported)
+                   :evidence/revision (:contract/version reported)
+                   :evidence/request (:request/id reported))
+      observed (assoc :evidence/observed observed))))
+
 (defn verify
-  "Recheck raw joined rows. Keep unusable observations for inspection without
-   awarding a verdict. Normalize valid claims from the reported identity."
+  "Re-evaluate joined views and database rows from their raw evidence."
   [run-id checks evidence]
   (let [joined (into {} (keep #(when (:check/readback %) [(:check/id %) %])) checks)
         counts (frequencies (map :evidence/check-id evidence))]
@@ -221,19 +260,13 @@
        (let [id (:evidence/check-id row)]
          (if-let [check (get joined id)]
            (let [target (lookup run-id check evidence)
-                 result (:evidence/value row)
-                 observed (when (and (= 1 (get counts id))
-                                     (= :db (:evidence/source row))
-                                     (= :readback (:evidence/provenance row)))
-                            (verdict run-id check target result))
-                 reported (:readback/identity result)]
-             (cond-> (assoc (dissoc row :evidence/observed)
-                            :evidence/run (:run/id reported)
-                            :evidence/operation (:op/id reported)
-                            :evidence/step (:step/id reported)
-                            :evidence/revision (:contract/version reported)
-                            :evidence/request (:request/id reported))
-               observed (assoc :evidence/observed observed)))
+                 unique? (= 1 (get counts id))
+                 row (dissoc row :evidence/observed)]
+             (if (browser-view? check)
+               (if-let [observed (when unique? (view-verdict run-id check target row))]
+                 (assoc row :evidence/observed observed)
+                 row)
+               (verify-db-row run-id check target unique? row)))
            row)))
      evidence)))
 

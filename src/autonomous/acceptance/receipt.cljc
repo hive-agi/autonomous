@@ -71,6 +71,7 @@
    :effect-deleted       :persistence
    :readback-independent :persistence
    :readback-absent      :persistence
+   :app-state            :read-model
    :rendered             :render
    :dispatched           :client})
 
@@ -170,6 +171,7 @@
         layer (get obligation-layers obligation)
         target (:check/readback chk)
         before? (readback/unchanged-target? target)
+        view? (readback/browser-view? chk)
         declared (:check/expect chk)]
     (cond
       (nil? layer)
@@ -179,7 +181,10 @@
 
       (and (contains? chk :check/readback)
            (not (and (= source (if before? :api :browser))
-                     (= :readback-independent obligation)
+                     (if view?
+                       (and (= :browser-response (:readback/record-source target))
+                            (nil? (:readback/version-precision target)))
+                       (= :readback-independent obligation))
                      (readback/target? target (:op/route step))
                      response
                      (map? declared)
@@ -202,7 +207,7 @@
                 :check/layer      layer
                 :check/want       (if (contains? absent-obligations obligation)
                                     :absent :present)
-                :check/sources    #{(if target :db source)}
+                :check/sources    #{(if (readback/persistence-check? chk) :db source)}
                 :check/declared   (:check/expect chk)}
          target (assoc :check/readback target :check/response response))))))
 
@@ -379,15 +384,17 @@
    id, the case, the step); every identity claim the adapter made is kept.
 
    A readback claiming it came from the dispatch is refused: the write would be
-   grading itself. An observation with no judgeable declaration yields NO row, so
-   its check stays :incomplete instead of quietly green."
+   grading itself. Joined browser views retain the raw sample for verification
+   against the response. Other observations need a judgeable expectation."
   [run-id chk step obs]
   (let [obligation (:check/obligation chk)
-        verdict    (expectation-verdict (:check/declared chk)
-                                        (measured-value chk (:observed/value obs)))
+        view?      (readback/browser-view? chk)
+        verdict    (when-not view?
+                     (expectation-verdict (:check/declared chk)
+                                          (measured-value chk (:observed/value obs))))
         shown      (provenance-of obs)]
     (cond
-      (nil? verdict)
+      (and (nil? verdict) (not view?))
       (answer/ok nil)
 
       (and (contains? readback-obligations obligation) (not= :readback shown))
@@ -399,7 +406,7 @@
 
       :else
       (answer/ok
-       (into {:evidence/id         [run-id (:step/id step) obligation]
+       (into (cond-> {:evidence/id         [run-id (:step/id step) obligation]
               :evidence/run        run-id
               :evidence/check-id   (:check/id chk)
               :evidence/case       (:check/case chk)
@@ -409,12 +416,12 @@
               :evidence/request    (or (:observed/request obs) (:op/id step))
               :evidence/revision   (:check/revision chk)
               :evidence/source     (first (:check/sources chk))
-              :evidence/observed   (observed-value obligation verdict)
               :evidence/declared   (:check/declared chk)
               :evidence/value      (:observed/value obs)
               :evidence/provenance shown
               :evidence/at         (:observed/at obs)
               :evidence/detail     (:observed/detail obs)}
+               verdict (assoc :evidence/observed (observed-value obligation verdict)))
              (keep (fn [[claim ev-k]]
                      (when-let [v (get obs claim)] [ev-k v])))
              identity-fields)))))
@@ -465,9 +472,10 @@
 
 (defn- observe-step [selected read! run-id checks step]
   (let [in-step (filterv #(= (:check/step %) (:step/id step)) checks)
-        dispatch-checks (filterv (complement :check/readback) in-step)]
+        db-checks (filterv readback/persistence-check? in-step)
+        dispatch-checks (filterv (complement readback/persistence-check?) in-step)]
     (answer/bind
-     (readback/before read! run-id in-step)
+     (readback/before read! run-id db-checks)
      (fn [snapshots]
        (answer/bind
         (adapter/dispatch selected step
@@ -476,7 +484,7 @@
         (fn [observations]
           (answer/bind
            (evidence-of run-id dispatch-checks step observations)
-           #(readback/collect read! run-id in-step % snapshots))))))))
+           #(readback/collect read! run-id db-checks % snapshots))))))))
 
 (defn- run-steps [selected read! case checks run-id]
   (reduce

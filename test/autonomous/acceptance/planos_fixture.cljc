@@ -251,12 +251,17 @@
         target (cond-> {:readback/request (http-request action origin)
                         :readback/record-source :browser-response
                         :readback/version-precision :microseconds}
-                 id (assoc :readback/record-id id))]
+                 id (assoc :readback/record-id id))
+        expect {:expect/present true :expect/value value}
+        view-target (dissoc target :readback/version-precision)]
     (assoc (step step-name action
                  (assoc (check step-name :route-answered) :check/expect {:expect/status status})
                  (assoc (check step-name :readback-independent)
-                        :check/expect {:expect/present true :expect/value value}
-                        :check/readback target))
+                        :check/expect expect :check/readback target)
+                 (assoc (check step-name :app-state)
+                        :check/expect expect :check/readback view-target)
+                 (assoc (check step-name :rendered)
+                        :check/expect expect :check/readback view-target))
            :step/capability :cap/browser)))
 
 (defn native-browser-writer-workflow

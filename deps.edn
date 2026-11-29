@@ -103,6 +103,11 @@
   {:extra-paths ["test-planos-denial"]
    :main-opts ["-m" "kaocha.runner" "--config-file" "tests-planos-denial.edn"]}
 
+  ;; Combine with :planos-denial-test, the Hive CLJS provider and Chromium.
+  :planos-writer-view-test
+  {:extra-paths ["test-planos-writer-view" "test-browser"]
+   :main-opts ["-m" "kaocha.runner" "--config-file" "tests-planos-writer-view.edn"]}
+
   ;; Combine with :planos-denial-test and the Hive Recife provider.
   :planos-denial-model-test
   {:extra-paths ["test-planos-denial-model"]

@@ -271,7 +271,8 @@
         compiled (:ok result)
         steps (get-in compiled [:plan/cases 0 :case/steps])
         checked (receipt/checks-of compiled :case/escritorio-write)
-        [create-route create-db update-route update-db] (:ok checked)
+        [create-route create-db create-state create-view
+         update-route update-db update-state update-view] (:ok checked)
         [create-target update-target] (mapv :check/readback [create-db update-db])]
     (is (answer/ok? result) (pr-str result))
     (is (= [:cap/browser :cap/browser] (mapv :op/capability steps)))
@@ -290,6 +291,10 @@
     (is (= [nil id] (mapv :readback/record-id [create-target update-target])))
     (is (= [:microseconds :microseconds]
            (mapv :readback/version-precision [create-target update-target])))
+    (is (= [:read-model :render :read-model :render]
+           (mapv :check/layer [create-state create-view update-state update-view])))
+    (is (every? #(= #{:browser} (:check/sources %))
+                [create-state create-view update-state update-view]))
     (is (= (receipt/pin compiled) (receipt/pin (:ok (plan/generate workflow)))))))
 
 (deftest the-historical-pinned-contract-refuses-the-native-denial-declaration

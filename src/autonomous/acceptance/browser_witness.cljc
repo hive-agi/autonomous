@@ -6,7 +6,8 @@
    Autonomous run id for the same host invocation, because a Hive CLJS
    RunReport carries no Autonomous run id. The adapter forwards raw request
    values; Autonomous evaluates them against the declared expectation."
-  (:require [autonomous.domain.answer :as answer]))
+  (:require [autonomous.acceptance.readback :as readback]
+            [autonomous.domain.answer :as answer]))
 
 (def capability :cap/browser)
 
@@ -41,13 +42,24 @@
                                " " (:request/origin request) (:request/path request)
                                " -> " (:request/status request)))})))
 
+(defn- view-observation [run-id obligation view]
+  (when (map? view)
+    {:observed/run run-id
+     :observed/source :browser
+     :observed/provenance :browser-view
+     :observed/obligation obligation
+     :observed/request (:view/correlation view)
+     :observed/value {:browser/view view}}))
+
 (defn- observations-from [run-id checked allowed snapshot]
   (answer/ok
    (into []
          (keep (fn [obligation]
                  (when (contains? allowed obligation)
-                   (when-let [witness (get-in snapshot [:witnesses obligation])]
-                     (observation run-id obligation witness)))))
+                   (if (contains? readback/browser-view-obligations obligation)
+                     (view-observation run-id obligation (get-in snapshot [:views obligation]))
+                     (when-let [witness (get-in snapshot [:witnesses obligation])]
+                       (observation run-id obligation witness))))))
          checked)))
 
 (defn- process-snapshot [run-id checked allowed snapshot]
@@ -126,11 +138,12 @@
    {:witness/source :browser :witness/capture .. :witness/request ..}}}. The
    host projects the matching witness record from the hive-cljs run-plan report
    and binds it to this run; run-plan itself does not carry Autonomous identity.
-   Only the raw linked request and completed capture metadata are consumed.
-   This adapter can answer only :dispatched and :route-answered; DOM rendering
-   and persistence require their own observations."
+   The host can include :views keyed by :app-state or :rendered. These carry
+   the measured record and :view/correlation from the captured response.
+   Rendered samples also carry :view/visible?."
   [{:keys [id capture obligations]}]
-  (let [allowed (set (filter network-obligations obligations))
+  (let [supported (into network-obligations readback/browser-view-obligations)
+        allowed (set (filter supported obligations))
         observe (fn [op ctx]
                   (observe-run capture
                                (:run/id ctx)
