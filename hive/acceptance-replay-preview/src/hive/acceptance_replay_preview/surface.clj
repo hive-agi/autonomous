@@ -27,9 +27,9 @@
         them is refused by the wrapper, not widened here.
 
      4. SCOPED. Every answer is stamped with this preview's scope, and `replay`
-        refuses an envelope written under another scope. Scoping lives on the
-        ENVELOPE, never on the receipt, so the verified receipt format and its
-        pin are left byte-identical.
+        refuses an envelope written under another scope. Native receipts use
+        the caller's separate plan and run identity and the host diagnosis.
+        Preview scope lives on the envelope, leaving the receipt unchanged.
 
    Pure except the adapter the caller supplies. Data in, data out."
   (:require [autonomous.acceptance.adapter :as adapter]
@@ -438,33 +438,53 @@
 ;; replay — the same verdict from stored data, reaching nothing
 ;; =============================================================================
 
-(defn replay-op
-  "Re-derive an envelope's receipt verdict from its STORED observations.
+(defn- replay-answer [diagnosis r expected]
+  (answer/bind
+   (receipt/replay {:diagnosis diagnosis} r expected)
+   (fn [out]
+     (answer/ok (assoc out
+                       :preview/scope scope-id
+                       :preview/op :replay
+                       :preview/run (:replay/run out))))))
 
-   Takes no adapter and no request, so it cannot reach the service. Accepts the
-   whole envelope `receipt` answered and refuses one written under another
-   scope, so a receipt from a different preview is not replayed as this one."
+(defn- replay-native [diagnosis raw {:keys [plan run-id]}]
+  (cond
+    (not (and (map? plan) (sequential? (:plan/cases plan))
+              (string? run-id) (seq run-id)))
+    (answer/refusal :preview/expected-identity
+                    "native receipt replay requires an independently supplied plan and run_id"
+                    {:preview/scope scope-id})
+
+    (not (fn? diagnosis))
+    (answer/refusal :preview/diagnosis-required
+                    "native receipt replay requires the host diagnosis port"
+                    {:preview/scope scope-id})
+
+    :else
+    (replay-answer diagnosis raw {:pin (receipt/pin plan) :run/id run-id})))
+
+(defn replay-op
+  "Replay a scoped preview envelope or a native receipt with its separate plan
+   and run identity. No adapter or application request is involved."
   [diagnosis req]
-  ;; the ENVELOPE is the request's :receipt member: comparing the request itself
-  ;; against the scope would read nil and refuse every honest replay
-  (let [env   (:receipt req)
+  (let [env (:receipt req)
         scope (:preview/scope env)
-        r     (:preview/receipt env)]
+        r (:preview/receipt env)]
     (cond
-      ;; an empty envelope is NO envelope: without this branch it would fall to
-      ;; the scope check, read a nil scope and be refused as foreign -- a
-      ;; misleading answer, since nothing foreign was ever supplied
       (or (nil? env) (and (map? env) (empty? env)))
       (answer/refusal :preview/no-receipt
-                      "a replay needs a sealed receipt (:receipt, as command=receipt answered it)"
+                      "a replay needs a sealed receipt"
                       {:preview/scope scope-id})
+
+      (and (map? env) (not (contains? env :preview/scope)) (contains? env :receipt/format))
+      (replay-native diagnosis env req)
 
       (not= scope scope-id)
       (answer/refusal :preview/foreign-scope
                       (str "this envelope was written under " (pr-str scope)
                            ", not this preview's scope")
                       {:preview/scope-target scope-id
-                       :preview/scope-got    scope})
+                       :preview/scope-got scope})
 
       (nil? r)
       (answer/refusal :preview/no-receipt
@@ -472,13 +492,7 @@
                       {:preview/scope scope-id})
 
       :else
-      (answer/bind
-       (receipt/replay {:diagnosis (or diagnosis reference-diagnosis)} r {})
-       (fn [out]
-         (answer/ok (assoc out
-                           :preview/scope  scope-id
-                           :preview/op     :replay
-                           :preview/run    (:replay/run out))))))))
+      (replay-answer (or diagnosis reference-diagnosis) r {}))))
 
 ;; =============================================================================
 ;; dispatch — the closed entry point

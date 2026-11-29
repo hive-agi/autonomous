@@ -19,7 +19,8 @@
      2. it answers the verdict the preview's own declarations imply;
      3. a replay through the same real port agrees with the stored verdict and
         reaches nothing."
-  (:require [autonomous.domain.answer :as answer]
+  (:require [autonomous.acceptance.receipt :as receipt]
+            [autonomous.domain.answer :as answer]
             [autonomous.domain.wire :as wire]
             [clojure.test :refer [deftest is testing]]
             [hive.acceptance-replay-preview.addon :as addon]
@@ -94,6 +95,43 @@
         (is (true? (:replay/agrees? rp)))
         (is (= (mapv :check/id (:report/failures report))
                (mapv :check/id (get-in rp [:replay/report :report/failures]))))))))
+
+(deftest the-tool-replays-a-native-receipt-with-a-separate-plan-and-run-identity
+  (let [ad (real)
+        plan (:preview/plan (ok-of ad {"command" "plan"}))
+        run-id "native-service-3"
+        calls (atom 0)
+        adapter (surface/synthetic-adapter (atom {}) calls
+                                           {:faults {:route-answered {:expect/status 409}}})
+        raw (get-in
+             (receipt/run {:diagnosis evidence/diagnose :adapters [adapter]}
+                          {:plan plan :run/id run-id :run/case surface/default-case})
+             [:ok])
+        request {"command" "replay" "receipt" raw "plan" plan "run_id" run-id}
+        result (call ad request)
+        replay (get-in result [:answer :ok])]
+    (is (= :failed (:receipt/verdict raw)))
+    (is (false? (:error? result)) (pr-str result))
+    (is (= :failed (:replay/verdict replay)))
+    (is (= run-id (:replay/run replay)))
+    (is (= [:case/preview-write.create.route-answered]
+           (mapv :check/id (get-in replay [:replay/report :report/failures]))))
+    (is (= 2 @calls))
+    (is (zero? @(-> ad :state deref :calls)))
+    (testing "the supplied run and plan are matched independently"
+      (doseq [[edited problem] [[(dissoc request "plan") :preview/expected-identity]
+                                [(dissoc request "run_id") :preview/expected-identity]
+                                [(assoc request "run_id" "foreign") :foreign-run]
+                                [(assoc request "plan" (assoc plan :workflow/version "changed"))
+                                 :pin-mismatch]
+                                [(assoc-in request ["receipt" :receipt/checks] [])
+                                 :malformed-receipt]]]
+        (is (= problem (answer/outcome (:answer (call ad edited)))))))
+    (testing "an imported receipt needs the injected diagnosis"
+      (let [without-diagnosis (addon/make-addon)]
+        (p/initialize! without-diagnosis {})
+        (is (= :preview/diagnosis-required
+               (answer/outcome (:answer (call without-diagnosis request)))))))))
 
 (deftest replay-through-the-real-port-reaches-nothing
   (let [ad  (real)

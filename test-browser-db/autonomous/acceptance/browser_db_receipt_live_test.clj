@@ -9,6 +9,9 @@
             [clojure.java.shell :as shell]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
+            [hive.acceptance-replay-preview.addon :as preview]
+            [hive-addon.mount.port :as mount]
+            [hive-addon.protocol :as addon]
             [hive-test.evidence :as evidence])
   (:import [com.sun.net.httpserver HttpExchange HttpHandler HttpServer]
            [java.net InetSocketAddress URI]
@@ -165,6 +168,25 @@
                            :record/version (str (Instant/parse (get data "updated_at")))
                            :record/value {:name (get data "name")}}))}))
 
+(defn- verify-preview-replay [plan saved expected]
+  (let [host (mount/atom-mount-host)
+        instance (preview/make-addon {:diagnosis evidence/diagnose})
+        id (addon/addon-id instance)]
+    (mount/register! host instance)
+    (try
+      (is (true? (:success? (mount/init! host id {}))))
+      (let [handler (:handler (first (addon/tools (mount/registered host id))))
+            result (handler {"command" "replay" "plan" plan "run_id" (:receipt/run saved)
+                             "receipt" (wire/read-edn (wire/print-edn saved))})
+            replay (-> result :content first :text wire/read-edn :ok)]
+        (is (not (:isError result)) (pr-str result))
+        (is (= expected (:replay/verdict replay)))
+        (is (true? (:replay/agrees? replay)))
+        (is (zero? @(-> instance :state deref :calls))))
+      (finally
+        (mount/shutdown! host id)
+        (mount/unregister! host id)))))
+
 (defn- exercise-generated-record [container]
   (let [path "/api/groups"
         writes (atom [])
@@ -178,13 +200,12 @@
                                             :response-record {:id-field "id"
                                                               :version-field "updated_at"}})]
     (try
-      (let [target {:readback/record-source :browser-response}
+      (let [declared (plan origin :post path 201 {:readback/record-source :browser-response})
             answer (receipt/run {:diagnosis evidence/diagnose :adapters [adapter]
                                  :readback (fn [lookup]
                                              (swap! reads conj lookup)
                                              (query-generated-record container lookup))}
-                                {:plan (plan origin :post path 201 target)
-                                 :run/id "live-generated-db" :run/case :case/db})
+                                {:plan declared :run/id "live-generated-db" :run/case :case/db})
             saved (:ok answer)
             [browser db] (:receipt/observations saved)
             projected (get-in browser [:evidence/value :browser/request :response/record])
@@ -197,6 +218,7 @@
         (is (= [(:record/id projected)] (mapv :record/id @reads)))
         (is (not (contains? (first @reads) :record/version)))
         (is (= :passed (get-in replay [:ok :replay/verdict])))
+        (verify-preview-replay declared saved :passed)
         (is (= ["POST"] @writes))
         (is (= "2" (sql container "SELECT count(*) FROM created_groups;"))))
       (finally (.stop server 0)))))
@@ -284,6 +306,7 @@
         (is (= expected (get-in replay [:ok :replay/verdict])))
         (is (= expected (some #(when (= db-check (:check/id %)) (:check/status %))
                               (get-in replay [:ok :replay/report :report/checks]))))
+        (verify-preview-replay declared saved expected)
         (is (= ["PUT"] @writes))
         (is (= [:before :dispatch :after] @timeline)))
       (finally (.stop server 0)))))

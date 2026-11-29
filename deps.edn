@@ -90,9 +90,12 @@
   :browser-witness-test {:extra-paths ["test-browser"]
                          :main-opts ["-m" "kaocha.runner" "--config-file" "tests-browser-witness.edn"]}
 
-  ;; Use with :test, Hive CLJS, Chromium and a local postgres:16-alpine image.
+  ;; Use with :test, the Hive CLJS and Hive Test evidence providers,
+  ;; Chromium, and a local postgres:16-alpine image.
   :browser-db-witness-test
   {:extra-paths ["test-browser" "test-browser-db"]
+   :extra-deps {io.github.hive-agi/hive-acceptance-replay-preview
+                {:local/root "hive/acceptance-replay-preview"}}
    :main-opts ["-m" "kaocha.runner" "--config-file" "tests-browser-db-witness.edn"]}
 
   ;; Use with :test and the JVM Hive Recife dependency on the classpath.

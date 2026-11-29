@@ -141,15 +141,15 @@
                               "workflow" {:type "object"
                                           :description "[plan|receipt] a declared workflow; omit for the built-in smoke declaration"}
                               "plan" {:type "object"
-                                      :description "[receipt] a plan already compiled by command=plan"}
+                                      :description "[receipt] a compiled plan; [replay] the independent plan for a native receipt"}
                               "run_id" {:type "string"
-                                        :description "[receipt] the run identity (default run-preview)"}
+                                        :description "[receipt] run identity (default run-preview); [replay] expected run of a native receipt"}
                               "case" {:type "string"
                                       :description "[receipt] the case id to run (default :case/preview-write)"}
                               "faults" {:type "object"
                                         :description "[receipt] override one obligation's observed value, to drive a declared-vs-observed mismatch"}
                               "receipt" {:type "object"
-                                         :description "[replay] the envelope command=receipt answered"}
+                                         :description "[replay] a scoped preview envelope or native receipt"}
                               "agent_id" {:type "string"
                                           :description "you: for attribution; never a filter"}}
                  :required ["command"]}})
