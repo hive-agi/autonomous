@@ -28,7 +28,8 @@
        Requests carry data for those ports.
 
    The addon keeps used target run IDs for the lifetime of the instance."
-  (:require [autonomous.domain.answer :as answer]
+  (:require [autonomous.acceptance.archive :as archive]
+            [autonomous.domain.answer :as answer]
             [autonomous.domain.wire :as wire]
             [clojure.string :as str]
             [hive.acceptance-replay-preview.surface :as surface]
@@ -102,13 +103,14 @@
 
 (defn- initial-state
   "A fresh, uninitialized state with the host ports."
-  [diagnosis read-receipt targets]
+  [diagnosis read-receipt targets receipt-archive]
   {:lifecycle :new
    :store     (atom {})
    :calls     (atom 0)
    :diagnosis diagnosis
    :read-receipt read-receipt
    :targets targets
+   :receipt-archive receipt-archive
    :run-ids (atom #{})
    :runs      0})
 
@@ -120,6 +122,7 @@
    :diagnosis (:diagnosis state)
    :read-receipt (:read-receipt state)
    :targets (:targets state)
+   :receipt-archive (:receipt-archive state)
    :run-ids (:run-ids state)})
 
 ;; =============================================================================
@@ -255,11 +258,13 @@
    receipt by run ID. The reader returns an Answer and owns its archive scope.
    The preview uses its reference diagnosis for synthetic runs by default.
    The host can register `:targets` by name with a fixed `:plan`, `:case` and
-   acceptance `:port` for execution."
+   acceptance `:port` for execution. Supply `:receipt-archive` to reserve target
+   run IDs and save their receipts through the same scoped store."
   ([] (make-addon {}))
   ([opts]
    (let [diag (or (:diagnosis opts) (param opts "diagnosis"))
          read-receipt (get opts :read-receipt (get opts "read-receipt"))
+         receipt-archive (get opts :receipt-archive (get opts "receipt-archive"))
          targets (surface/validate-targets! (get opts :targets (get opts "targets" {})))]
      (when (and (some? diag) (not (fn? diag)))
        (throw (ex-info "the injected :diagnosis must be a fn of [run-id checks run]"
@@ -267,7 +272,11 @@
      (when (and (some? read-receipt) (not (fn? read-receipt)))
        (throw (ex-info "the injected :read-receipt must be a fn of [run-id]"
                        {:preview/scope surface/scope-id})))
-     (->AcceptanceReplayPreview (atom (initial-state diag read-receipt targets))))))
+     (when (and (some? receipt-archive) (not (archive/archive-port? receipt-archive)))
+       (throw (ex-info "the injected :receipt-archive must be an archive port"
+                       {:preview/scope surface/scope-id})))
+     (let [reader (or read-receipt (when receipt-archive (partial archive/fetch receipt-archive)))]
+       (->AcceptanceReplayPreview (atom (initial-state diag reader targets receipt-archive)))))))
 
 (defn addon-ctor
   "Pipeline: the hive-addon.mount constructor, config -> uninitialized IAddon."

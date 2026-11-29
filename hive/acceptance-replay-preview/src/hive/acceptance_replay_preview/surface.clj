@@ -33,6 +33,7 @@
 
    Replay derives its report from sealed measurements."
   (:require [autonomous.acceptance.adapter :as adapter]
+            [autonomous.acceptance.archive :as archive]
             [autonomous.acceptance.binding :as binding]
             [autonomous.acceptance.plan :as plan]
             [autonomous.acceptance.receipt :as receipt]
@@ -549,29 +550,49 @@
         (= case-id given)
         (= (subs (str case-id) 1) given))))
 
-(defn- run-target [run-ids {:keys [plan case port]} {:keys [run-id target]}]
-  (cond
-    (or (not (string? run-id)) (str/blank? run-id))
+(defn- reserve-run! [run-ids receipt-archive request target]
+  (let [run-id (:run/id request)]
+    (if receipt-archive
+      (if (contains? @run-ids run-id)
+        (target-refusal :preview/run-id-used "this addon instance already used that run_id" target)
+        (answer/bind (archive/reserve! receipt-archive request)
+                     (fn [claim]
+                       (swap! run-ids conj run-id)
+                       (answer/ok claim))))
+      (if (contains? (first (swap-vals! run-ids conj run-id)) run-id)
+        (target-refusal :preview/run-id-used "this addon instance already used that run_id" target)
+        (answer/ok nil)))))
+
+(defn- target-receipt [receipt-archive claim target saved]
+  (let [result {:preview/scope scope-id
+                :preview/op :receipt
+                :preview/target target
+                :preview/run (:receipt/run saved)
+                :preview/case (:receipt/case saved)
+                :preview/receipt saved
+                :preview/verdict (:receipt/verdict saved)}]
+    (if receipt-archive
+      (let [stored (archive/save! receipt-archive claim saved)]
+        (answer/ok (assoc result :preview/archive
+                          (if (answer/ok? stored)
+                            {:status :saved}
+                            {:status :incomplete :outcome (answer/outcome stored)}))))
+      (answer/ok result))))
+
+(defn- run-target [run-ids receipt-archive {:keys [plan case port]} {:keys [run-id target]}]
+  (if (or (not (string? run-id)) (str/blank? run-id))
     (target-refusal :preview/expected-run-id "a configured case requires a run_id" target)
+    (let [request {:plan plan :run/id run-id :run/case case}]
+      (try
+        (answer/bind
+         (reserve-run! run-ids receipt-archive request target)
+         (fn [claim]
+           (answer/bind (receipt/run port request)
+                        #(target-receipt receipt-archive claim target %))))
+        (catch Exception _
+          (target-refusal :preview/target-run-failed "the configured case could not finish" target))))))
 
-    (contains? (first (swap-vals! run-ids conj run-id)) run-id)
-    (target-refusal :preview/run-id-used "this addon instance already used that run_id" target)
-
-    :else
-    (try
-      (answer/bind (receipt/run port {:plan plan :run/id run-id :run/case case})
-                   (fn [saved]
-                     (answer/ok {:preview/scope scope-id
-                                 :preview/op :receipt
-                                 :preview/target target
-                                 :preview/run run-id
-                                 :preview/case case
-                                 :preview/receipt saved
-                                 :preview/verdict (:receipt/verdict saved)})))
-      (catch Exception _
-        (target-refusal :preview/target-run-failed "the configured case could not finish" target)))))
-
-(defn- target-op [targets run-ids op {:keys [target] :as req}]
+(defn- target-op [targets run-ids receipt-archive op {:keys [target] :as req}]
   (if-let [{:keys [plan case] :as selected} (get targets target)]
     (cond
       (some #(not (contains? #{:target :case :run-id} %)) (keys req))
@@ -584,14 +605,14 @@
       (answer/ok {:preview/scope scope-id :preview/op :plan :preview/target target
                   :preview/case case :preview/plan plan :preview/summary (:plan/summary plan)})
 
-      :else (run-target run-ids selected req))
+      :else (run-target run-ids receipt-archive selected req))
     (target-refusal :preview/unknown-target "the host has no configured target with that name" target)))
 
 (defn dispatch
   "Run one operation against this preview.
 
    `env` carries the fixture state, diagnosis and optional archive and target ports."
-  [{:keys [store calls diagnosis read-receipt targets run-ids]} op req]
+  [{:keys [store calls diagnosis read-receipt targets run-ids receipt-archive]} op req]
   (let [req (or req {})]
     (cond
       (not (contains? ops op))
@@ -611,6 +632,7 @@
       (= :describe op)
       (answer/ok (assoc (describe) :preview/op :describe
                           :preview/archived-replay? (and (fn? diagnosis) (fn? read-receipt))
+                          :preview/durable-targets? (some? receipt-archive)
                           :preview/targets (into (sorted-map)
                                                  (map (fn [[id {:keys [case]}]] [id {:case case}]))
                                                  targets)))
@@ -620,9 +642,9 @@
         bad
         (case op
           :plan    (if (and (map? req) (contains? req :target))
-                     (target-op targets run-ids op req)
+                     (target-op targets run-ids receipt-archive op req)
                      (plan-op req))
           :receipt (if (and (map? req) (contains? req :target))
-                     (target-op targets run-ids op req)
+                     (target-op targets run-ids receipt-archive op req)
                      (receipt-op store calls diagnosis req))
           :replay  (replay-op diagnosis read-receipt req))))))

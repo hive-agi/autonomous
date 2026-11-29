@@ -26,6 +26,13 @@
                                      :readback/record-id "group-1"
                                      :readback/record-source :before-action}}]}]})
 
+(defn fixture-plan [origin]
+  (-> plan
+      (assoc-in [:plan/cases 0 :case/checks 0 :check/expect :expect/refusal]
+                "capability-denied")
+      (assoc-in [:plan/cases 0 :case/checks 1 :check/readback :readback/request :request/origin]
+                origin)))
+
 (def ^:private protected
   {:record/id "group-1" :record/version 4
    :record/value {:name "original" :effects []}})

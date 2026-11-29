@@ -1,5 +1,6 @@
 (ns autonomous.acceptance.archive-datahike-test
   (:require [autonomous.acceptance.archive :as archive]
+            [autonomous.acceptance.denial-fixture :as db]
             [autonomous.acceptance.denial-readback-test :as denial]
             [autonomous.acceptance.receipt :as receipt]
             [autonomous.domain.answer :as answer]
@@ -128,3 +129,147 @@
                  :query (constantly #{})
                  :store-facts! (constantly nil)}]
     (is (= :archive/write-failed (answer/outcome (archive/save! archive saved))))))
+
+(defn- with-preview-tool [options use!]
+  (let [host (mount/atom-mount-host)
+        instance (preview/make-addon (assoc options :diagnosis evidence/diagnose))
+        id (addon/addon-id instance)]
+    (mount/register! host instance)
+    (try
+      (is (true? (:success? (mount/init! host id {}))))
+      (let [handler (:handler (first (addon/tools (mount/registered host id))))]
+        (use! (fn [params]
+                (-> (handler params) :content first :text wire/read-edn))))
+      (finally
+        (mount/shutdown! host id)
+        (mount/unregister! host id)))))
+
+(defn- target-denial [container archive run-id emit-effect?]
+  (db/run-direct-denial!
+   container
+   {:path "/api/groups/group-1"
+    :record-id "group-1"
+    :case-id :case/denial
+    :run-id run-id
+    :refusal "capability-denied"
+    :emit-effect? emit-effect?
+    :plan-for-origin denial/fixture-plan
+    :execute
+    (fn [port request]
+      (with-preview-tool
+        {:receipt-archive archive
+         :targets {"durable-denial" {:plan (:plan request)
+                                    :case (:run/case request)
+                                    :port port}}}
+        (fn [invoke]
+          (invoke {"command" "receipt" "target" "durable-denial" "run_id" run-id}))))}))
+
+(defn- receipt-write-failure [archive persist?]
+  (update archive :store-facts!
+          (fn [store!]
+            (fn [run-id facts]
+              (if (some :receipt/body facts)
+                (do
+                  (when persist? (store! run-id facts))
+                  (throw (ex-info "fixture lost receipt write acknowledgment" {})))
+                (store! run-id facts))))))
+
+(defn- db-witness [saved]
+  (some #(when (= :db (:evidence/source %)) (:evidence/value %))
+        (:receipt/observations saved)))
+
+(deftest mounted-target-claims-survive-a-store-reopen
+  (let [root (doto (io/file "target/datahike-archive-test") .mkdirs)
+        dir (.toFile (Files/createTempDirectory (.toPath root) "target-"
+                                                (make-array FileAttribute 0)))
+        opts {:backend :file
+              :db-path (.getAbsolutePath (io/file dir "db"))
+              :store-name (str (random-uuid))}]
+    (try
+      (db/with-postgres
+        (fn [container]
+          (db/prepare-protected-record! container "group-1")
+          (let [[passed failed]
+                (with-store
+                  opts
+                  (fn [store]
+                    (let [archive (archive-port store)
+                          passed (target-denial container (receipt-write-failure archive true)
+                                                "durable-pass" false)
+                          failed (target-denial container (receipt-write-failure archive false)
+                                                "durable-fail" true)
+                          missing (target-denial container
+                                                 (assoc archive :store-facts! (constantly nil))
+                                                 "unconfirmed-claim" false)]
+                      (is (= :archive/write-failed (answer/outcome (:result missing))))
+                      (is (= [] (:writes missing) (:timeline missing)))
+                      (is (= :archive/missing
+                             (answer/outcome (archive/fetch archive "unconfirmed-claim"))))
+                      [passed failed])))
+                passed-receipt (get-in passed [:result :ok :preview/receipt])
+                failed-receipt (get-in failed [:result :ok :preview/receipt])]
+            (is (= {:status :saved} (get-in passed [:result :ok :preview/archive])))
+            (is (= :passed (:receipt/verdict passed-receipt)))
+            (is (= {:status :incomplete :outcome :archive/write-failed}
+                   (get-in failed [:result :ok :preview/archive])))
+            (is (= :failed (:receipt/verdict failed-receipt)))
+            (let [witness (db-witness failed-receipt)]
+              (is (= 0 (get-in witness [:readback/before :readback/record
+                                        :record/value :effect-count])))
+              (is (= 1 (get-in witness [:readback/record :record/value :effect-count]))))
+            (doseq [result [passed failed]]
+              (is (= ["PUT"] (:writes result)))
+              (is (= [:before :dispatch :after] (:timeline result))))
+            (with-store
+              opts
+              (fn [store]
+                (let [archive (archive-port store)]
+                  (is (= passed-receipt (:ok (archive/fetch archive "durable-pass"))))
+                  (is (= :archive/run-incomplete
+                         (answer/outcome (archive/fetch archive "durable-fail"))))
+                  (let [db-value (db-witness passed-receipt)]
+                    (is (some? db-value))
+                    (is (= #{[db-value]}
+                           (port/-query store payload-query ["durable-pass" :check/unchanged])))
+                    (is (empty? (port/-query store payload-query ["durable-fail" :check/unchanged]))))
+                  (with-preview-tool
+                    {:receipt-archive archive}
+                    (fn [invoke]
+                      (let [replay (invoke {"command" "replay" "plan" (:plan passed)
+                                            "run_id" "durable-pass"})]
+                        (is (= :passed (get-in replay [:ok :replay/verdict])))
+                        (is (true? (get-in replay [:ok :replay/agrees?]))))
+                      (is (= :archive/run-incomplete
+                             (answer/outcome
+                              (invoke {"command" "replay" "plan" (:plan failed)
+                                       "run_id" "durable-fail"}))))))
+                  (doseq [run-id ["durable-pass" "durable-fail"]]
+                    (let [retry (target-denial container archive run-id true)]
+                      (is (= :archive/run-id-used (answer/outcome (:result retry))))
+                      (is (= [] (:writes retry) (:timeline retry)))))))))))
+      (finally
+        (doseq [f (reverse (file-seq dir))]
+          (io/delete-file f true))))))
+
+(deftest a-shared-archive-port-reserves-one-owner
+  (with-store
+    {:backend :mem :store-name (str (random-uuid))}
+    (fn [store]
+      (let [archive (archive-port store)
+            run-id "claim-race"
+            {:keys [plan result]} (sealed-run run-id nil)
+            request {:plan plan :run/id run-id :run/case :case/denial}
+            saved (:ok result)
+            go (promise)
+            contenders (mapv (fn [_] (future @go (archive/reserve! archive request))) (range 2))
+            _ (deliver go true)
+            answers (mapv deref contenders)
+            winner (some :ok answers)]
+        (is (= 1 (count (filter :ok answers))))
+        (is (= [:archive/run-id-used] (keep answer/outcome (remove :ok answers))))
+        (is (= :archive/claim-mismatch (answer/outcome (archive/save! archive saved))))
+        (is (= :archive/claim-mismatch
+               (answer/outcome (archive/save! archive (assoc winner :receipt/claim (str (random-uuid)))
+                                               saved))))
+        (is (= saved (:ok (archive/save! archive winner saved))))
+        (is (= saved (:ok (archive/save! archive winner saved))))))))
