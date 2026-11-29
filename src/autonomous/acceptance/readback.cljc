@@ -6,8 +6,15 @@
 
 (def ^:private route-keys [:request/method :request/origin :request/path])
 
+(defn- has-target? [target]
+  (case (:readback/record-source target)
+    :browser-response (not-any? #(contains? target %) [:readback/record-id :readback/version])
+    nil (and (some? (:readback/record-id target)) (some? (:readback/version target)))
+    false))
+
 (defn target?
-  "A joined read requires a concrete request target and an expected record version."
+  "A joined read requires a concrete request and one record identity source.
+   The record can be declared up front or projected from the browser response."
   [target route]
   (let [request (:readback/request target)]
     (and (map? target)
@@ -16,18 +23,32 @@
          (string? (:request/path request))
          (= [(:route/method route) (:route/path route)]
             [(:request/method request) (:request/path request)])
-         (some? (:readback/record-id target))
-         (some? (:readback/version target)))))
+         (has-target? target))))
+
+(defn- request-record [target browser]
+  (if (= :browser-response (:readback/record-source target))
+    (let [{:record/keys [id version] :as record} (:response/record browser)
+          status (:request/status browser)]
+      (when (and (int? status) (<= 200 status 299)
+                 (string? id)
+                 (re-matches #"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}" id)
+                 (string? version)
+                 (re-matches #"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?Z" version))
+        record))
+    {:record/id (:readback/record-id target)
+     :record/version (:readback/version target)}))
 
 (defn- lookup [run-id check evidence]
-  (let [{:readback/keys [request record-id]} (:check/readback check)
+  (let [{:readback/keys [request] :as target} (:check/readback check)
         {:check/keys [response step operation revision]} check
         matches (filterv #(= (:check/id response) (:evidence/check-id %)) evidence)
         row (first matches)
         browser (get-in row [:evidence/value :browser/request])
         capture (get-in row [:evidence/value :browser/capture])
-        request-id (:request/correlation browser)]
-    (when (and (= 1 (count matches))
+        request-id (:request/correlation browser)
+        {:record/keys [id version] :as record} (request-record target browser)]
+    (when (and record
+               (= 1 (count matches))
                (= [run-id step operation revision :browser :route-answered]
                   ((juxt :evidence/run :evidence/step :evidence/operation
                          :evidence/revision :evidence/source :evidence/obligation) row))
@@ -38,8 +59,9 @@
                (= (select-keys request route-keys) (select-keys browser route-keys))
                (some? request-id)
                (= request-id (:evidence/request row)))
-      {:run/id run-id :step/id step :op/id operation :contract/version revision
-       :request/id request-id :record/id record-id})))
+      {:query {:run/id run-id :step/id step :op/id operation :contract/version revision
+               :request/id request-id :record/id id}
+       :version version})))
 
 (defn- fetch-row [read! check query]
   (try
@@ -75,20 +97,21 @@
       result
       (fn [rows]
         (if-let [query (and (:check/readback check) (fn? read!)
-                            (lookup run-id check evidence))]
+                            (:query (lookup run-id check evidence)))]
           (answer/bind (fetch-row read! check query)
                        #(answer/ok (cond-> rows (some? %) (conj %))))
           (answer/ok rows)))))
    (answer/ok evidence)
    checks))
 
-(defn- verdict [check query {reported :readback/identity record :readback/record :as result}]
+(defn- verdict
+  [check {:keys [query version]} {reported :readback/identity record :readback/record :as result}]
   (when (and query (= query reported) (contains? result :readback/record))
     (cond
       (nil? record) :fail
       (and (map? record)
            (= (:record/id query) (:record/id record))
-           (= (get-in check [:check/readback :readback/version]) (:record/version record))
+           (= version (:record/version record))
            (contains? record :record/value))
       (if (= (get-in check [:check/declared :expect/value]) (:record/value record))
         :ok
@@ -104,12 +127,12 @@
      (fn [row]
        (let [id (:evidence/check-id row)]
          (if-let [check (get joined id)]
-           (let [query (lookup run-id check evidence)
+           (let [target (lookup run-id check evidence)
                  result (:evidence/value row)
                  observed (when (and (= 1 (get counts id))
                                      (= :db (:evidence/source row))
                                      (= :readback (:evidence/provenance row)))
-                            (verdict check query result))
+                            (verdict check target result))
                  reported (:readback/identity result)]
              (cond-> (assoc (dissoc row :evidence/observed)
                             :evidence/run (:run/id reported)

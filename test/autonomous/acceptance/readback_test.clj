@@ -123,6 +123,35 @@
       (is (= expected (:receipt/verdict saved)) (pr-str record))
       (is (= expected (get-in (replay saved) [:ok :replay/verdict]))))))
 
+(deftest the-creation-response-binds-the-generated-record-for-run-and-replay
+  (let [workflow (assoc-in plan [:plan/cases 0 :case/checks 1 :check/readback]
+                           {:readback/request route :readback/record-source :browser-response})
+        record {:record/id "197ccb26-8598-480e-956d-2eac004db994"
+                :record/version "2026-11-29T12:00:00.123456Z"}
+        read! (fn [lookup] {:readback/identity lookup
+                            :readback/record (assoc record :record/value {:name "after"})})
+        observed (assoc request :response/record record)
+        {:keys [answer calls]} (execute {:workflow workflow :requests [observed] :result read!})
+        saved (:ok answer)]
+    (is (= :passed (:receipt/verdict saved)) (pr-str answer))
+    (is (= [(:record/id record)] (mapv :record/id @calls)))
+    (is (not (contains? (first @calls) :record/version)))
+    (is (= :passed (get-in (replay saved) [:ok :replay/verdict])))
+    (testing "replay rejects a substituted response timestamp or missing record"
+      (let [path [:receipt/observations 0 :evidence/value :browser/request :response/record]]
+        (is (= :incomplete (get-in (replay (assoc-in saved path nil)) [:ok :replay/verdict])))
+        (is (= :incomplete
+               (get-in (replay (assoc-in saved (conj path :record/version)
+                                         "2026-11-29T12:00:00.123457Z"))
+                       [:ok :replay/verdict])))))
+    (testing "a successful status without a valid resource identity cannot trigger a read"
+      (doseq [data [nil (assoc record :record/id "arbitrary input")]]
+        (let [{:keys [answer calls]}
+              (execute {:workflow workflow :requests [(assoc request :response/record data)]
+                        :result read!})]
+          (is (= :incomplete (get-in answer [:ok :receipt/verdict])))
+          (is (empty? @calls)))))))
+
 (deftest a-readback-target-that-disagrees-with-the-resolved-route-is-refused-before-dispatch
   (let [workflow (assoc-in plan [:plan/cases 0 :case/checks 1 :check/readback
                                  :readback/request :request/path] "/api/groups/other")

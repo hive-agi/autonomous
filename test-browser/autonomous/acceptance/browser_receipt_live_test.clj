@@ -68,7 +68,7 @@
     server))
 
 (defn capture-report
-  [^HttpServer server status {:keys [method path witness-id expected-status]
+  [^HttpServer server status {:keys [method path witness-id expected-status response-record]
                              :or {method :post path "/api/groups" expected-status 201}}]
   (let [port (.getPort (.getAddress server))
         origin (str "http://localhost:" port)
@@ -80,7 +80,8 @@
                          :scenarios
                          [{:id :browser-proof :build :app
                            :steps [[:goto "/"]
-                                   [:arm-witness witness]
+                                   [:arm-witness (cond-> witness
+                                                   response-record (assoc :response-record response-record))]
                                    [:click :#save]
                                    [:wait-for :#status]
                                    [:expect-text :#status (str status)]
