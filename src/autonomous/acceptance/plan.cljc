@@ -19,6 +19,7 @@
    Pure. Data in, `autonomous.domain.answer` out."
   (:require [autonomous.acceptance.authority :as authority]
             [autonomous.acceptance.binding :as binding]
+            [autonomous.acceptance.route :as route]
             [autonomous.acceptance.wire :as wire]
             [autonomous.domain.answer :as answer]))
 
@@ -136,8 +137,9 @@
                      ;; the anchors this plan was compiled against, by identity
                      ;; only: a reader can tell a wire change from an
                      ;; authority change from a route change
-                     :plan/anchors     {:wire      (wire/format-line (:wire ctx))
-                                        :authority (authority/format-line (:authority ctx))}
+                     :plan/anchors     (cond-> {:wire (wire/format-line (:wire ctx))
+                                                :authority (authority/format-line (:authority ctx))}
+                                         (:route ctx) (assoc :route (route/format-line (:route ctx))))
                      :plan/cases       (vec cs)
                      :plan/summary     {:cases (count cs)
                                         :steps (reduce + (map (comp count :case/steps) cs))

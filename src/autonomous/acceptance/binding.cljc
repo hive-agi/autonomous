@@ -21,6 +21,7 @@
 
    Pure. Data in, `autonomous.domain.answer` out."
   (:require [autonomous.acceptance.authority :as authority]
+            [autonomous.acceptance.route :as route]
             [autonomous.acceptance.wire :as wire]
             [autonomous.domain.answer :as answer]
             [clojure.string :as str]))
@@ -104,35 +105,15 @@
 ;; Route templates
 ;; =============================================================================
 
-(defn- segments [path]
-  (into [] (remove str/blank?) (str/split (str path) #"/")))
-
-(defn- param-segment? [s]
-  (boolean (re-matches #"\{[^}/]+\}" s)))
-
-(defn- param-name [s]
-  (keyword (subs s 1 (dec (count s)))))
-
 (defn template-path
-  "The served template of a route: `:route/template`, else `:route/path`."
-  [route]
-  (or (:route/template route) (:route/path route)))
+  "The template of a served route."
+  [served]
+  (route/template-path served))
 
 (defn match-template
-  "The params concrete `path` supplies for `template`, or nil when it does not
-   match. A `{name}` segment matches any single non-blank segment."
+  "The path parameters when a concrete path matches the template."
   [template path]
-  (let [ts (segments template)
-        ps (segments path)]
-    (when (= (count ts) (count ps))
-      (reduce (fn [acc [t p]]
-                (cond
-                  (nil? acc)         (reduced nil)
-                  (param-segment? t) (if (str/blank? p) (reduced nil)
-                                         (assoc acc (param-name t) p))
-                  (= t p)            acc
-                  :else              (reduced nil)))
-              {} (map vector ts ps)))))
+  (route/match-template template path))
 
 ;; =============================================================================
 ;; Resolution
@@ -143,9 +124,11 @@
    it matched, or nil."
   [routes method path]
   (some (fn [r]
-          (when (and (= method (:route/method r))
-                     (match-template (template-path r) path))
-            (assoc r :route/path path)))
+          (let [template (template-path r)]
+            (when (and (= method (:route/method r))
+                       (match-template template path))
+              (cond-> (assoc r :route/path path)
+                (not= template path) (assoc :route/template template)))))
         routes))
 
 (defn- addressed-path
@@ -193,6 +176,14 @@
         {:want     op
          :wire     (wire/format-line inv)
          :declared (wire/readable-set inv)}))))
+
+(defn- route-op
+  "The OpenAPI operationId `binding` names, if any. Read from the contract map
+   under its OpenAPI key, so a binding may carry the domain operation, the
+   route operation, or both — the two authorities answer different
+   questions and neither is inferred from the other."
+  [binding]
+  (get-in binding [:binding/contract :contract/openapi-operation]))
 
 (def ^:private authority-refusals
   "The refusal type each authority defect becomes. Kept distinct because the
@@ -253,7 +244,10 @@
         declared    (:binding/expect binding)
         revision    (get-in binding [:binding/contract :contract/revision])
         want-method (get effects effect)
-        form-effect* (form-effect form)]
+        form-effect* (form-effect form)
+        route-authority (:route ctx)
+        route-operation (route-op binding)
+        membership-refusal (route/refuse (route/op-defect route-authority route-operation))]
     (cond
       (nil? id)
       (answer/refusal :unsupplied-identity
@@ -314,6 +308,13 @@
                              "; the case would assert a wire that does not exist")
                         {:want want :wire wire :declared declared}))
 
+      ;; MEMBERSHIP: is the operationId the binding names declared by the route
+      ;; authority at all? A property of the binding alone, so it is checked
+      ;; before any route is resolved - an operationId the route document does
+      ;; not declare is refused whether or not the app serves something there.
+      membership-refusal
+      membership-refusal
+
       ;; and the authority must actually hold the capability declared. Derived
       ;; from the projection's own composites, never from a table here.
       (authority-defect ctx binding)
@@ -330,7 +331,12 @@
             bad          (bad-obligations effect declared-obs)
             path         (addressed-path (:binding/base-path binding) effect form)
             method       (:effect/method want-method)
-            route        (when path (served-route routes method path))]
+            route        (when path (served-route routes method path))
+            fit-refusal  (when route
+                           (route/refuse
+                            (route/fit-defect route-authority route-operation
+                                              {:method method :path path :route route
+                                               :expect-status (:expect/status declared)})))]
         (cond
           (seq (:unknown bad))
           (answer/refusal :undeclared-obligation
@@ -359,6 +365,13 @@
                           {:want  {:method method :path path}
                            :served (mapv (juxt :route/method template-path) routes)
                            :transition (transition-for ctx dispatch)})
+
+          ;; FIT: the route the app serves must be the one the document declares
+          ;; for this operationId - same method, same template, and the declared
+          ;; status must be one the document promises. Needs the resolved route,
+          ;; so it is checked here, after routing and before the plan is cut.
+          fit-refusal
+          fit-refusal
 
           (and (:binding/expect-handler binding)
                (not= (:route/handler route) (:binding/expect-handler binding)))
@@ -389,4 +402,6 @@
                     :op/contract    (:binding/contract binding)
                     :op/obligations (vec declared-obs)
                     :op/expect      declared}
+             route-authority (assoc :op/route-authority
+                                    (route/operation route-authority route-operation))
              tool (assoc :op/tool tool))))))))

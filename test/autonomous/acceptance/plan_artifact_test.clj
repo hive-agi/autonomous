@@ -26,10 +26,14 @@
             [clojure.test :refer [deftest is testing]]))
 
 (def wire-path
-  "/home/klein/PP/funeraria/libs/funeraria-domain-spec/modules/reference/src-generated/funeraria/domain/generated/reference.cljc")
+  (or (System/getenv "PLANOS_REFERENCE_DOMAIN_SPEC")
+      (str (System/getProperty "user.home")
+           "/PP/funeraria/libs/funeraria-domain-spec/modules/reference/src-generated/funeraria/domain/generated/reference.cljc")))
 
 (def authz-path
-  "/home/klein/PP/hive/planos-proof-1017/libs/auth-contract/resources/authz_contract/contract.edn")
+  (or (System/getenv "PLANOS_AUTHZ_CONTRACT")
+      (str (System/getProperty "user.home")
+           "/PP/hive/planos-proof-1017/libs/auth-contract/resources/authz_contract/contract.edn")))
 
 (defn- read-wire
   "The real spec, or a refusal. Verified against the fixture's pin."
@@ -37,7 +41,7 @@
   (answer/bind (artifact/read-spec wire-path)
                #(artifact/verify wire-path fx/wire-pin % artifact/domain-id-of)))
 
-(defn- read-authz
+(defn read-authz
   []
   (answer/bind (artifact/read-edn authz-path)
                #(artifact/verify authz-path
