@@ -195,11 +195,15 @@
                             (replace-attribute "hive.artifact.revision" nil))]
                 :missing []
                 :wrong-service [span]
+                :resource-request [(replace-attribute span "hive.request.id" nil)]
                 :conflict [span (assoc span "status" {"code" 2})])
-        service (if (= :wrong-service mode) "decoy-service" span-service)]
+        service (if (= :wrong-service mode) "decoy-service" span-service)
+        resource (cond-> (raw-attributes {"service.name" service})
+                   (= :resource-request mode)
+                   (into (filter #(= "hive.request.id" (get % "key")) (get span "attributes"))))]
     [(compose-trace/trace-result
       "00000000000000000000000000000001"
-      {"resourceSpans" [{"resource" {"attributes" (raw-attributes {"service.name" service})}
+      {"resourceSpans" [{"resource" {"attributes" resource}
                          "scopeSpans" [{"spans" spans}]}]})]))
 
 (defn- trace-run [container mode probes]
@@ -240,6 +244,7 @@
                                             [:split :incomplete :incomplete]
                                             [:missing :incomplete :incomplete]
                                             [:wrong-service :incomplete :incomplete]
+                                            [:resource-request :incomplete :incomplete]
                                             [:conflict :incomplete :incomplete]
                                             [:wrong-response :incomplete :incomplete]
                                             [:blocked :incomplete :incomplete]]]
