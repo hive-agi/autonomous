@@ -116,6 +116,19 @@
         (is (= (count ids) (count (distinct ids)))
             "a map keyed by :check/id would otherwise lose one verdict")))))
 
+(deftest checks-can-declare-different-statuses-in-one-case
+  (let [update-check (assoc (fx/check :update :route-answered)
+                            :check/expect {:expect/status 200})
+        workflow (assoc-in fx/writer-workflow
+                           [:workflow/cases 0 :case/steps 1 :checks]
+                           [update-check])
+        result (plan/generate workflow)
+        checks (get-in result [:ok :plan/cases 0 :case/checks])]
+    (is (answer/ok? result))
+    (is (= [[:case/escritorio-write.create.route-answered {:expect/status 201}]
+            [:case/escritorio-write.update.route-answered {:expect/status 200}]]
+           (mapv (juxt :check/id :check/expect) (take 2 checks))))))
+
 ;; -----------------------------------------------------------------------------
 ;; THE WIRE GATE: a declared operation must exist in the inventory
 

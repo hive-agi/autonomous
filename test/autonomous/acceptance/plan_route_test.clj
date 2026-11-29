@@ -32,6 +32,7 @@
             [autonomous.acceptance.plan :as plan]
             [autonomous.acceptance.plan-artifact-test :as pinned]
             [autonomous.acceptance.planos-fixture :as fx]
+            [autonomous.acceptance.receipt :as receipt]
             [autonomous.acceptance.route :as route]
             [autonomous.acceptance.wire :as wire]
             [autonomous.domain.answer :as answer]
@@ -253,6 +254,52 @@
                  (get-in p [:plan/anchors :route :route/title])))
           (is (= "/api/reference" (get-in p [:plan/anchors :route :route/base-path])))
           (is (= "1.27.0" (get-in p [:plan/anchors :authority :authority/version]))))))))
+
+(deftest the-native-writer-compiles-against-the-pinned-http-and-role-contracts
+  (let [id "197ccb26-8598-480e-956d-2eac004db994"
+        origin "http://127.0.0.1:18493"
+        create-value {:name "Plano novo" :description "Criado"}
+        update-value {:name "Plano existente" :description "Alterado"}
+        workflow (-> (fx/native-browser-writer-workflow origin create-value
+                                                        (assoc update-value :id id))
+                     (assoc-in [:workflow/app :app/routes] served-routes)
+                     (update :workflow/context assoc :route (inventory)
+                             :authority (:ok (pinned/read-authz))))
+        result (plan/generate workflow)
+        compiled (:ok result)
+        steps (get-in compiled [:plan/cases 0 :case/steps])
+        checked (receipt/checks-of compiled :case/escritorio-write)
+        [create-route create-db update-route update-db] (:ok checked)
+        [create-target update-target] (mapv :check/readback [create-db update-db])]
+    (is (answer/ok? result) (pr-str result))
+    (is (= [:cap/browser :cap/browser] (mapv :op/capability steps)))
+    (is (= ["createGroup" "updateGroup"]
+           (mapv #(get-in % [:op/route-authority :route/operation]) steps)))
+    (is (answer/ok? checked) (pr-str checked))
+    (is (= [201 200] (mapv #(get-in % [:check/declared :expect/status])
+                           [create-route update-route])))
+    (is (= [create-value update-value]
+           (mapv #(get-in % [:check/declared :expect/value]) [create-db update-db])))
+    (is (= [{:request/method :post :request/origin origin
+             :request/path "/api/reference/groups"}
+            {:request/method :put :request/origin origin
+             :request/path (str "/api/reference/groups/" id)}]
+           (mapv :readback/request [create-target update-target])))
+    (is (= [nil id] (mapv :readback/record-id [create-target update-target])))
+    (is (= [:microseconds :microseconds]
+           (mapv :readback/version-precision [create-target update-target])))
+    (is (= (receipt/pin compiled) (receipt/pin (:ok (plan/generate workflow)))))))
+
+(deftest the-pinned-update-route-omits-the-denial-status
+  (let [update (-> (fx/action-binding {:id :op/denied-update :effect :update
+                                      :form {:id "197ccb26-8598-480e-956d-2eac004db994"}
+                                      :dispatch [:catalogos/enviar]})
+                   (assoc-in [:binding/contract :contract/openapi-operation] "updateGroup")
+                   (assoc :binding/expect {:expect/method :put :expect/status 403}))
+        result (binding/resolve-binding (readonly-ctx) update)]
+    (is (= :wire-status-undeclared (answer/outcome result)) (pr-str result))
+    (is (= {:reason :status-undeclared :want [200 400 404 500] :got 403}
+           (get-in result [:error :data])))))
 
 ;; -----------------------------------------------------------------------------
 ;; The gate: negatives, each a distinct refusal

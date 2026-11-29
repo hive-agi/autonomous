@@ -11,22 +11,27 @@
   [target]
   (= :before-action (:readback/record-source target)))
 
+(defn- uuid-text? [id]
+  (and (string? id)
+       (re-matches #"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}" id)))
+
 (defn- has-target? [target]
-  (let [{:readback/keys [record-source version-precision]} target]
+  (let [{:readback/keys [record-id record-source version-precision]} target]
     (and (or (nil? version-precision)
              (and (= :browser-response record-source) (= :microseconds version-precision)))
          (case record-source
-           :browser-response (not-any? #(contains? target %) [:readback/record-id :readback/version])
-           :before-action (and (some? (:readback/record-id target))
-                               (not (contains? target :readback/version)))
-           nil (and (some? (:readback/record-id target)) (some? (:readback/version target)))
+           :browser-response (and (not (contains? target :readback/version))
+                                  (or (not (contains? target :readback/record-id))
+                                      (uuid-text? record-id)))
+           :before-action (and (some? record-id) (not (contains? target :readback/version)))
+           nil (and (some? record-id) (some? (:readback/version target)))
            false))))
 
 (defn target?
   "A joined read requires a concrete route and one record identity source.
    The record can be declared, projected from a response, or read before dispatch.
-   Response targets may declare :readback/version-precision :microseconds for
-   a storage driver that discards nanoseconds below one microsecond."
+   A response target may pin the expected UUID and use microsecond precision
+   for a storage driver that discards nanoseconds below one microsecond."
   [target route]
   (let [request (:readback/request target)]
     (and (map? target)
@@ -57,10 +62,11 @@
 (defn- request-record [target browser]
   (if (= :browser-response (:readback/record-source target))
     (let [{:record/keys [id version] :as record} (:response/record browser)
-          status (:request/status browser)]
+          status (:request/status browser)
+          expected-id (:readback/record-id target)]
       (when (and (int? status) (<= 200 status 299)
-                 (string? id)
-                 (re-matches #"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}" id)
+                 (uuid-text? id)
+                 (or (nil? expected-id) (= expected-id id))
                  (timestamp-parts version))
         record))
     {:record/id (:readback/record-id target)

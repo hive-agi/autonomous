@@ -237,6 +237,44 @@
                (parse-long (sql container "SELECT count(*) FROM created_groups;")))))
       (finally (.stop server 0)))))
 
+(defn- exercise-addressed-edit [container response-id expected]
+  (let [id "197ccb26-8598-480e-956d-2eac004db994"
+        path (str "/api/reference/groups/" id)
+        writes (atom [])
+        reads (atom [])
+        respond! (fn [_]
+                   (let [by-id (str " WHERE id = '" response-id "'")]
+                     [200 (sql container
+                               (if (= id response-id)
+                                 (str "UPDATE created_groups SET name = 'after', updated_at = clock_timestamp()"
+                                      by-id " RETURNING " record-json ";")
+                                 (str "SELECT " record-json " FROM created_groups" by-id ";")))]))
+        server (start-server :put path respond! writes)
+        origin (str "http://localhost:" (.getPort (.getAddress server)))
+        adapter (browser-adapter server 200 {:method :put :path path
+                                            :response-record {:id-field "id"
+                                                              :version-field "updated_at"}})
+        declared (plan origin :put path 200 {:readback/record-source :browser-response
+                                             :readback/record-id id})]
+    (try
+      (let [answer (receipt/run {:diagnosis evidence/diagnose :adapters [adapter]
+                                 :readback (fn [lookup]
+                                             (swap! reads conj (:record/id lookup))
+                                             (query-generated-record container lookup))}
+                                {:plan declared :run/id (str "addressed-edit-" (name expected))
+                                 :run/case :case/db})
+            saved (:ok answer)
+            replay (receipt/replay {:diagnosis evidence/diagnose}
+                                    (wire/read-edn (wire/print-edn saved))
+                                    {:pin (receipt/pin declared)})]
+        (is (= expected (:receipt/verdict saved)) (pr-str answer))
+        (is (= response-id (get-in saved [:receipt/observations 0 :evidence/value
+                                        :browser/request :response/record :record/id])))
+        (is (= (if (= response-id id) [id] []) @reads))
+        (is (= expected (get-in replay [:ok :replay/verdict])))
+        (is (= ["PUT"] @writes)))
+      (finally (.stop server 0)))))
+
 (defn- direct-service-adapter [origin timeline]
   (let [client (-> (HttpClient/newBuilder) (.connectTimeout (Duration/ofSeconds 5)) .build)]
     {:adapter/id :fixture/http :adapter/capability :cap/service
@@ -352,6 +390,12 @@
                             "INSERT INTO created_groups (name) VALUES ('unrelated');"))
         (exercise-generated-record container false)
         (exercise-generated-record container true))
+      (testing "a real browser edit cannot borrow a different persisted UUID"
+        (sql container (str "INSERT INTO created_groups (id, name) VALUES "
+                            "('197ccb26-8598-480e-956d-2eac004db994', 'before'), "
+                            "('831452c3-3d30-4944-b23f-4333dd31c989', 'after');"))
+        (exercise-addressed-edit container "831452c3-3d30-4944-b23f-4333dd31c989" :incomplete)
+        (exercise-addressed-edit container "197ccb26-8598-480e-956d-2eac004db994" :passed))
       (testing "actual service-only 403 with independent before and after SQL"
         (sql container "CREATE TABLE denial_effects (group_id text NOT NULL);")
         (exercise-denial container false :passed)

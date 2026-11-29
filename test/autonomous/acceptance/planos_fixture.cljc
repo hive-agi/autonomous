@@ -227,6 +227,44 @@
                              :form {:id "34ad904f-50f0-4380-af42-05e32115246a"}})
             (check :delete :effect-deleted))]}]})
 
+(defn- browser-write-step
+  [step-name operation origin form value]
+  (let [action (-> (action-binding {:id (keyword "op" (name step-name))
+                                    :effect step-name :form form
+                                    :dispatch [:catalogos/enviar]
+                                    :authority {:authority/persona :escritorio
+                                                :authority/capability :perm/WRITE_REFERENCE}})
+                   (update :binding/contract dissoc :contract/operation)
+                   (assoc-in [:binding/contract :contract/openapi-operation] operation))
+        base (:binding/base-path action)
+        id (:id form)
+        {:expect/keys [method status]} (:binding/expect action)
+        target (cond-> {:readback/request {:request/method method :request/origin origin
+                                           :request/path (if id (str base "/" id) base)}
+                        :readback/record-source :browser-response
+                        :readback/version-precision :microseconds}
+                 id (assoc :readback/record-id id))]
+    (assoc (step step-name action
+                 (assoc (check step-name :route-answered) :check/expect {:expect/status status})
+                 (assoc (check step-name :readback-independent)
+                        :check/expect {:expect/present true :expect/value value}
+                        :check/readback target))
+           :step/capability :cap/browser)))
+
+(defn native-browser-writer-workflow
+  "Declare the HTTP writer flow. Create uses the new response identity.
+   Edit addresses a separately seeded UUID and requires that UUID in its response."
+  [origin create-value update-form]
+  (assoc writer-workflow
+         :workflow/id :wf/planos-native-write
+         :workflow/cases
+         [{:case/id :case/escritorio-write
+           :case/persona :escritorio
+           :case/intent :intent/write
+           :case/steps [(browser-write-step :create "createGroup" origin nil create-value)
+                        (browser-write-step :update "updateGroup" origin update-form
+                                            (dissoc update-form :id))]}]))
+
 (def read-workflow
   "A case whose only step names an operation the released wire DOES export.
 

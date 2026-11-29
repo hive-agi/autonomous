@@ -152,6 +152,44 @@
           (is (= :incomplete (get-in answer [:ok :receipt/verdict])))
           (is (empty? @calls)))))))
 
+(deftest an-update-response-must-name-the-declared-record
+  (let [id "197ccb26-8598-480e-956d-2eac004db994"
+        other-id "831452c3-3d30-4944-b23f-4333dd31c989"
+        path (str "/api/groups/" id)
+        addressed (assoc request :request/path path)
+        workflow (-> plan
+                     (assoc-in [:plan/cases 0 :case/steps 0 :op/route :route/path] path)
+                     (assoc-in [:plan/cases 0 :case/checks 1 :check/readback]
+                               {:readback/request (assoc route :request/path path)
+                                :readback/record-source :browser-response
+                                :readback/record-id id}))
+        record {:record/id id :record/version "2026-11-29T12:00:00.123456Z"}
+        read! (fn [lookup]
+                {:readback/identity lookup
+                 :readback/record (assoc record :record/id (:record/id lookup)
+                                                :record/value {:name "after"})})
+        run (fn [response-id]
+              (execute {:workflow workflow
+                        :requests [(assoc addressed :response/record
+                                          (assoc record :record/id response-id))]
+                        :result read!}))
+        matching (run id)
+        foreign (run other-id)
+        saved (get-in matching [:answer :ok])]
+    (is (= :passed (:receipt/verdict saved)))
+    (is (= [id] (mapv :record/id @(:calls matching))))
+    (is (= :passed (get-in (replay saved) [:ok :replay/verdict])))
+    (is (= :incomplete (get-in foreign [:answer :ok :receipt/verdict])))
+    (is (empty? @(:calls foreign)))
+    (let [substituted (-> saved
+                          (assoc-in [:receipt/observations 0 :evidence/value :browser/request
+                                     :response/record :record/id] other-id)
+                          (assoc-in [:receipt/observations 1 :evidence/value :readback/identity
+                                     :record/id] other-id)
+                          (assoc-in [:receipt/observations 1 :evidence/value :readback/record
+                                     :record/id] other-id))]
+      (is (= :incomplete (get-in (replay substituted) [:ok :replay/verdict]))))))
+
 (deftest a-declared-postgresql-precision-joins-the-measured-microsecond
   (let [target {:readback/request route :readback/record-source :browser-response}
         record {:record/id "197ccb26-8598-480e-956d-2eac004db994"

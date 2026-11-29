@@ -94,7 +94,8 @@
                                                       :check/step       (step-ids id step)
                                                       :check/obligation obligation
                                                       :check/on         :check/pass
-                                                      :check/expect     (get expects obligation)}
+                                                      :check/expect     (get c :check/expect
+                                                                            (get expects obligation))}
                                                (contains? c :check/readback)
                                                (assoc :check/readback (:check/readback c)))))
                                          (or (mapcat :checks steps) []))
@@ -110,7 +111,9 @@
       :workflow/contract anchor-or-nil
       :workflow/app     {:app/controls {…} :app/routes […] :app/transitions {…}}
       :workflow/cases   [{:case/id … :case/persona … :case/intent … :case/steps […]}]}
-   "
+
+   A step's check can supply :check/expect. Otherwise it uses the case's
+   expectation for that obligation."
   [workflow]
   ;; every key spelled out: a `:keys [workflow/id]` vector binds the
   ;; UNQUALIFIED :id and reads nil, which silently plans an empty workflow
