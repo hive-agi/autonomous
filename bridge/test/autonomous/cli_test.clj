@@ -1,10 +1,14 @@
 (ns autonomous.cli-test
   (:require [autonomous.acceptance.export :as export]
-            [autonomous.acceptance.planos-fixture :as fixture]
             [autonomous.cli :as cli]
             [clojure.edn :as edn]
             [clojure.test :refer [deftest is]])
   (:import (java.io File StringWriter)))
+
+(defn- workflow-file []
+  (let [f (File/createTempFile "workflow-" ".edn" (doto (File. "target/cli-test") .mkdirs))]
+    (spit f (pr-str fixture/writer-workflow))
+    f))
 
 (def workflow-edn (pr-str fixture/writer-workflow))
 
