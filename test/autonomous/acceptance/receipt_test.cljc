@@ -527,6 +527,25 @@
 ;; The port seam: the verdict is the diagnosis's, never the wrapper's
 ;; =============================================================================
 
+(deftest the-wrapper-does-not-infer-independent-readback-from-the-obligation
+  (let [service (:adapter (reference-service {}))
+        wrapped (update service :adapter/observe
+                        (fn [observe]
+                          (fn [op ctx]
+                            (answer/bind
+                             (observe op ctx)
+                             (fn [observations]
+                               (answer/ok
+                                (mapv (fn [obs]
+                                        (if (= :readback-absent (:observed/obligation obs))
+                                          (dissoc obs :observed/provenance)
+                                          obs))
+                                      observations)))))))
+        result (receipt/run {:diagnosis reference-diagnosis :adapters [wrapped]}
+                            {:plan (own-plan) :run/id "run-unlabelled"
+                             :run/case :case/svc-write})]
+    (is (= :unindependent-readback (answer/outcome result)))))
+
 (deftest the-wrapper-does-not-decide-the-verdict
   (let [svc (reference-service {})
         p   (own-plan)]

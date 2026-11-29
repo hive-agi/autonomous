@@ -45,7 +45,8 @@
   ;; :step and :binding are this compiler's OWN vocabulary, so a declaration
   ;; may spell them bare or namespaced; read either rather than destructure
   (let [step    (or (:step/name decl) (:step decl))
-        binding (or (:step/binding decl) (:binding decl))]
+        binding (or (:step/binding decl) (:binding decl))
+        capability (:step/capability decl)]
     (answer/bind
      (binding/resolve-binding ctx (assoc binding
                                          :binding/case case-id
@@ -53,10 +54,11 @@
                                          :binding/index idx))
      (fn [op]
        (answer/ok
-        (assoc op
-               :step/id    (step-ids case-id step)
-               :step/index idx
-               :step/name  step))))))
+        (cond-> (assoc op
+                       :step/id    (step-ids case-id step)
+                       :step/index idx
+                       :step/name  step)
+          capability (assoc :op/capability capability)))))))
 
 (defn- plan-case
   "Resolve every step of `case` and attach its checks. Any refusal aborts the
@@ -88,11 +90,13 @@
                                            ;; both discharge `route-answered` cannot collide
                                            (let [obligation (or (:check/obligation c) (:obligation c))
                                                  step       (or (:check/step c) (:step c))]
-                                             {:check/id         (check-id id step obligation)
-                                              :check/step       (step-ids id step)
-                                              :check/obligation obligation
-                                              :check/on         :check/pass
-                                              :check/expect     (get expects obligation)}))
+                                             (cond-> {:check/id         (check-id id step obligation)
+                                                      :check/step       (step-ids id step)
+                                                      :check/obligation obligation
+                                                      :check/on         :check/pass
+                                                      :check/expect     (get expects obligation)}
+                                               (contains? c :check/readback)
+                                               (assoc :check/readback (:check/readback c)))))
                                          (or (mapcat :checks steps) []))
                      :case/intent  (:case/intent case)})))))
 

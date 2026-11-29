@@ -13,12 +13,15 @@
 (defn- refusal [code message data]
   (answer/refusal code message data))
 
-(defn- browser-value [request]
-  (cond-> {:expect/present (some? request)}
-    request (assoc :browser/request request
-                   :browser/correlation (:request/correlation request)
-                   :browser/at (:request/at request))
-    (some? (:request/status request)) (assoc :expect/status (:request/status request))))
+(defn- browser-value [obligation capture request]
+  (let [status (:request/status request)]
+    (cond-> {:browser/capture capture}
+      (or (= :dispatched obligation) (nil? request) (some? status))
+      (assoc :expect/present (some? request))
+      request (assoc :browser/request request
+                     :browser/correlation (:request/correlation request)
+                     :browser/at (:request/at request))
+      (some? status) (assoc :expect/status status))))
 
 (defn- observation [run-id obligation witness]
   (let [request (:witness/request witness)
@@ -29,7 +32,8 @@
       {:observed/run run-id
        :observed/source :browser
        :observed/obligation obligation
-       :observed/value (browser-value request)
+       :observed/request (:request/correlation request)
+       :observed/value (browser-value obligation capture request)
        :observed/at (or (:request/at request)
                         (:capture/at witness))
        :observed/detail (when request

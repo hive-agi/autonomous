@@ -36,6 +36,7 @@
    required and a host or a caller may supply it. Pure: the only effect is the
    adapter fn the caller supplied."
   (:require [autonomous.acceptance.adapter :as adapter]
+            [autonomous.acceptance.readback :as readback]
             [autonomous.domain.answer :as answer]
             [autonomous.domain.wire :as wire]))
 
@@ -163,31 +164,51 @@
   (some (fn [c] (when (= case-id (:case/id c)) c)) (:plan/cases plan)))
 
 (defn- check-row
-  "One plan check projected for the diagnosis. Projection only: the expectation
-   and revision come from the plan, the layer from a table here, and nothing
-   from a run."
-  [revision source chk step]
+  "Project the declared check and its observation source for diagnosis."
+  [revision source chk step response]
   (let [obligation (:check/obligation chk)
-        layer      (get obligation-layers obligation)]
-    (if (nil? layer)
+        layer (get obligation-layers obligation)
+        target (:check/readback chk)]
+    (cond
+      (nil? layer)
       (answer/refusal :unknown-obligation
-                      (str "obligation " (pr-str obligation) " has no declared"
-                           " boundary; a guessed layer points a reader at the wrong"
-                           " component")
-                      {:obligation obligation
-                       :known      (vec (sort (keys obligation-layers)))})
+                      (str "obligation " (pr-str obligation) " has no declared boundary")
+                      {:obligation obligation :known (vec (sort (keys obligation-layers)))})
+
+      (and (contains? chk :check/readback)
+           (not (and (= source :browser)
+                     (= :readback-independent obligation)
+                     (readback/target? target (:op/route step))
+                     response
+                     (map? (:check/expect chk))
+                     (= #{:expect/present :expect/value} (set (keys (:check/expect chk))))
+                     (true? (get-in chk [:check/expect :expect/present])))))
+      (answer/refusal :invalid-readback-check
+                      "joined readback requires a browser response, record target and value expectation"
+                      {:check/id (:check/id chk)})
+
+      :else
       (answer/ok
-       {:check/id         (:check/id chk)
-        :check/case       (:op/case step)
-        :check/step       (:step/id step)
-        :check/operation  (:op/id step)
-        :check/obligation obligation
-        :check/revision   revision
-        :check/layer      layer
-        :check/want       (if (contains? absent-obligations obligation)
-                            :absent :present)
-        :check/sources    #{source}
-        :check/declared   (:check/expect chk)}))))
+       (cond-> {:check/id         (:check/id chk)
+                :check/case       (:op/case step)
+                :check/step       (:step/id step)
+                :check/operation  (:op/id step)
+                :check/obligation obligation
+                :check/revision   revision
+                :check/layer      layer
+                :check/want       (if (contains? absent-obligations obligation)
+                                    :absent :present)
+                :check/sources    #{(if target :db source)}
+                :check/declared   (:check/expect chk)}
+         target (assoc :check/readback target :check/response response))))))
+
+(defn- paired-response [checks step]
+  (let [matches (filterv #(and (= step (:check/step %))
+                               (= :route-answered (:check/obligation %))) checks)
+        response (first matches)
+        status (get-in response [:check/expect :expect/status])]
+    (when (and (= 1 (count matches)) (some? (:check/id response)) (int? status))
+      {:check/id (:check/id response) :expect/status status})))
 
 (defn- checks-into [revision steps checks]
   "Fold `checks` into plan rows, short-circuiting on the first refusal."
@@ -208,7 +229,9 @@
                         (get capability-source
                              (or (:op/capability step) default-capability)
                              :api)
-                        chk step)
+                        chk step
+                        (when (:check/readback chk)
+                          (paired-response checks (:step/id step))))
              #(answer/ok (conj rows %))))))))
    (answer/ok [])
    checks))
@@ -323,9 +346,9 @@
                :declared (declared-for chk run-id claim)})))
         identity-fields))
 
-(defn- provenance-of [obs obligation]
+(defn- provenance-of [obs]
   (or (:observed/provenance obs)
-      (if (contains? readback-obligations obligation) :readback :dispatch)))
+      :dispatch))
 
 (defn- evidence-row
   "One observation as evidence. The wrapper stamps only what the port owns (the
@@ -337,7 +360,7 @@
   [run-id chk step obs]
   (let [obligation (:check/obligation chk)
         verdict    (expectation-verdict (:check/declared chk) (:observed/value obs))
-        shown      (provenance-of obs obligation)]
+        shown      (provenance-of obs)]
     (cond
       (nil? verdict)
       (answer/ok nil)
@@ -358,7 +381,7 @@
               :evidence/step       (:step/id step)
               :evidence/obligation obligation
               :evidence/operation  (:check/operation chk)
-              :evidence/request    (:op/id step)
+              :evidence/request    (or (:observed/request obs) (:op/id step))
               :evidence/revision   (:check/revision chk)
               :evidence/source     (first (:check/sources chk))
               :evidence/observed   (observed-value obligation verdict)
@@ -416,28 +439,25 @@
      observations)))
 
 (defn- run-steps
-  "Dispatch every step of `case` in order, collecting evidence. The first
-   refusal aborts the run, so a half-observed case is never diagnosed."
-  [selected case checks run-id]
+  "Dispatch each step before independently collecting its joined readbacks."
+  [selected read! case checks run-id]
   (reduce
    (fn [acc step]
      (answer/bind
       acc
-      (fn [evs]
-        ;; an adapter is handed the obligations this step is actually CHECKED
-        ;; for, so it reports what is asked instead of everything its binding
-        ;; declares; an extra observation would (rightly) be refused
-        (answer/bind
-         (adapter/dispatch selected step
-                           {:run/id run-id
-                            :step/checked (into #{}
-                                                (map :check/obligation)
-                                                (filter #(= (:check/step %)
-                                                            (:step/id step))
-                                                        checks))})
-         (fn [obs]
-           (answer/bind (evidence-of run-id checks step obs)
-                        #(answer/ok (into evs %))))))))
+      (fn [evidence]
+        (let [in-step (filterv #(= (:check/step %) (:step/id step)) checks)
+              dispatch-checks (filterv (complement :check/readback) in-step)]
+          (answer/bind
+           (adapter/dispatch selected step
+                             {:run/id run-id
+                              :step/checked (into #{} (map :check/obligation) dispatch-checks)})
+           (fn [observations]
+             (answer/bind
+              (evidence-of run-id dispatch-checks step observations)
+              (fn [rows]
+                (answer/bind (readback/collect read! run-id in-step rows)
+                             #(answer/ok (into evidence %)))))))))))
    (answer/ok [])
    (:case/steps case)))
 
@@ -467,18 +487,22 @@
    (adapter/select-adapters (:adapters port) plan)
    (fn [{:keys [selected]}]
      (answer/bind
-      (run-steps selected (case-of plan case-id) checks run-id)
+      (run-steps selected (:readback port) (case-of plan case-id) checks run-id)
       (fn [observations]
-        (let [run {:evidence observations
+        (let [run {:evidence (readback/verify run-id checks observations)
                    :sensors (vec (:sensors port))}]
           (answer/ok
            (seal run-id case-id plan checks run
-                 (diagnosis run-id checks run)))))))))
+                 (diagnosis run-id checks (update run :evidence #(readback/usable checks %)))))))))))
 
 (defn run
   "Execute one case of `plan` over the port's adapters and seal the result.
 
-   `port`    {:diagnosis fn :adapters [adapter ..] :sensors [sensor ..]}
+   `port`    {:diagnosis fn :adapters [adapter ..] :sensors [sensor ..]
+              :readback optional-fn}
+
+   The independent readback port receives only the lookup identity after a
+   joined check's browser response. See autonomous.acceptance.readback/collect.
    `request` {:plan plan :run/id \"..\" :run/case kw}
 
    Ok of the receipt, or a refusal. Every refusal that can happen before an
@@ -539,10 +563,21 @@
 
     :else nil))
 
+(defn- replay-checks-problem [receipt]
+  (let [plan (get-in receipt [:receipt/pin :pin/plan])
+        case-id (:receipt/case receipt)
+        checks (:receipt/checks receipt)
+        declared (:case/checks (case-of plan case-id))]
+    (when (and (or (some :check/readback checks) (some :check/readback declared))
+               (not= checks (:ok (checks-of plan case-id))))
+      {:problem "joined checks must match the pinned plan"})))
+
 (defn- replay-report [diagnosis receipt]
   (let [run-id (:receipt/run receipt)
-        report (diagnosis run-id (:receipt/checks receipt)
-                          {:evidence (vec (:receipt/observations receipt))
+        checks (:receipt/checks receipt)
+        facts (readback/verify run-id checks (:receipt/observations receipt))
+        report (diagnosis run-id checks
+                          {:evidence (readback/usable checks facts)
                            :sensors  (vec (:receipt/sensors receipt))})
         stored (get-in receipt [:receipt/report :report/status])]
     {:replay/run     run-id
@@ -577,7 +612,7 @@
                       (port-problem diagnosis))
 
       :else
-      (if-let [bad (receipt-problem receipt)]
+      (if-let [bad (or (receipt-problem receipt) (replay-checks-problem receipt))]
         (answer/refusal :malformed-receipt
                         (str "this is not a replayable receipt: " (:problem bad))
                         bad)
