@@ -168,7 +168,9 @@
   [revision source chk step response]
   (let [obligation (:check/obligation chk)
         layer (get obligation-layers obligation)
-        target (:check/readback chk)]
+        target (:check/readback chk)
+        before? (readback/unchanged-target? target)
+        declared (:check/expect chk)]
     (cond
       (nil? layer)
       (answer/refusal :unknown-obligation
@@ -176,15 +178,17 @@
                       {:obligation obligation :known (vec (sort (keys obligation-layers)))})
 
       (and (contains? chk :check/readback)
-           (not (and (= source :browser)
+           (not (and (= source (if before? :api :browser))
                      (= :readback-independent obligation)
                      (readback/target? target (:op/route step))
                      response
-                     (map? (:check/expect chk))
-                     (= #{:expect/present :expect/value} (set (keys (:check/expect chk))))
-                     (true? (get-in chk [:check/expect :expect/present])))))
+                     (map? declared)
+                     (true? (:expect/present declared))
+                     (if before?
+                       (= declared {:expect/present true :expect/unchanged true})
+                       (= #{:expect/present :expect/value} (set (keys declared)))))))
       (answer/refusal :invalid-readback-check
-                      "joined readback requires a browser response, record target and value expectation"
+                      "joined readback requires a response, compatible record target and expectation"
                       {:check/id (:check/id chk)})
 
       :else
@@ -438,26 +442,28 @@
      (answer/ok [])
      observations)))
 
-(defn- run-steps
-  "Dispatch each step before independently collecting its joined readbacks."
-  [selected read! case checks run-id]
-  (reduce
-   (fn [acc step]
-     (answer/bind
-      acc
-      (fn [evidence]
-        (let [in-step (filterv #(= (:check/step %) (:step/id step)) checks)
-              dispatch-checks (filterv (complement :check/readback) in-step)]
+(defn- observe-step [selected read! run-id checks step]
+  (let [in-step (filterv #(= (:check/step %) (:step/id step)) checks)
+        dispatch-checks (filterv (complement :check/readback) in-step)]
+    (answer/bind
+     (readback/before read! run-id in-step)
+     (fn [snapshots]
+       (answer/bind
+        (adapter/dispatch selected step
+                          {:run/id run-id
+                           :step/checked (into #{} (map :check/obligation) dispatch-checks)})
+        (fn [observations]
           (answer/bind
-           (adapter/dispatch selected step
-                             {:run/id run-id
-                              :step/checked (into #{} (map :check/obligation) dispatch-checks)})
-           (fn [observations]
-             (answer/bind
-              (evidence-of run-id dispatch-checks step observations)
-              (fn [rows]
-                (answer/bind (readback/collect read! run-id in-step rows)
-                             #(answer/ok (into evidence %)))))))))))
+           (evidence-of run-id dispatch-checks step observations)
+           #(readback/collect read! run-id in-step % snapshots))))))))
+
+(defn- run-steps [selected read! case checks run-id]
+  (reduce
+   (fn [result step]
+     (answer/bind result
+                  (fn [evidence]
+                    (answer/bind (observe-step selected read! run-id checks step)
+                                 #(answer/ok (into evidence %))))))
    (answer/ok [])
    (:case/steps case)))
 
@@ -501,8 +507,9 @@
    `port`    {:diagnosis fn :adapters [adapter ..] :sensors [sensor ..]
               :readback optional-fn}
 
-   The independent readback port receives only the lookup identity after a
-   joined check's browser response. See autonomous.acceptance.readback/collect.
+   The independent readback port receives the lookup identity after a joined
+   check's response. Protected-record checks also read a baseline before dispatch.
+   See autonomous.acceptance.readback/collect.
    `request` {:plan plan :run/id \"..\" :run/case kw}
 
    Ok of the receipt, or a refusal. Every refusal that can happen before an

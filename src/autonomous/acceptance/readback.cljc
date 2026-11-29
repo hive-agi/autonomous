@@ -1,20 +1,27 @@
 (ns autonomous.acceptance.readback
-  "Join a browser response to an independent persisted read of the declared
-   record. The host owns the query. This namespace owns the identity comparison
-   and applies it both when sealing a run and when replaying its evidence."
+  "Join a response to independent persisted observations of its declared record.
+   The host owns the query. The same identity comparisons apply when sealing a
+   run and replaying its saved evidence."
   (:require [autonomous.domain.answer :as answer]))
 
 (def ^:private route-keys [:request/method :request/origin :request/path])
 
+(defn unchanged-target?
+  "Whether a readback compares a protected record before and after a direct request."
+  [target]
+  (= :before-action (:readback/record-source target)))
+
 (defn- has-target? [target]
   (case (:readback/record-source target)
     :browser-response (not-any? #(contains? target %) [:readback/record-id :readback/version])
+    :before-action (and (some? (:readback/record-id target))
+                        (not (contains? target :readback/version)))
     nil (and (some? (:readback/record-id target)) (some? (:readback/version target)))
     false))
 
 (defn target?
-  "A joined read requires a concrete request and one record identity source.
-   The record can be declared up front or projected from the browser response."
+  "A joined read requires a concrete route and one record identity source.
+   The record can be declared, projected from a response, or read before dispatch."
   [target route]
   (let [request (:readback/request target)]
     (and (map? target)
@@ -38,81 +45,139 @@
     {:record/id (:readback/record-id target)
      :record/version (:readback/version target)}))
 
+(defn- record-query [run-id check id]
+  {:run/id run-id :step/id (:check/step check) :op/id (:check/operation check)
+   :contract/version (:check/revision check) :record/id id})
+
+(defn- before-query [run-id check]
+  (assoc (record-query run-id check (get-in check [:check/readback :readback/record-id]))
+         :readback/phase :before))
+
 (defn- lookup [run-id check evidence]
   (let [{:readback/keys [request] :as target} (:check/readback check)
-        {:check/keys [response step operation revision]} check
+        {:check/keys [response case step operation revision]} check
+        direct? (unchanged-target? target)
+        source (if direct? :api :browser)
+        request-key (if direct? :api/request :browser/request)
         matches (filterv #(= (:check/id response) (:evidence/check-id %)) evidence)
         row (first matches)
-        browser (get-in row [:evidence/value :browser/request])
+        observed (get-in row [:evidence/value request-key])
         capture (get-in row [:evidence/value :browser/capture])
-        request-id (:request/correlation browser)
-        {:record/keys [id version] :as record} (request-record target browser)]
+        request-id (:request/correlation observed)
+        {:record/keys [id version] :as record} (request-record target observed)]
     (when (and record
                (= 1 (count matches))
-               (= [run-id step operation revision :browser :route-answered]
-                  ((juxt :evidence/run :evidence/step :evidence/operation
-                         :evidence/revision :evidence/source :evidence/obligation) row))
+               (= [run-id case step operation revision source :route-answered :dispatch]
+                  ((juxt :evidence/run :evidence/case :evidence/step :evidence/operation
+                         :evidence/revision :evidence/source :evidence/obligation
+                         :evidence/provenance) row))
                (= :ok (:evidence/observed row))
-               (= 1 (:matching capture))
-               (= 0 (:dropped capture))
-               (= (:expect/status response) (:request/status browser))
-               (= (select-keys request route-keys) (select-keys browser route-keys))
+               (or direct? (and (= 1 (:matching capture)) (= 0 (:dropped capture))))
+               (= (:expect/status response) (:request/status observed))
+               (= (select-keys request route-keys) (select-keys observed route-keys))
                (some? request-id)
                (= request-id (:evidence/request row)))
-      {:query {:run/id run-id :step/id step :op/id operation :contract/version revision
-               :request/id request-id :record/id id}
+      {:query (cond-> (assoc (record-query run-id check id) :request/id request-id)
+                direct? (assoc :readback/phase :after))
        :version version})))
 
-(defn- fetch-row [read! check query]
+(defn- fetch-result [read! check query]
   (try
-    (if-let [result (read! query)]
-      (if (map? result)
-        (answer/ok
-         {:evidence/id [(:run/id query) (:check/id check) (:request/id query)]
-          :evidence/check-id (:check/id check)
-          :evidence/case (:check/case check)
-          :evidence/step (:check/step check)
-          :evidence/obligation (:check/obligation check)
-          :evidence/source :db
-          :evidence/provenance :readback
-          :evidence/value (select-keys result [:readback/identity :readback/record])})
-        (answer/refusal :readback/invalid
-                        "readback must return a map or nil"
-                        {:check/id (:check/id check)}))
-      (answer/ok nil))
+    (let [result (read! query)]
+      (cond
+        (nil? result) (answer/ok nil)
+        (map? result) (answer/ok (select-keys result [:readback/identity :readback/record]))
+        :else (answer/refusal :readback/invalid
+                              "readback must return a map or nil"
+                              {:check/id (:check/id check)})))
     (catch #?(:clj Exception :cljs :default) _
       (answer/refusal :readback/failed "independent readback raised an exception"
                       {:check/id (:check/id check)}))))
 
-(defn collect
-  "Call read! once for each joined check with a matching browser response.
-   The lookup includes the run, step, operation, revision, request id and record
-   key. read! returns {:readback/identity lookup :readback/record record-or-nil}
-   from an independent query. A nil result means the instrument was unavailable.
-   A map with an explicit nil record means the query found no row."
-  [read! run-id checks evidence]
+(defn before
+  "Collect independent baseline reads before dispatch for protected records.
+   The lookup identifies the run and record and carries :readback/phase :before."
+  [read! run-id checks]
   (reduce
    (fn [result check]
      (answer/bind
       result
-      (fn [rows]
-        (if-let [query (and (:check/readback check) (fn? read!)
-                            (:query (lookup run-id check evidence)))]
-          (answer/bind (fetch-row read! check query)
-                       #(answer/ok (cond-> rows (some? %) (conj %))))
-          (answer/ok rows)))))
-   (answer/ok evidence)
+      (fn [snapshots]
+        (if (and (fn? read!) (unchanged-target? (:check/readback check)))
+          (answer/bind (fetch-result read! check (before-query run-id check))
+                       #(answer/ok (assoc snapshots (:check/id check) %)))
+          (answer/ok snapshots)))))
+   (answer/ok {})
    checks))
 
+(defn- evidence-row [run-id check request-id result]
+  {:evidence/id [run-id (:check/id check) request-id]
+   :evidence/check-id (:check/id check)
+   :evidence/case (:check/case check)
+   :evidence/step (:check/step check)
+   :evidence/obligation (:check/obligation check)
+   :evidence/source :db
+   :evidence/provenance :readback
+   :evidence/value result})
+
+(defn collect
+  "Read independently after a matching browser or direct API response.
+   read! returns {:readback/identity lookup :readback/record record-or-nil}.
+   A nil result means the instrument was unavailable. A map with an explicit
+   nil record means the query found no row. A direct API adapter supplies its
+   observed method, origin, path, status and correlation in :api/request
+   under :observed/value. The correlation must match :observed/request.
+   Protected-record checks carry :readback/phase :after and seal the preceding
+   snapshot alongside the result."
+  ([read! run-id checks evidence] (collect read! run-id checks evidence {}))
+  ([read! run-id checks evidence snapshots]
+   (reduce
+    (fn [result check]
+      (answer/bind
+       result
+       (fn [rows]
+         (let [query (when (:check/readback check) (:query (lookup run-id check evidence)))
+               baseline (get snapshots (:check/id check))
+               fetched (if (and query (fn? read!))
+                         (fetch-result read! check query)
+                         (answer/ok nil))]
+           (answer/bind
+            fetched
+            (fn [after]
+              (let [snapshot (cond-> after (some? baseline) (assoc :readback/before baseline))]
+                (answer/ok
+                 (cond-> rows (some? snapshot)
+                   (conj (evidence-row run-id check (:request/id query) snapshot)))))))))))
+    (answer/ok evidence)
+    checks)))
+
+(defn- record-state [query record]
+  (when (and (map? record)
+             (= (:record/id query) (:record/id record))
+             (some? (:record/version record))
+             (contains? record :record/value))
+    (select-keys record [:record/id :record/version :record/value])))
+
+(defn- unchanged-verdict [run-id check query result record]
+  (let [baseline (:readback/before result)
+        before (before-query run-id check)]
+    (when (= before (:readback/identity baseline))
+      (when-let [state (record-state before (:readback/record baseline))]
+        (if (nil? record)
+          :fail
+          (when-let [after (record-state query record)]
+            (if (= state after) :ok :fail)))))))
+
 (defn- verdict
-  [check {:keys [query version]} {reported :readback/identity record :readback/record :as result}]
+  [run-id check {:keys [query version]} {reported :readback/identity record :readback/record :as result}]
   (when (and query (= query reported) (contains? result :readback/record))
     (cond
+      (unchanged-target? (:check/readback check))
+      (unchanged-verdict run-id check query result record)
+
       (nil? record) :fail
-      (and (map? record)
-           (= (:record/id query) (:record/id record))
-           (= version (:record/version record))
-           (contains? record :record/value))
+
+      (= version (:record/version (record-state query record)))
       (if (= (get-in check [:check/declared :expect/value]) (:record/value record))
         :ok
         :fail))))
@@ -132,7 +197,7 @@
                  observed (when (and (= 1 (get counts id))
                                      (= :db (:evidence/source row))
                                      (= :readback (:evidence/provenance row)))
-                            (verdict check target result))
+                            (verdict run-id check target result))
                  reported (:readback/identity result)]
              (cond-> (assoc (dissoc row :evidence/observed)
                             :evidence/run (:run/id reported)

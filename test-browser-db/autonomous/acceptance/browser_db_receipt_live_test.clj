@@ -3,6 +3,7 @@
   (:require [autonomous.acceptance.browser-receipt-live-test :as live]
             [autonomous.acceptance.browser-witness :as browser]
             [autonomous.acceptance.receipt :as receipt]
+            [autonomous.domain.answer :as answer]
             [autonomous.domain.wire :as wire]
             [clojure.data.json :as json]
             [clojure.java.shell :as shell]
@@ -10,8 +11,9 @@
             [clojure.test :refer [deftest is testing]]
             [hive-test.evidence :as evidence])
   (:import [com.sun.net.httpserver HttpExchange HttpHandler HttpServer]
-           [java.net InetSocketAddress]
-           [java.time Instant]
+           [java.net InetSocketAddress URI]
+           [java.net.http HttpClient HttpRequest HttpRequest$BodyPublishers HttpResponse$BodyHandlers]
+           [java.time Duration Instant]
            [java.util UUID]))
 
 (def ^:private path "/api/groups/group-1")
@@ -66,7 +68,7 @@
                       (^void handle [_ ^HttpExchange exchange]
                         (try
                           (swap! writes conj (.getRequestMethod exchange))
-                          (let [[status body] (respond!)
+                          (let [[status body] (respond! exchange)
                                 reply (live/handler status "application/json" body)]
                             (.handle ^HttpHandler reply exchange))
                           (finally (.close exchange))))))
@@ -84,21 +86,24 @@
                                             :expected-status status))))}))
 
 (defn- plan [origin method path status record-target]
-  {:workflow/id :workflow/browser-db-proof :workflow/version "1"
-   :workflow/contract {:contract/version "db-fixture-1"}
-   :plan/cases
-   [{:case/id :case/db
-     :case/steps [{:step/id step-id :op/id :op/save :op/case :case/db
-                   :op/route {:route/method method :route/path path}
-                   :op/capability :cap/browser}]
-     :case/checks [{:check/id route-check :check/step step-id
-                    :check/obligation :route-answered :check/expect {:expect/status status}}
-                   {:check/id db-check :check/step step-id
-                    :check/obligation :readback-independent
-                    :check/readback (assoc record-target :readback/request
-                                           {:request/method method :request/origin origin
-                                            :request/path path})
-                    :check/expect {:expect/present true :expect/value {:name "after"}}}]}]})
+  (let [denial? (= :before-action (:readback/record-source record-target))]
+    {:workflow/id :workflow/browser-db-proof :workflow/version "1"
+     :workflow/contract {:contract/version "db-fixture-1"}
+     :plan/cases
+     [{:case/id :case/db
+       :case/steps [{:step/id step-id :op/id :op/save :op/case :case/db
+                     :op/route {:route/method method :route/path path}
+                     :op/capability (if denial? :cap/service :cap/browser)}]
+       :case/checks [{:check/id route-check :check/step step-id
+                      :check/obligation :route-answered :check/expect {:expect/status status}}
+                     {:check/id db-check :check/step step-id
+                      :check/obligation :readback-independent
+                      :check/readback (assoc record-target :readback/request
+                                             {:request/method method :request/origin origin
+                                              :request/path path})
+                      :check/expect (if denial?
+                                      {:expect/present true :expect/unchanged true}
+                                      {:expect/present true :expect/value {:name "after"}})}]}]}))
 
 (defn- query-record [container lookup]
   (when-not (= "group-1" (:record/id lookup))
@@ -114,7 +119,7 @@
   (sql container "UPDATE groups SET version = 1, name = 'before' WHERE id = 'group-1';")
   (let [writes (atom [])
         reads (atom [])
-        server (start-server :put path (fn []
+        server (start-server :put path (fn [_]
                                         (when update! (sql container update!))
                                         [200 "{}"]) writes)
         origin (str "http://localhost:" (.getPort (.getAddress server)))
@@ -164,7 +169,7 @@
   (let [path "/api/groups"
         writes (atom [])
         reads (atom [])
-        create! (fn []
+        create! (fn [_]
                   [201 (sql container (str "INSERT INTO created_groups (name) VALUES ('after')"
                                             " RETURNING " record-json ";"))])
         server (start-server :post path create! writes)
@@ -196,6 +201,93 @@
         (is (= "2" (sql container "SELECT count(*) FROM created_groups;"))))
       (finally (.stop server 0)))))
 
+(defn- direct-service-adapter [origin timeline]
+  (let [client (-> (HttpClient/newBuilder) (.connectTimeout (Duration/ofSeconds 5)) .build)]
+    {:adapter/id :fixture/http :adapter/capability :cap/service
+     :adapter/observe
+     (fn [op {:keys [run/id]}]
+       (let [{:route/keys [method path]} (:op/route op)
+             outbound (-> (HttpRequest/newBuilder (URI/create (str origin path)))
+                          (.timeout (Duration/ofSeconds 5))
+                          (.header "X-Fixture-Role" "agent")
+                          (.header "X-Request-Id" id)
+                          (.method (str/upper-case (name method)) (HttpRequest$BodyPublishers/noBody))
+                          .build)]
+         (swap! timeline conj :dispatch)
+         (let [response (.send client outbound (HttpResponse$BodyHandlers/discarding))
+               actual (.request response)
+               uri (.uri actual)
+               status (.statusCode response)
+               correlation (some-> (.headers response) (.firstValue "X-Request-Id") (.orElse nil))]
+           (answer/ok
+            [{:observed/obligation :route-answered
+              :observed/source :api
+              :observed/request id
+              :observed/value {:expect/status status
+                               :api/request {:request/method (keyword (str/lower-case (.method actual)))
+                                             :request/origin (str (.getScheme uri) "://" (.getAuthority uri))
+                                             :request/path (.getRawPath uri)
+                                             :request/correlation correlation
+                                             :request/status status}}}]))))}))
+
+(defn- query-protected-record [container lookup]
+  (when-not (= "group-1" (:record/id lookup))
+    (throw (ex-info "Unexpected protected record key" {})))
+  (let [row (sql container (str "SELECT g.id, g.version, g.name, "
+                               "(SELECT count(*) FROM denial_effects WHERE group_id = g.id) "
+                               "FROM groups g WHERE g.id = 'group-1';"))
+        [id version name effects] (str/split row #"\|")]
+    {:readback/identity lookup
+     :readback/record (when-not (str/blank? row)
+                        {:record/id id :record/version (parse-long version)
+                         :record/value {:name name :effect-count (parse-long effects)}})}))
+
+(defn- exercise-denial [container emit-effect? expected]
+  (sql container "DELETE FROM denial_effects;")
+  (let [writes (atom [])
+        timeline (atom [])
+        deny! (fn [^HttpExchange exchange]
+                (let [headers (.getRequestHeaders exchange)]
+                  (if (= "agent" (.getFirst headers "X-Fixture-Role"))
+                    (do
+                      (when emit-effect?
+                        (sql container "INSERT INTO denial_effects VALUES ('group-1');"))
+                      (.set (.getResponseHeaders exchange) "X-Request-Id"
+                            (.getFirst headers "X-Request-Id"))
+                      [403 "{}"])
+                    [401 "{}"])))
+        server (start-server :put path deny! writes)
+        origin (str "http://127.0.0.1:" (.getPort (.getAddress server)))
+        declared (plan origin :put path 403 {:readback/record-id "group-1"
+                                             :readback/record-source :before-action})
+        run-id (str "direct-denial-" (name expected))]
+    (try
+      (let [answer (receipt/run {:diagnosis evidence/diagnose
+                                 :adapters [(direct-service-adapter origin timeline)]
+                                 :readback (fn [lookup]
+                                             (swap! timeline conj (:readback/phase lookup))
+                                             (query-protected-record container lookup))}
+                                {:plan declared :run/id run-id :run/case :case/db})
+            saved (:ok answer)
+            [api db] (:receipt/observations saved)
+            readback (:evidence/value db)
+            replay (receipt/replay {:diagnosis evidence/diagnose}
+                                    (wire/read-edn (wire/print-edn saved))
+                                    {:pin (receipt/pin declared)})]
+        (is (= expected (:receipt/verdict saved)) (pr-str answer))
+        (is (= [:api :db] (mapv :evidence/source [api db])))
+        (is (= 403 (get-in api [:evidence/value :api/request :request/status])))
+        (is (= run-id (:evidence/request api) (:evidence/request db)))
+        (is (= 0 (get-in readback [:readback/before :readback/record :record/value :effect-count])))
+        (is (= (if emit-effect? 1 0)
+               (get-in readback [:readback/record :record/value :effect-count])))
+        (is (= expected (get-in replay [:ok :replay/verdict])))
+        (is (= expected (some #(when (= db-check (:check/id %)) (:check/status %))
+                              (get-in replay [:ok :replay/report :report/checks]))))
+        (is (= ["PUT"] @writes))
+        (is (= [:before :dispatch :after] @timeline)))
+      (finally (.stop server 0)))))
+
 (deftest chromium-response-joins-independent-postgresql-readback
   (let [container (str/trim
                    (docker "run" "--detach" "--rm" "--network" "none"
@@ -222,4 +314,8 @@
                             "updated_at timestamptz NOT NULL DEFAULT clock_timestamp(), name text NOT NULL); "
                             "INSERT INTO created_groups (name) VALUES ('unrelated');"))
         (exercise-generated-record container))
+      (testing "actual service-only 403 with independent before and after SQL"
+        (sql container "CREATE TABLE denial_effects (group_id text NOT NULL);")
+        (exercise-denial container false :passed)
+        (exercise-denial container true :failed))
       (finally (docker "rm" "-f" container)))))
