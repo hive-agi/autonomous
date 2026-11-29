@@ -1,6 +1,6 @@
 (ns autonomous.acceptance.planos-denial-candidate-test
   (:require [autonomous.acceptance.artifact :as artifact]
-            [autonomous.acceptance.browser-db-receipt-live-test :as live]
+            [autonomous.acceptance.denial-fixture :as db]
             [autonomous.acceptance.plan :as plan]
             [autonomous.acceptance.plan-artifact-test :as authz]
             [autonomous.acceptance.plan-route-test :as routes]
@@ -21,7 +21,7 @@
 (def ^:private case-id :case/agentes-denied-update)
 (def ^:private path (str "/api/reference/groups/" record-id))
 
-(defn- candidate []
+(defn candidate-bundle []
   (let [path (System/getenv "PLANOS_DENIAL_OPENAPI_YAML")
         digest (when path (artifact/sha256 path))]
     (when-not (= (:artifact/sha256 backend-pin) digest)
@@ -30,27 +30,30 @@
     (let [result (load/load-bundle path)]
       (or (:ok result) (throw (ex-info "Could not load the patched backend bundle" result))))))
 
-(defn- compiled [bundle origin]
-  (let [result (answer/bind
-                (authz/read-authz)
-                (fn [authority]
-                  (plan/generate
-                   (-> (fixture/native-direct-denial-workflow
-                        origin {:id record-id :name "Forbidden change"})
-                       (assoc-in [:workflow/contract :contract/http] backend-pin)
-                       (update :workflow/context assoc
-                               :authority authority
-                               :route (routes/route-inventory bundle))))))]
+(defn candidate-workflow [bundle origin]
+  (answer/bind
+   (authz/read-authz)
+   (fn [authority]
+     (answer/ok
+      (-> (fixture/native-direct-denial-workflow
+           origin {:id record-id :name "Forbidden change"})
+          (assoc-in [:workflow/contract :contract/http] backend-pin)
+          (update :workflow/context assoc
+                  :authority authority
+                  :route (routes/route-inventory bundle)))))))
+
+(defn compile-candidate [bundle origin]
+  (let [result (answer/bind (candidate-workflow bundle origin) plan/generate)]
     (or (:ok result) (throw (ex-info "Could not compile the denial declaration" result)))))
 
 (deftest the-patched-contract-declares-an-authenticated-capability-denial
-  (let [bundle (candidate)
+  (let [bundle (candidate-bundle)
         root (doc/root-doc bundle)
         response (doc/resolve-node bundle (:root bundle)
                                    (get-in root ["paths" "/groups/{id}" "put" "responses" "403"]))
         schema (get-in response ["content" "application/json" "schema"])
         origin "http://127.0.0.1:18493"
-        plan (compiled bundle origin)
+        plan (compile-candidate bundle origin)
         [op] (get-in plan [:plan/cases 0 :case/steps])
         checked (receipt/checks-of plan case-id)
         [route db] (:ok checked)]
@@ -72,19 +75,19 @@
            (:check/readback db)))))
 
 (deftest a-compiled-case-joins-the-http-refusal-to-postgresql
-  (let [bundle (candidate)]
-    (live/with-postgres
+  (let [bundle (candidate-bundle)]
+    (db/with-postgres
       (fn [container]
-        (live/prepare-protected-record! container record-id)
+        (db/prepare-protected-record! container record-id)
         (doseq [[run-id refusal emit-effect? expected]
                 [["denial-unchanged" "capability-denied" false :passed]
                  ["denial-with-effect" "capability-denied" true :failed]
                  ["denial-wrong-reason" "scope-denied" false :failed]]]
           (let [{:keys [result plan writes timeline]}
-                (live/run-direct-denial!
+                (db/run-direct-denial!
                  container {:path path :record-id record-id :case-id case-id :run-id run-id
                             :actor "agentes" :refusal refusal :emit-effect? emit-effect?
-                            :plan-for-origin #(compiled bundle %)})
+                            :plan-for-origin #(compile-candidate bundle %)})
                 saved (:ok result)
                 [api db] (:receipt/observations saved)
                 raw (get-in api [:evidence/value :api/request])

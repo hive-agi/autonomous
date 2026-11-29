@@ -98,10 +98,15 @@
                 {:local/root "hive/acceptance-replay-preview"}}
    :main-opts ["-m" "kaocha.runner" "--config-file" "tests-browser-db-witness.edn"]}
 
-  ;; Use with :test and :browser-db-witness-test plus the explicit pinned bundle.
+  ;; Use with :test, the Hive Test provider and the pinned backend bundle.
   :planos-denial-test
   {:extra-paths ["test-planos-denial"]
    :main-opts ["-m" "kaocha.runner" "--config-file" "tests-planos-denial.edn"]}
+
+  ;; Combine with :planos-denial-test and the Hive Recife provider.
+  :planos-denial-model-test
+  {:extra-paths ["test-planos-denial-model"]
+   :main-opts ["-m" "kaocha.runner" "--config-file" "tests-planos-denial-model.edn"]}
 
   ;; Supply the Hive Test and Hive Datahike providers on this isolated basis.
   :datahike-evidence-test
