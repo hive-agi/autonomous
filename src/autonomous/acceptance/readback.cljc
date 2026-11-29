@@ -1,9 +1,8 @@
 (ns autonomous.acceptance.readback
   "Join a response to database, application-state and rendered observations of its record.
    The same identity comparisons apply when sealing a run and replaying its evidence."
-  (:require [autonomous.domain.answer :as answer]))
-
-(def ^:private route-keys [:request/method :request/origin :request/path])
+  (:require [autonomous.acceptance.response :as response]
+            [autonomous.domain.answer :as answer]))
 
 (def browser-view-obligations #{:app-state :rendered})
 
@@ -43,11 +42,7 @@
   [target route]
   (let [request (:readback/request target)]
     (and (map? target)
-         (keyword? (:request/method request))
-         (string? (:request/origin request))
-         (string? (:request/path request))
-         (= [(:route/method route) (:route/path route)]
-            [(:request/method request) (:request/path request)])
+         (response/target? request route)
          (has-target? target))))
 
 (defn- timestamp-parts [version]
@@ -90,31 +85,14 @@
 
 (defn- lookup [run-id check evidence]
   (let [{:readback/keys [request] :as target} (:check/readback check)
-        {:check/keys [response case step operation revision]} check
         direct? (unchanged-target? target)
-        source (if direct? :api :browser)
-        request-key (if direct? :api/request :browser/request)
-        matches (filterv #(= (:check/id response) (:evidence/check-id %)) evidence)
-        row (first matches)
-        observed (get-in row [:evidence/value request-key])
-        capture (get-in row [:evidence/value :browser/capture])
-        request-id (:request/correlation observed)
-        {:record/keys [id version] :as record} (request-record target observed)]
-    (when (and record
-               (= 1 (count matches))
-               (= [run-id case step operation revision source :route-answered :dispatch]
-                  ((juxt :evidence/run :evidence/case :evidence/step :evidence/operation
-                         :evidence/revision :evidence/source :evidence/obligation
-                         :evidence/provenance) row))
-               (= :ok (:evidence/observed row))
-               (or direct? (and (= 1 (:matching capture)) (= 0 (:dropped capture))))
-               (= (:expect/status response) (:request/status observed))
-               (= (select-keys request route-keys) (select-keys observed route-keys))
-               (some? request-id)
-               (= request-id (:evidence/request row)))
-      {:query (cond-> (assoc (record-query run-id check id) :request/id request-id)
-                direct? (assoc :readback/phase :after))
-       :version version})))
+        source (if direct? :api :browser)]
+    (when-let [observed (response/matching run-id check request source evidence)]
+      (when-let [{:record/keys [id version]} (request-record target observed)]
+        {:query (cond-> (assoc (record-query run-id check id)
+                              :request/id (:request/correlation observed))
+                  direct? (assoc :readback/phase :after))
+         :version version}))))
 
 (defn- fetch-result [read! check query]
   (try

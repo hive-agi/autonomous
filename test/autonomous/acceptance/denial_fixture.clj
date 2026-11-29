@@ -70,18 +70,20 @@
      (.start server)
      server)))
 
-(defn- direct-service-adapter [origin timeline summary-refusal]
+(defn- direct-service-adapter [origin timeline summary-refusal explicit-request-id]
   (let [client (-> (HttpClient/newBuilder) (.connectTimeout (Duration/ofSeconds 5)) .build)]
     {:adapter/id :fixture/http :adapter/capability :cap/service
      :adapter/observe
      (fn [op {:keys [run/id]}]
        (let [{:route/keys [method path]} (:op/route op)
              actor (or (some-> op :op/authority :authority/persona name) "agent")
+             request-id (or explicit-request-id id)
              body (json/write-str (dissoc (:op/args op) :id))
              outbound (-> (HttpRequest/newBuilder (URI/create (str origin path)))
                           (.timeout (Duration/ofSeconds 5))
                           (.header "X-Fixture-Role" actor)
-                          (.header "X-Request-Id" id)
+                          (.header "X-Fixture-Run" id)
+                          (.header "X-Request-Id" request-id)
                           (.header "Content-Type" "application/json")
                           (.method (str/upper-case (name method))
                                    (HttpRequest$BodyPublishers/ofString body))
@@ -96,7 +98,7 @@
            (answer/ok
             [{:observed/obligation :route-answered
               :observed/source :api
-              :observed/request id
+              :observed/request request-id
               :observed/value
               (cond-> {:expect/status status
                        :api/request
@@ -134,7 +136,7 @@
 (defn run-direct-denial!
   "Run a service-only case over a loopback refusal and independent PostgreSQL readback."
   [container {:keys [path record-id plan-for-origin case-id run-id actor refusal
-                     emit-effect? summary-refusal response-correlation execute]
+                     emit-effect? summary-refusal response-correlation request-id record-http! execute]
               :or {actor "agent" execute receipt/run}}]
   (sql container "DELETE FROM denial_effects;")
   (let [writes (atom [])
@@ -146,6 +148,9 @@
                       (when emit-effect?
                         (sql container (str "INSERT INTO denial_effects VALUES ('"
                                             (protected-id record-id) "');")))
+                      (when record-http!
+                        (record-http! {:run/id (.getFirst headers "X-Fixture-Run")
+                                       :request/id (.getFirst headers "X-Request-Id")}))
                       (.set (.getResponseHeaders exchange) "X-Request-Id"
                             (or response-correlation (.getFirst headers "X-Request-Id")))
                       [403 (json/write-str (if refusal
@@ -157,7 +162,7 @@
     (try
       (let [declared (plan-for-origin origin)
             result (execute {:diagnosis evidence/diagnose
-                                 :adapters [(direct-service-adapter origin timeline summary-refusal)]
+                                 :adapters [(direct-service-adapter origin timeline summary-refusal request-id)]
                                  :readback (fn [lookup]
                                              (swap! timeline conj (:readback/phase lookup))
                                              (query-protected-record container record-id lookup))}

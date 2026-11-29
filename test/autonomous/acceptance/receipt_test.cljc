@@ -884,6 +884,26 @@
                                            row)) %))]
       (is (= :invalid-fixture-check (answer/outcome (receipt/checks-of bad case-id)))))))
 
+(deftest a-trace-check-requires-a-pinned-route-and-paired-response
+  (let [check {:check/obligation :trace-observed :check/step "create"
+               :check/expect {:expect/trace true}
+               :check/trace {:trace/service "thing-service"
+                             :trace/request {:request/method :post
+                                             :request/origin "https://things.invalid"
+                                             :request/path "/api/things"}}}
+        with-trace (update-in own-workflow [:workflow/cases 0 :case/steps 0 :checks] conj check)
+        plan (:ok (plan/generate with-trace))
+        case-id :case/svc-write
+        trace-check (some #(when (= :trace-observed (:check/obligation %)) %)
+                          (:ok (receipt/checks-of plan case-id)))]
+    (is (= (:check/trace check) (:check/trace trace-check)))
+    (is (= :api (:check/response-source trace-check)))
+    (is (= #{:harness} (:check/sources trace-check)))
+    (is (= 201 (get-in trace-check [:check/response :expect/status])))
+    (let [missing (update-in plan [:plan/cases 0 :case/checks]
+                             #(remove (comp #{:route-answered} :check/obligation) %))]
+      (is (= :invalid-trace-check (answer/outcome (receipt/checks-of missing case-id)))))))
+
 (deftest the-one-wrapper-carries-the-compilers-pins-into-receipt-and-replay
   (let [a (plan/generate (anchored-workflow pinned-wire pinned-authority))]
     (is (answer/ok? a) (str "the anchored compile refused: " (pr-str (:error a))))

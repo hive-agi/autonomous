@@ -101,7 +101,10 @@
                                                (assoc :check/readback (:check/readback c))
 
                                                (contains? c :check/fixture)
-                                               (assoc :check/fixture (:check/fixture c)))))
+                                               (assoc :check/fixture (:check/fixture c))
+
+                                               (contains? c :check/trace)
+                                               (assoc :check/trace (:check/trace c)))))
                                          (or (mapcat :checks steps) []))
                      :case/intent  (:case/intent case)})))))
 
