@@ -17,7 +17,9 @@
    that still runs is exactly the failure this compiler exists to prevent.
 
    Pure. Data in, `autonomous.domain.answer` out."
-  (:require [autonomous.acceptance.binding :as binding]
+  (:require [autonomous.acceptance.authority :as authority]
+            [autonomous.acceptance.binding :as binding]
+            [autonomous.acceptance.wire :as wire]
             [autonomous.domain.answer :as answer]))
 
 (defn- step-ids
@@ -131,6 +133,11 @@
                      :workflow/id      id
                      :workflow/version version
                      :workflow/contract (:workflow/contract workflow)
+                     ;; the anchors this plan was compiled against, by identity
+                     ;; only: a reader can tell a wire change from an
+                     ;; authority change from a route change
+                     :plan/anchors     {:wire      (wire/format-line (:wire ctx))
+                                        :authority (authority/format-line (:authority ctx))}
                      :plan/cases       (vec cs)
                      :plan/summary     {:cases (count cs)
                                         :steps (reduce + (map (comp count :case/steps) cs))

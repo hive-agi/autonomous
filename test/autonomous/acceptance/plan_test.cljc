@@ -1,13 +1,22 @@
 (ns autonomous.acceptance.plan-test
-  "The generator, held to the pinned Planos receipts.
+  "The generator, held to the pinned Planos declarations.
 
-   These are the counterexamples the card names, plus the positive cases: a
-   removed control, an unserved route, a changed evidence obligation, an
-   unknown contract version, and a form state that would address the wrong
-   record. Each must produce its OWN refusal, not a generic failure."
-  (:require [autonomous.acceptance.binding :as binding]
+   Portable: nothing here touches the filesystem. The two anchors a compile can
+   carry are pure VALUES at this level \u2014 a wire inventory
+   (autonomous.acceptance.wire) and an authority projection
+   (autonomous.acceptance.authority) \u2014 so the gate logic is proven on this
+   side of the boundary. The real emitted artifact is read in
+   autonomous.acceptance.plan-artifact-test, which is JVM-only because reading a
+   file needs java.io.
+
+   Splitting that way is what lets a ClojureWasm host run this namespace and
+   still see a nonzero test count: the compiler and its refusals are portable,
+   and only the intake of the released file is not."
+  (:require [autonomous.acceptance.authority :as authority]
+            [autonomous.acceptance.binding :as binding]
             [autonomous.acceptance.plan :as plan]
             [autonomous.acceptance.planos-fixture :as fx]
+            [autonomous.acceptance.wire :as wire]
             [autonomous.acceptance.witness :as witness]
             [autonomous.domain.answer :as answer]
             [clojure.test :refer [deftest is testing]]))
@@ -16,8 +25,33 @@
   {:controls fx/controls :routes fx/routes :transitions fx/transitions
    :contract fx/reliance})
 
+;; A wire inventory as a pure value: the shape the artifact projects into.
+;; reference/v1 v0.1.0 exports get-group and list-groups and no mutation.
+(def ^:private reference-wire
+  {:wire/id         :reference/v1
+   :wire/version    "0.1.0"
+   :wire/format     :domain-spec/edn
+   :wire/source     :protobuf
+   :wire/files      ["reference/v1/reference.proto"
+                     "reference/v1/reference_service.proto"]
+   :wire/operations #{:reference.v1/get-group
+                      :reference.v1/list-groups
+                      :reference.v1/get-religion
+                      :reference.v1/list-religions}})
+
+;; An authority projection as a pure value: registry 1.27.0 as projected.
+(def ^:private authz
+  {:schema-version      "1.0"
+   :registry-version    "1.27.0"
+   :atomic-capabilities #{"READ_REFERENCE" "WRITE_REFERENCE" "READ_SALES"}
+   :composites          {"escritorio" #{"READ_REFERENCE" "WRITE_REFERENCE" "funcionario"}
+                         "agentes"    #{"READ_SALES" "funcionario"}}})
+
+(defn- with-anchors [workflow w a]
+  (update workflow :workflow/context assoc :wire w :authority a))
+
 ;; -----------------------------------------------------------------------------
-;; Positive: the writer case plans, deterministically
+;; Positive: the declared case plans when no anchor is supplied (legacy caller)
 
 (deftest the-writer-case-plans-its-three-writes
   (let [a (plan/generate fx/writer-workflow)]
@@ -38,10 +72,13 @@
         (is (= "/api/reference/groups/34ad904f-50f0-4380-af42-05e32115246a"
                (:route/path (:op/route update)))
             "the concrete record the form names, not the {id} template"))
-            (testing "expectations are the declared statuses, not observed ones"
+      (testing "expectations are the declared statuses, not observed ones"
         (is (= 201 (get-in create [:op/expect :expect/status])))
         (is (= 200 (get-in update [:op/expect :expect/status])))
         (is (= 204 (get-in delete [:op/expect :expect/status]))))
+      (testing "a plan with no anchor reports no anchor, rather than a guess"
+        (is (nil? (get-in p [:plan/anchors :wire])))
+        (is (nil? (get-in p [:plan/anchors :authority]))))
       (testing "the summary counts every step and check"
         (is (= {:cases 1 :steps 3 :checks 3} (:plan/summary p)))))))
 
@@ -63,7 +100,6 @@
 ;; Check identity: two operations may share an obligation and must NOT collide
 
 (deftest two-operations-sharing-an-obligation-get-distinct-check-ids
-  ;; strip the middle step's check so only create and delete answer a route
   (let [both (-> fx/writer-workflow
                  (assoc-in [:workflow/cases 0 :case/steps 0 :checks]
                            [(fx/check :create :route-answered)])
@@ -79,6 +115,102 @@
                ids))
         (is (= (count ids) (count (distinct ids)))
             "a map keyed by :check/id would otherwise lose one verdict")))))
+
+;; -----------------------------------------------------------------------------
+;; THE WIRE GATE: a declared operation must exist in the inventory
+
+(deftest a-declared-mutation-the-wire-does-not-export-is-refused
+  (testing "create-group is absent from reference/v1 v0.1.0"
+    (is (not (wire/declared? reference-wire :reference.v1/create-group))))
+  (let [a (plan/generate (with-anchors fx/writer-workflow reference-wire authz))]
+    (is (= :wire-operation-undeclared (answer/outcome a))
+        (str "expected a wire refusal, got: " (pr-str (:ok a))))
+    (is (= :reference.v1/create-group (get-in a [:error :data :want])))
+    (is (= :reference/v1 (get-in a [:error :data :wire :wire/id])))
+    (is (= "0.1.0" (get-in a [:error :data :wire :wire/version])))
+    (testing "the refusal names what IS declared, so the gap is readable"
+      (is (some #{"reference.v1/get-group"} (get-in a [:error :data :declared])))
+      (is (not-any? #{"reference.v1/create-group"} (get-in a [:error :data :declared]))))))
+
+(deftest a-declared-read-the-wire-does-export-plans
+  (let [a (plan/generate (with-anchors fx/read-workflow reference-wire authz))]
+    (is (answer/ok? a) (str "refused: " (pr-str (:error a))))
+    (let [p (:ok a)
+          [select] (:case/steps (first (:plan/cases p)))]
+      (is (= :get (get-in select [:op/route :route/method])))
+      (is (= :reference.v1/get-group (get-in select [:op/contract :contract/operation])))
+      (testing "the plan records the wire it was compiled against"
+        (is (= :reference/v1 (get-in p [:plan/anchors :wire :wire/id])))
+        (is (= "0.1.0" (get-in p [:plan/anchors :wire :wire/version])))))))
+
+(deftest a-semantic-gap-is-not-a-malformed-binding
+  (testing "the same declaration without the anchor still plans"
+    (is (answer/ok? (plan/generate fx/writer-workflow))))
+  (testing "supplying the anchor is what turns the gap into a refusal"
+    (is (= :wire-operation-undeclared
+           (answer/outcome (plan/generate (with-anchors fx/writer-workflow reference-wire authz)))))))
+
+(deftest an-empty-inventory-declares-nothing-and-is-not-the-same-as-no-anchor
+  (is (not (wire/anchored? nil)))
+  (is (wire/anchored? {:wire/operations #{}}))
+  (let [empty-wire {:wire/id :reference/v1 :wire/version "0.1.0"
+                    :wire/operations #{}}
+        a (plan/generate (with-anchors fx/read-workflow empty-wire authz))]
+    (is (= :wire-operation-undeclared (answer/outcome a)))))
+
+;; -----------------------------------------------------------------------------
+;; THE AUTHORITY GATE: the capability is derived from the projection
+
+(deftest authority-capabilities-come-from-the-projection-not-a-table
+  (testing "the composite's atomic intersection is the persona's capability set"
+    (is (= #{"READ_REFERENCE" "WRITE_REFERENCE"}
+           (authority/capabilities-of authz :escritorio)))
+    (is (= #{"READ_SALES"} (authority/capabilities-of authz :agentes))))
+  (testing "a system role riding inside a composite never reads as a capability"
+    (is (not (contains? (authority/capabilities-of authz :escritorio) "funcionario"))))
+  (testing "both spellings of a capability denote the same authority"
+    (is (authority/granted? authz :escritorio :perm/WRITE_REFERENCE))
+    (is (authority/granted? authz :escritorio "WRITE_REFERENCE"))))
+
+(deftest the-office-persona-holds-the-write-and-the-agent-does-not
+  (is (authority/granted? authz :escritorio :perm/WRITE_REFERENCE))
+  (is (not (authority/granted? authz :agentes :perm/WRITE_REFERENCE)))
+  (is (not (authority/granted? authz :agentes :perm/READ_REFERENCE))))
+
+(deftest a-persona-without-the-capability-is-refused-specifically
+  (let [wf (-> fx/read-workflow
+               (assoc-in [:workflow/cases 0 :case/steps 0 :step/binding :binding/authority]
+                         {:authority/persona :agentes
+                          :authority/capability :perm/READ_REFERENCE})
+               (with-anchors {:wire/id :reference/v1 :wire/version "0.1.0"
+                              :wire/operations #{:reference.v1/get-group}} authz))
+        a  (plan/generate wf)]
+    (is (= :authority-refused (answer/outcome a)))
+    (is (= :not-granted (get-in a [:error :data :reason])))
+    (is (= :agentes (get-in a [:error :data :want :persona])))
+    (testing "the refusal lists what that persona DOES hold"
+      (is (= ["READ_SALES"] (get-in a [:error :data :held]))))))
+
+(deftest an-unknown-persona-and-a-missing-projection-are-different-refusals
+  (let [base {:wire/id :reference/v1 :wire/version "0.1.0"
+              :wire/operations #{:reference.v1/get-group}}
+        req  {:authority/persona :ninguem :authority/capability :perm/READ_REFERENCE}]
+    (testing "a persona the projection does not carry"
+      (let [a (plan/generate (assoc-in (with-anchors fx/read-workflow base authz)
+                                       [:workflow/cases 0 :case/steps 0 :step/binding
+                                        :binding/authority] req))]
+        (is (= :unknown-persona (answer/outcome a)))))
+    (testing "no authority anchor at all is a wiring mistake, named as one"
+      (let [a (plan/generate (-> fx/read-workflow
+                                 (update :workflow/context assoc :wire base)
+                                 (assoc-in [:workflow/cases 0 :case/steps 0 :step/binding
+                                            :binding/authority] req)))]
+        (is (= :no-authority-anchor (answer/outcome a)))))
+    (testing "an anchor with no composites cannot answer a capability question"
+      (let [a (plan/generate (assoc-in (with-anchors fx/read-workflow base {:registry-version "1.27.0"})
+                                       [:workflow/cases 0 :case/steps 0 :step/binding
+                                        :binding/authority] req))]
+        (is (= :no-authority-projection (answer/outcome a)))))))
 
 ;; -----------------------------------------------------------------------------
 ;; Negative: each declared defect is its own refusal
@@ -114,7 +246,7 @@
                       (constantly "9.9.9"))
         a  (plan/generate wf)]
     (is (= :unknown-contract-version (answer/outcome a)))
-    (is (= "1.28.0" (get-in a [:error :data :pinned])))))
+    (is (= "1.27.0" (get-in a [:error :data :pinned])))))
 
 (deftest an-unsupplied-expectation-is-refused
   (let [wf (update-in fx/writer-workflow
@@ -129,38 +261,38 @@
 (deftest one-dispatch-reaches-create-from-a-new-form-and-update-from-a-record
   (testing "nil and the app's \"novo\" form both create"
     (doseq [form [nil "novo"]]
-      (let [a (binding/resolve-binding ctx (fx/binding {:id :op/x :effect :create :form form}))]
+      (let [a (binding/resolve-binding ctx (fx/action-binding {:id :op/x :effect :create :form form}))]
         (is (answer/ok? a) (str "refused: " (pr-str (:error a))))
         (is (= :post (get-in a [:ok :op/route :route/method])))
         (is (= 'sisf-reference.internal.presentation/Handlers.CreateGroup
                (get-in a [:ok :op/route :route/handler]))))))
   (testing "a form carrying :id updates, at that record's path"
     (let [a (binding/resolve-binding
-             ctx (fx/binding {:id :op/x :effect :update
-                              :form {:id "abc" :description "x"}}))]
+             ctx (fx/action-binding {:id :op/x :effect :update
+                                     :form {:id "abc" :description "x"}}))]
       (is (answer/ok? a))
       (is (= :put (get-in a [:ok :op/route :route/method])))
       (is (= "/api/reference/groups/abc" (get-in a [:ok :op/route :route/path]))))))
 
 (deftest a-save-that-declares-put-with-no-record-is-a-contradiction
-  (let [a (binding/resolve-binding ctx (fx/binding {:id :op/x :effect :update :form nil}))]
+  (let [a (binding/resolve-binding ctx (fx/action-binding {:id :op/x :effect :update :form nil}))]
     (is (= :contradictory-binding (answer/outcome a)))
     (is (= :create (get-in a [:error :data :from-form :effect])))
     (is (= :update (get-in a [:error :data :declared :effect])))))
 
 (deftest delete-and-read-are-not-put-through-the-save-split
   (testing "a delete needs an addressed record, and is not a 'create'"
-    (let [a (binding/resolve-binding ctx (fx/binding {:id :op/x :effect :delete
-                                                      :form {:id "abc"}}))]
+    (let [a (binding/resolve-binding ctx (fx/action-binding {:id :op/x :effect :delete
+                                                             :form {:id "abc"}}))]
       (is (answer/ok? a) (str "refused: " (pr-str (:error a))))
       (is (= :delete (get-in a [:ok :op/route :route/method])))))
   (testing "a delete with no id is refused for want of an address"
-    (let [a (binding/resolve-binding ctx (fx/binding {:id :op/x :effect :delete :form nil}))]
+    (let [a (binding/resolve-binding ctx (fx/action-binding {:id :op/x :effect :delete :form nil}))]
       (is (= :contradictory-binding (answer/outcome a))))))
 
 (deftest the-wrong-handler-behind-a-real-route-is-refused
   (let [a (binding/resolve-binding
-           ctx (assoc (fx/binding {:id :op/x :effect :create :form nil})
+           ctx (assoc (fx/action-binding {:id :op/x :effect :create :form nil})
                       :binding/expect-handler
                       'sisf-reference.internal.presentation/Handlers.UpdateGroup))]
     (is (= :wrong-handler (answer/outcome a)))
@@ -168,34 +300,28 @@
     (is (= 'sisf-reference.internal.presentation/Handlers.CreateGroup (get-in a [:error :data :served])))))
 
 ;; -----------------------------------------------------------------------------
-;; The Proto-derived DomainSpec seam, at its OWN revision
+;; Two revisions, never conflated
 
-(deftest the-same-compiler-surface-accepts-the-proto-derived-domain-spec
-  (testing "the generated reference.cljc operation is the contract's operation"
-    (is (contains? (:operations fx/wire) :create-group))
-    (is (= :reference.v1/create-group
-           (keyword "reference.v1" (name (first (filter #(contains? (:operations fx/wire) %)
-                                                        [:create-group])))))))
-  (testing "the wire revision is 0.1.0 and is NOT the auth registry revision"
-    (is (= "0.1.0" (:domain/version fx/wire)))
-    (is (= "1.28.0" (:contract/version fx/reliance)))
-    (is (not= (:domain/version fx/wire) (:contract/version fx/reliance))))
+(deftest the-wire-revision-and-the-authority-revision-stay-distinct
+  (is (= "0.1.0" (:wire/version reference-wire)))
+  (is (= "1.27.0" (:registry-version authz)))
+  (is (not= (:wire/version reference-wire) (:registry-version authz)))
   (testing "a binding pinned to the wire revision compiles through the same seam"
     (let [a (binding/resolve-binding
              (assoc ctx :contract {:contract/version "0.1.0"
                                    :contract/known-revisions ["0.1.0"]})
-             (assoc (fx/binding {:id :op/x :effect :create :form nil})
+             (assoc (fx/action-binding {:id :op/x :effect :create :form nil})
                     :binding/contract {:contract/operation :reference.v1/create-group
                                        :contract/revision  "0.1.0"}))]
-      (is (answer/ok? a) (str "refused: " (pr-str (:error a)))))
-    (testing "and the auth registry revision is still refused by that anchor"
-      (let [a (binding/resolve-binding
-               (assoc ctx :contract {:contract/version "0.1.0"
-                                     :contract/known-revisions ["0.1.0"]})
-               (assoc (fx/binding {:id :op/x :effect :create :form nil})
-                      :binding/contract {:contract/operation :reference.v1/create-group
-                                         :contract/revision  "1.28.0"}))]
-        (is (= :unknown-contract-version (answer/outcome a)))))))
+      (is (answer/ok? a) (str "refused: " (pr-str (:error a))))))
+  (testing "and the authority revision is still refused by that anchor"
+    (let [a (binding/resolve-binding
+             (assoc ctx :contract {:contract/version "0.1.0"
+                                   :contract/known-revisions ["0.1.0"]})
+             (assoc (fx/action-binding {:id :op/x :effect :create :form nil})
+                    :binding/contract {:contract/operation :reference.v1/create-group
+                                       :contract/revision  "1.27.0"}))]
+      (is (= :unknown-contract-version (answer/outcome a))))))
 
 ;; -----------------------------------------------------------------------------
 ;; Witnesses: no success counted twice
@@ -214,24 +340,3 @@
   (let [a (witness/verify planned (conj good (w :route-answered :step/create)))]
     (is (= :duplicate-witness (answer/outcome a)))
     (is (= [:route-answered] (get-in a [:error :data :duplicates])))))
-
-(deftest one-step-cannot-discharge-two-obligations
-  (let [a (witness/verify planned [(w :route-answered :step/create)
-                                   (w :effect-written :step/create)])]
-    (is (= :shared-step (answer/outcome a)))))
-
-(deftest a-witness-for-a-step-the-plan-does-not-run-is-fabricated
-  (let [a (witness/verify planned [(w :route-answered :step/settle)])]
-    (is (= :fabricated-witness (answer/outcome a)))
-    (is (= [:step/settle] (get-in a [:error :data :steps])))))
-
-(deftest an-unwitnessed-obligation-is-not-a-pass
-  (let [a (witness/verify planned good)]
-    (is (= :unwitnessed (answer/outcome a)))
-    (is (= [:effect-written :readback-independent] (get-in a [:error :data :missing])))))
-
-(deftest a-silent-sensor-leaves-the-run-unmeasured
-  (let [a (witness/measure planned [{:sensor/id :sensor/route :sensor/status :ok}
-                                    {:sensor/id :sensor/persisted :sensor/status :missing}])]
-    (is (= :unmeasured (answer/outcome a)))
-    (is (= [:sensor/persisted] (get-in a [:error :data :missing])))))

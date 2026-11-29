@@ -20,7 +20,9 @@
         a `:contradictory-binding`, not a plan.
 
    Pure. Data in, `autonomous.domain.answer` out."
-  (:require [autonomous.domain.answer :as answer]
+  (:require [autonomous.acceptance.authority :as authority]
+            [autonomous.acceptance.wire :as wire]
+            [autonomous.domain.answer :as answer]
             [clojure.string :as str]))
 
 ;; =============================================================================
@@ -176,6 +178,47 @@
     {:unknown  (vec (sort (remove required got)))
      :missing  (vec (sort (remove got required)))}))
 
+(defn- wire-defect
+  "Why the operation `binding` names is absent from the wire inventory `ctx`
+   carries, or nil.
+
+   nil for a `ctx` with no inventory: that caller supplies no anchor, and a
+   membership rule cannot be applied to a document it never saw. A binding that
+   names no operation is likewise not gated - stating the wire is the
+   application's choice, and this compiler will not invent one."
+  [ctx binding]
+  (when-let [inv (:wire ctx)]
+    (let [op (get-in binding [:binding/contract :contract/operation])]
+      (when (and op (not (wire/declared? inv op)))
+        {:want     op
+         :wire     (wire/format-line inv)
+         :declared (wire/readable-set inv)}))))
+
+(def ^:private authority-refusals
+  "The refusal type each authority defect becomes. Kept distinct because the
+   repairs differ: no anchor is a wiring mistake, no projection is a stale
+   artifact, an unknown persona is a typo, and :authority-refused is the
+   authority doing its job."
+  {:no-authority-anchor     :no-authority-anchor
+   :no-authority-projection :no-authority-projection
+   :unknown-persona         :unknown-persona
+   :not-granted             :authority-refused})
+
+(defn- authority-defect
+  "Why the authority `ctx` carries cannot discharge the capability `binding`
+   declares, or nil.
+
+   nil when the binding declares no `:binding/authority` requirement, which is
+   what keeps a legacy caller working exactly as it did: this compiler checks a
+   DECLARED requirement and never guesses which capability an effect needs.
+
+   A binding that DOES declare one is a specific declaration that lacks the
+   authority to back it, so an absent projection is refused as
+   :no-authority-anchor rather than quietly passing."
+  [ctx binding]
+  (when-let [req (:binding/authority binding)]
+    (authority/defect (:authority ctx) req)))
+
 (defn resolve-binding
   "Resolve `binding` against the app declaration `ctx` into a plan operation,
    or a refusal naming exactly what is missing.
@@ -258,6 +301,29 @@
                       {:want  revision
                        :pinned (:contract/version contract)
                        :known (known-revisions contract)})
+
+      ;; the DECLARED operation must exist in the wire this compile was given.
+      ;; A missing mutation is its own refusal: the artifact exports a narrower
+      ;; surface than the case asserts, which is a contract gap and not a
+      ;; malformed binding.
+      (wire-defect ctx binding)
+      (let [{:keys [want wire declared]} (wire-defect ctx binding)]
+        (answer/refusal :wire-operation-undeclared
+                        (str "the wire " (pr-str (:wire/id wire)) " v" (:wire/version wire)
+                             " declares no operation " (pr-str want)
+                             "; the case would assert a wire that does not exist")
+                        {:want want :wire wire :declared declared}))
+
+      ;; and the authority must actually hold the capability declared. Derived
+      ;; from the projection's own composites, never from a table here.
+      (authority-defect ctx binding)
+      (let [d (authority-defect ctx binding)]
+        (answer/refusal (get authority-refusals (:reason d) :authority-refused)
+                        (str "the authority cannot discharge "
+                             (pr-str (:authority/capability (:want d)))
+                             " for persona " (pr-str (:authority/persona (:want d)))
+                             " (" (name (:reason d)) ")")
+                        (assoc d :binding/id id)))
 
       :else
       (let [declared-obs (:binding/obligations binding)
