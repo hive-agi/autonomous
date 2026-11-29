@@ -7,7 +7,7 @@
    surface, and it is deliberately narrower than a product:
 
      plan     compile a DECLARED workflow into a data-only plan
-     receipt  run one planned case over a CLOSED synthetic service and seal it
+     receipt  seal a receipt from a synthetic case or a host-configured target
      replay   re-derive a verdict from a supplied or archived sealed receipt
 
    Four closedness rules, each a way a preview could become an escape hatch:
@@ -37,7 +37,8 @@
             [autonomous.acceptance.plan :as plan]
             [autonomous.acceptance.receipt :as receipt]
             [autonomous.domain.answer :as answer]
-            [autonomous.domain.wire :as wire]))
+            [autonomous.domain.wire :as wire]
+            [clojure.string :as str]))
 
 ;; =============================================================================
 ;; Scope and the closed operation set
@@ -522,11 +523,75 @@
 ;; dispatch — the closed entry point
 ;; =============================================================================
 
+(defn validate-targets!
+  "Validate the host's named plan, case and acceptance port bindings."
+  [targets]
+  (when-not (map? targets)
+    (throw (ex-info "Configured targets must be a map" {})))
+  (doseq [[id {:keys [plan case port] :as target}] targets]
+    (when-not (and (string? id) (not (str/blank? id))
+                   (map? target) (map? plan) (sequential? (:plan/cases plan))
+                   (keyword? case) (map? port) (fn? (:diagnosis port)))
+      (throw (ex-info "A target needs a name, plan, case and diagnosis port" {:target id})))
+    (let [checked (receipt/checks-of plan case)
+          selected (adapter/select-adapters (:adapters port) plan)]
+      (when-let [bad (some #(when (answer/refused? %) %) [checked selected])]
+        (throw (ex-info "Configured target cannot run its case"
+                        {:target id :outcome (answer/outcome bad)})))))
+  targets)
+
+(defn- target-refusal [type message target]
+  (answer/refusal type message {:preview/scope scope-id :preview/target target}))
+
+(defn- requested-case? [case-id req]
+  (let [given (:case req)]
+    (or (not (contains? req :case))
+        (= case-id given)
+        (= (subs (str case-id) 1) given))))
+
+(defn- run-target [run-ids {:keys [plan case port]} {:keys [run-id target]}]
+  (cond
+    (or (not (string? run-id)) (str/blank? run-id))
+    (target-refusal :preview/expected-run-id "a configured case requires a run_id" target)
+
+    (contains? (first (swap-vals! run-ids conj run-id)) run-id)
+    (target-refusal :preview/run-id-used "this addon instance already used that run_id" target)
+
+    :else
+    (try
+      (answer/bind (receipt/run port {:plan plan :run/id run-id :run/case case})
+                   (fn [saved]
+                     (answer/ok {:preview/scope scope-id
+                                 :preview/op :receipt
+                                 :preview/target target
+                                 :preview/run run-id
+                                 :preview/case case
+                                 :preview/receipt saved
+                                 :preview/verdict (:receipt/verdict saved)})))
+      (catch Exception _
+        (target-refusal :preview/target-run-failed "the configured case could not finish" target)))))
+
+(defn- target-op [targets run-ids op {:keys [target] :as req}]
+  (if-let [{:keys [plan case] :as selected} (get targets target)]
+    (cond
+      (some #(not (contains? #{:target :case :run-id} %)) (keys req))
+      (target-refusal :preview/target-override "the target supplies the plan and execution port" target)
+
+      (not (requested-case? case req))
+      (target-refusal :preview/target-case-mismatch "the selected target has a different case" target)
+
+      (= :plan op)
+      (answer/ok {:preview/scope scope-id :preview/op :plan :preview/target target
+                  :preview/case case :preview/plan plan :preview/summary (:plan/summary plan)})
+
+      :else (run-target run-ids selected req))
+    (target-refusal :preview/unknown-target "the host has no configured target with that name" target)))
+
 (defn dispatch
   "Run one operation against this preview.
 
-   `env` carries the fixture state, diagnosis and optional archived receipt reader."
-  [{:keys [store calls diagnosis read-receipt]} op req]
+   `env` carries the fixture state, diagnosis and optional archive and target ports."
+  [{:keys [store calls diagnosis read-receipt targets run-ids]} op req]
   (let [req (or req {})]
     (cond
       (not (contains? ops op))
@@ -545,12 +610,19 @@
 
       (= :describe op)
       (answer/ok (assoc (describe) :preview/op :describe
-                          :preview/archived-replay? (and (fn? diagnosis) (fn? read-receipt))))
+                          :preview/archived-replay? (and (fn? diagnosis) (fn? read-receipt))
+                          :preview/targets (into (sorted-map)
+                                                 (map (fn [[id {:keys [case]}]] [id {:case case}]))
+                                                 targets)))
 
       :else
       (if-let [bad (data-refusal req)]
         bad
         (case op
-          :plan    (plan-op req)
-          :receipt (receipt-op store calls diagnosis req)
+          :plan    (if (and (map? req) (contains? req :target))
+                     (target-op targets run-ids op req)
+                     (plan-op req))
+          :receipt (if (and (map? req) (contains? req :target))
+                     (target-op targets run-ids op req)
+                     (receipt-op store calls diagnosis req))
           :replay  (replay-op diagnosis read-receipt req))))))

@@ -292,6 +292,73 @@
 ;; Layer 1 — the closed safety boundary
 ;; =============================================================================
 
+(deftest host-targets-run-only-the-configured-case-once-per-run-id
+  (let [seed (started)
+        plan (:preview/plan (ok-of seed {"command" "plan"}))
+        dispatches (atom 0)
+        port {:diagnosis surface/reference-diagnosis
+              :adapters [(surface/synthetic-adapter (atom {}) dispatches {})]}
+        target {:plan plan :case surface/default-case :port port}
+        instance (addon/make-addon {:targets {"service-proof" target}})
+        request {"command" "receipt" "target" "service-proof"
+                 "case" "case/preview-write" "run_id" "hosted-1"}]
+    (is (thrown? clojure.lang.ExceptionInfo
+                 (addon/make-addon {:targets {"bad" (assoc target :case :case/unknown)}})))
+    (is (= :preview/not-running (outcome instance request)))
+    (is (true? (:success? (p/initialize! instance {}))))
+    (try
+      (is (= {"service-proof" {:case surface/default-case}}
+             (:preview/targets (ok-of instance {"command" "describe"}))))
+      (is (= plan (get-in (call instance {"command" "plan" "target" "service-proof"})
+                          [:answer :ok :preview/plan])))
+      (doseq [[params expected]
+              [[(assoc request "target" "unconfigured") :preview/unknown-target]
+               [(assoc request "case" "case/unknown") :preview/target-case-mismatch]
+               [(assoc request "plan" plan) :preview/target-override]
+               [(assoc request "workflow" surface/default-workflow) :preview/target-override]
+               [(assoc request "faults" {:route-answered {:expect/status 409}}) :preview/target-override]
+               [(assoc request "port" {:adapters []}) :preview/target-override]
+               [(dissoc request "run_id") :preview/expected-run-id]
+               [(assoc request "run_id" " ") :preview/expected-run-id]]]
+        (is (= expected (outcome instance params))))
+      (is (zero? @dispatches))
+      (let [start (promise)
+            calls [(future @start (:answer (call instance request)))
+                   (future @start (:answer (call instance request)))]]
+        (deliver start true)
+        (let [answers (mapv #(deref % 5000 {}) calls)
+              result (:ok (some #(when (answer/ok? %) %) answers))]
+          (is (= #{:ok :preview/run-id-used} (set (map answer/outcome answers))))
+          (is (= "service-proof" (:preview/target result)))
+          (is (= "hosted-1" (get-in result [:preview/receipt :receipt/run])))
+          (is (= :passed (:preview/verdict result)))))
+      (is (= 2 @dispatches))
+      (p/shutdown! instance)
+      (p/initialize! instance {})
+      (is (= :preview/run-id-used (outcome instance request)))
+      (is (= 2 @dispatches))
+      (finally
+        (p/shutdown! instance)))))
+
+(deftest a-target-error-after-dispatch-keeps-the-run-id-reserved
+  (let [plan (:preview/plan (ok-of (started) {"command" "plan"}))
+        dispatches (atom 0)
+        instance (addon/make-addon
+                  {:targets {"failed-proof"
+                             {:plan plan
+                              :case surface/default-case
+                              :port {:diagnosis (fn [& _] (throw (ex-info "diagnosis unavailable" {})))
+                                     :adapters [(surface/synthetic-adapter (atom {}) dispatches {})]}}}})
+        request {"command" "receipt" "target" "failed-proof" "run_id" "uncertain"}]
+    (p/initialize! instance {})
+    (try
+      (is (= :preview/target-run-failed (outcome instance request)))
+      (is (= 2 @dispatches))
+      (is (= :preview/run-id-used (outcome instance request)))
+      (is (= 2 @dispatches))
+      (finally
+        (p/shutdown! instance)))))
+
 (deftest an-unknown-operation-is-refused-with-the-list
   (let [ad (started)
         a  (:answer (call ad {"command" "frobnicate"}))]

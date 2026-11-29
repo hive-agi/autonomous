@@ -14,8 +14,7 @@
      describe  the admitted vocabulary: operations, capabilities, effects,
                obligations, verdicts, the port and the adapter class
      plan      compile a DECLARED workflow into the wrapper's data-only plan
-     receipt   run ONE planned case over the closed synthetic service and seal
-               a portable receipt
+     receipt   seal a portable receipt from the synthetic case or a configured target
      replay    re-derive a verdict from a supplied or archived sealed receipt
 
    Isolation, which is what makes an offline preview safe to mount:
@@ -28,8 +27,7 @@
      - The host supplies the diagnosis and optional scoped receipt reader.
        Requests carry data for those ports.
 
-   The addon is otherwise stateless between calls: it keeps no history, no
-   cache and no session."
+   The addon keeps used target run IDs for the lifetime of the instance."
   (:require [autonomous.domain.answer :as answer]
             [autonomous.domain.wire :as wire]
             [clojure.string :as str]
@@ -104,12 +102,14 @@
 
 (defn- initial-state
   "A fresh, uninitialized state with the host ports."
-  [diagnosis read-receipt]
+  [diagnosis read-receipt targets]
   {:lifecycle :new
    :store     (atom {})
    :calls     (atom 0)
    :diagnosis diagnosis
    :read-receipt read-receipt
+   :targets targets
+   :run-ids (atom #{})
    :runs      0})
 
 (defn- env-of
@@ -118,7 +118,9 @@
   {:store     (:store state)
    :calls     (:calls state)
    :diagnosis (:diagnosis state)
-   :read-receipt (:read-receipt state)})
+   :read-receipt (:read-receipt state)
+   :targets (:targets state)
+   :run-ids (:run-ids state)})
 
 ;; =============================================================================
 ;; Tool
@@ -130,19 +132,20 @@
    before calling."
   {:name tool-name
    :description (str "Acceptance replay PREVIEW (offline, data-only). Compile a declared workflow into "
-                     "a plan, run one planned case over a CLOSED synthetic in-memory service, and "
-                     "replay a sealed receipt offline. A host can configure archived replay by run ID. "
-                     "Use command=describe to check whether archived replay is available.")
+                     "a plan, run a configured host case or the synthetic service case, and replay a "
+                     "sealed receipt. Use command=describe to see configured targets and archive access.")
    :inputSchema {:type "object"
                  :properties {"command" {:type "string"
                                          :enum (vec surface/op-order)
                                          :description "help | describe | plan | receipt | replay"}
+                              "target" {:type "string"
+                                        :description "[plan|receipt] a host-configured case target"}
                               "workflow" {:type "object"
                                           :description "[plan|receipt] a declared workflow; omit for the built-in smoke declaration"}
                               "plan" {:type "object"
                                       :description "[receipt] a compiled plan; [replay] the independent plan for a native receipt"}
                               "run_id" {:type "string"
-                                        :description "[receipt] run identity (default run-preview). [replay] expected run ID for a supplied or archived native receipt"}
+                                        :description "[receipt] run identity, required with target. [replay] expected run ID for a supplied or archived native receipt"}
                               "case" {:type "string"
                                       :description "[receipt] the case id to run (default :case/preview-write)"}
                               "faults" {:type "object"
@@ -160,16 +163,8 @@
   (cond-> {:content [{:type "text" :text (wire/print-edn a)}]}
     (answer/refused? a) (assoc :isError true)))
 
-(defn- run-op
-  "Pipeline: normalize, check the lifecycle, dispatch. Help and describe need no
-   initialized addon; everything else does.
-
-   `state` is the instance's state ATOM (the defrecord field), taken directly:
-   destructuring it as a map would read `@nil` and throw."
-  [state params]
-  (let [op  (op-of params)
-        req (request-of params)
-        snapshot @state
+(defn- dispatch-op [state op req]
+  (let [snapshot @state
         lifecycle (:lifecycle snapshot)]
     (cond
       (contains? #{:help :describe} op)
@@ -185,6 +180,13 @@
         (when (= :receipt op)
           (swap! state update :runs inc))
         a))))
+
+(defn- run-op [state params]
+  (let [op (op-of params)
+        req (request-of params)]
+    (if (and (= :receipt op) (map? req) (contains? req :target))
+      (locking state (dispatch-op state op req))
+      (dispatch-op state op req))))
 
 (defn tool
   "Boundary: attach the handler to the advertised schema."
@@ -251,18 +253,21 @@
    The host can supply `:diagnosis` to produce a report from run ID, checks
    and observations. It can also supply `:read-receipt` to read a sealed native
    receipt by run ID. The reader returns an Answer and owns its archive scope.
-   The preview uses its reference diagnosis for synthetic runs by default."
+   The preview uses its reference diagnosis for synthetic runs by default.
+   The host can register `:targets` by name with a fixed `:plan`, `:case` and
+   acceptance `:port` for execution."
   ([] (make-addon {}))
   ([opts]
    (let [diag (or (:diagnosis opts) (param opts "diagnosis"))
-         read-receipt (get opts :read-receipt (get opts "read-receipt"))]
+         read-receipt (get opts :read-receipt (get opts "read-receipt"))
+         targets (surface/validate-targets! (get opts :targets (get opts "targets" {})))]
      (when (and (some? diag) (not (fn? diag)))
        (throw (ex-info "the injected :diagnosis must be a fn of [run-id checks run]"
                        {:preview/scope surface/scope-id})))
      (when (and (some? read-receipt) (not (fn? read-receipt)))
        (throw (ex-info "the injected :read-receipt must be a fn of [run-id]"
                        {:preview/scope surface/scope-id})))
-     (->AcceptanceReplayPreview (atom (initial-state diag read-receipt))))))
+     (->AcceptanceReplayPreview (atom (initial-state diag read-receipt targets))))))
 
 (defn addon-ctor
   "Pipeline: the hive-addon.mount constructor, config -> uninitialized IAddon."

@@ -6,7 +6,7 @@
  :addon/version      "0.0.1"
  :addon/capabilities #{:tools :health-reporting}
  :addon/config       {}
- :addon/description  "Preview tool for planning acceptance workflows, running a synthetic service case, and replaying a supplied or host-archived receipt."
+ :addon/description  "Preview tool for planning acceptance workflows, running synthetic or host-configured cases, and replaying a supplied or host-archived receipt."
  :addon/license      "MIT"
  :addon/maturity     :experimental
  :addon/trust-class  :foss}

@@ -12,6 +12,9 @@
             [autonomous.domain.wire :as wire]
             [clojure.data.json :as json]
             [clojure.test :refer [deftest is testing]]
+            [hive.acceptance-replay-preview.addon :as preview]
+            [hive-addon.mount.port :as mount]
+            [hive-addon.protocol :as addon]
             [hive-cljs.browser.playwright :as playwright]
             [hive-cljs.network :as network]
             [hive-cljs.ports :as ports]
@@ -146,6 +149,42 @@
       (finally
         (ports/disarm-witness! driver session token)))))
 
+(defn- hosted-run! [target port request]
+  (let [host (mount/atom-mount-host)
+        saved (atom {})
+        run-id (:run/id request)
+        compiled (:plan request)
+        instance (preview/make-addon
+                  {:diagnosis evidence/diagnose
+                   :targets {target {:plan compiled :case (:run/case request) :port port}}
+                   :read-receipt (fn [id]
+                                   (if-let [raw (get @saved id)]
+                                     (answer/ok raw)
+                                     (answer/refusal :archive/missing "no receipt for run")))})
+        id (addon/addon-id instance)]
+    (mount/register! host instance)
+    (try
+      (is (true? (:success? (mount/init! host id {}))))
+      (let [handler (:handler (first (addon/tools (mount/registered host id))))
+            call (fn [args] (-> (handler args) :content first :text wire/read-edn))
+            planned (call {"command" "plan" "target" target})
+            run-request {"command" "receipt" "target" target "run_id" run-id}
+            result (call run-request)]
+        (is (= compiled (get-in planned [:ok :preview/plan])))
+        (is (= target (get-in result [:ok :preview/target])))
+        (if-let [raw (get-in result [:ok :preview/receipt])]
+          (do
+            (swap! saved assoc run-id raw)
+            (is (= :preview/run-id-used (answer/outcome (call run-request))))
+            (is (= (:receipt/verdict raw)
+                   (get-in (call {"command" "replay" "plan" compiled "run_id" run-id})
+                           [:ok :replay/verdict])))
+            (answer/ok raw))
+          result))
+      (finally
+        (mount/shutdown! host id)
+        (mount/unregister! host id)))))
+
 (defn- run-writer [container bundle fault]
   (db/sql container (str "TRUNCATE writer_groups; INSERT INTO writer_groups "
                          "VALUES ('" existing-id "', now(), 'Before', 'Before');"))
@@ -167,7 +206,8 @@
           (let [adapter (browser/adapter {:obligations [:route-answered :app-state :rendered]
                                          :capture #(capture driver session origin steps %)})
                 saved (require-ok
-                       (receipt/run {:diagnosis evidence/diagnose
+                       (hosted-run! "planos-writer"
+                                   {:diagnosis evidence/diagnose
                                      :adapters [adapter]
                                      :readback (fn [lookup]
                                                  (swap! reads conj lookup)
@@ -241,3 +281,22 @@
                          (get-in (replay! (update saved :receipt/observations conj
                                                   (nth observations view-index)))
                                  [:ok :replay/verdict]))))))))))))
+
+(deftest the-host-can-run-the-service-only-planos-denial
+  (let [bundle (candidate/candidate-bundle)
+        case-id :case/agentes-denied-update]
+    (db/with-postgres
+      (fn [container]
+        (db/prepare-protected-record! container existing-id)
+        (doseq [[effect? verdict] [[false :passed] [true :failed]]]
+          (let [{:keys [result writes timeline]}
+                (db/run-direct-denial!
+                 container {:path (str collection-path "/" existing-id)
+                            :record-id existing-id :actor "agentes" :case-id case-id
+                            :run-id (str "hosted-denial-" (name verdict))
+                            :refusal "capability-denied" :emit-effect? effect?
+                            :plan-for-origin #(candidate/compile-candidate bundle %)
+                            :execute #(hosted-run! "planos-denial" %1 %2)})]
+            (is (= verdict (get-in result [:ok :receipt/verdict])) (pr-str result))
+            (is (= ["PUT"] writes))
+            (is (= [:before :dispatch :after] timeline))))))))

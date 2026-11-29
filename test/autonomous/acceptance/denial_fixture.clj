@@ -134,8 +134,8 @@
 (defn run-direct-denial!
   "Run a service-only case over a loopback refusal and independent PostgreSQL readback."
   [container {:keys [path record-id plan-for-origin case-id run-id actor refusal
-                     emit-effect? summary-refusal response-correlation]
-              :or {actor "agent"}}]
+                     emit-effect? summary-refusal response-correlation execute]
+              :or {actor "agent" execute receipt/run}}]
   (sql container "DELETE FROM denial_effects;")
   (let [writes (atom [])
         timeline (atom [])
@@ -156,7 +156,7 @@
         origin (str "http://127.0.0.1:" (.getPort (.getAddress server)))]
     (try
       (let [declared (plan-for-origin origin)
-            result (receipt/run {:diagnosis evidence/diagnose
+            result (execute {:diagnosis evidence/diagnose
                                  :adapters [(direct-service-adapter origin timeline summary-refusal)]
                                  :readback (fn [lookup]
                                              (swap! timeline conj (:readback/phase lookup))
