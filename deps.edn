@@ -90,6 +90,11 @@
   :browser-witness-test {:extra-paths ["test-browser"]
                          :main-opts ["-m" "kaocha.runner" "--config-file" "tests-browser-witness.edn"]}
 
+  ;; Use with :test, Hive CLJS, Chromium and a local postgres:16-alpine image.
+  :browser-db-witness-test
+  {:extra-paths ["test-browser" "test-browser-db"]
+   :main-opts ["-m" "kaocha.runner" "--config-file" "tests-browser-db-witness.edn"]}
+
   ;; Use with :test and the JVM Hive Recife dependency on the classpath.
   :recife-test {:extra-paths ["test-recife"]
                 :main-opts ["-m" "kaocha.runner" "--config-file" "tests-recife.edn"]}

@@ -43,7 +43,7 @@
                     :check/obligation :route-answered
                     :check/expect declared}]}]})
 
-(defn- handler [status content-type body]
+(defn handler [status content-type body]
   (reify HttpHandler
     (^void handle [_ ^HttpExchange exchange]
       (let [bytes (.getBytes ^String body StandardCharsets/UTF_8)]
@@ -67,10 +67,12 @@
     (.start server)
     server))
 
-(defn- capture-report [^HttpServer server status]
+(defn capture-report
+  [^HttpServer server status {:keys [method path witness-id expected-status]
+                             :or {method :post path "/api/groups" expected-status 201}}]
   (let [port (.getPort (.getAddress server))
         origin (str "http://localhost:" port)
-        witness {:check-id check-id :method :post :origin origin :path "/api/groups"}
+        witness {:check-id (or witness-id check-id) :method method :origin origin :path path}
         configuration
         {:hive.cljs/shadow {:port 9630}
          :hive.cljs/builds {:app {:http-port port}}
@@ -82,7 +84,7 @@
                                    [:click :#save]
                                    [:wait-for :#status]
                                    [:expect-text :#status (str status)]
-                                   [:expect-request (assoc witness :status 201)]]}]}}
+                                   [:expect-request (assoc witness :status expected-status)]]}]}}
         parsed (manifest/parse configuration (System/getProperty "user.dir"))]
     (when-let [configuration (:ok parsed)]
       (:ok (boundary/run-scenario! {:driver (playwright/driver)}
@@ -98,7 +100,7 @@
             adapter (browser/adapter
                      {:obligations [:route-answered]
                       :capture (fn [{:keys [run/id]}]
-                                 (let [report-value (capture-report server status)]
+                                 (let [report-value (capture-report server status {})]
                                    (reset! report report-value)
                                    (browser/report-capture id {:route-answered check-id} report-value)))})]
         (try
