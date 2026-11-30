@@ -113,7 +113,7 @@
           deadline (+ (js/Date.now) 2000)]
       (is (string? (:pending a)))
       ((fn poll []
-         (let [r (a/rpc {:op :poll :id (:pending a)})]
+         (let [r (a/rpc (merge agent {:op :poll :id (:pending a)}))]
            (if (and (contains? r :pending) (< (js/Date.now) deadline))
              (js/setTimeout poll 10)
              (do (is (= {:ok {:decl/parent "milk" :decl/child "milk/child"}} r))

@@ -37,7 +37,7 @@
 (defn- await-settled [id k]
   (let [deadline (+ (js/Date.now) 2000)]
     ((fn poll []
-       (let [a (core/rpc {:op :poll :id id})]
+       (let [a (core/rpc (merge agent {:op :poll :id id}))]
          (if (and (contains? a :pending) (< (js/Date.now) deadline))
            (js/setTimeout poll 10)
            (k a)))))))

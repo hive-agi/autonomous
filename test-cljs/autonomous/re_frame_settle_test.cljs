@@ -62,12 +62,12 @@
 (defn- call [grant tool args] (a/rpc (merge grant {:op :call :tool tool :args args})))
 
 (defn- await-settled
-  "Poll parked call `id` every few ms until it is no longer pending (or
-   2 s pass) and hand its answer to `k`."
+  "Poll parked call `id` as `agent`, the caller that started it, every few
+   ms until it is no longer pending (or 2 s pass) and hand its answer to `k`."
   [id k]
   (let [deadline (+ (js/Date.now) 2000)]
     ((fn poll []
-       (let [a (a/rpc {:op :poll :id id})]
+       (let [a (a/rpc (merge agent {:op :poll :id id}))]
          (if (and (contains? a :pending) (< (js/Date.now) deadline))
            (js/setTimeout poll 10)
            (k a)))))))
