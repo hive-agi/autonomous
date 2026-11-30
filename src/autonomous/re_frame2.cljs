@@ -20,6 +20,7 @@
    Load this namespace instead of autonomous.re-frame, never both: each
    needs its own re-frame on the classpath."
   (:require [autonomous.re-frame.kernel :as kernel]
+            [autonomous.re-frame.model :as model]
             [autonomous.spi :as spi]
             [re-frame.core :as rf]))
 
@@ -116,6 +117,23 @@
                       :state state}
                cls (assoc :exception-class cls)))))
 
+(defn- envelope-opts
+  "L3 Promote: the re-frame2 dispatch opts for kernel DispatchOpts `opts`:
+   the frame, the actor as the envelope's :origin and the fx overrides,
+   each only when present. A dispatch without an actor keeps re-frame2's
+   default origin, :app."
+  [{:keys [frame actor fx-overrides]}]
+  (cond-> {}
+    frame        (assoc :frame frame)
+    actor        (assoc :origin actor)
+    fx-overrides (assoc :fx-overrides fx-overrides)))
+
+(defn- with-actor
+  "L3 Promote: `event` carrying the actor of DispatchOpts `opts` on its
+   metadata, as on re-frame 1, for code that reads it there."
+  [event {:keys [actor]}]
+  (model/with-actor event actor))
+
 (defn- dispatch-sync-or-throw!
   "dispatch-sync `event` (in `frame` when given) and throw the first error
    re-frame2 reported while it ran. re-frame2 does not throw from a failing
@@ -124,8 +142,13 @@
    frame and the whole cascade the call drains, so it also listens on
    :events, to tell the root dispatch from a re-dispatch of the same
    event, and the refusal's :state says what is known (see
-   dispatch-state)."
-  [event frame]
+   dispatch-state).
+
+   re-frame2's dispatch-sync returns once the synchronous cascade has
+   drained, so the cascade is already settled when it returns: with
+   :settle in opts this answers a promise already resolved to {:ok? true}.
+   Timers, HTTP replies and :dispatch-later are not awaited."
+  [event {:keys [frame settle] :as opts}]
   (let [id        (keyword "autonomous.re-frame2" (str "dispatch-" (random-uuid)))
         errors    (atom [])
         processed (atom [])
@@ -134,22 +157,27 @@
     (rf/register-listener! :errors id #(swap! errors conj %))
     (rf/register-listener! :events id #(swap! processed conj %))
     (try
-      (if frame (rf/dispatch-sync event {:frame frame}) (rf/dispatch-sync event))
+      (rf/dispatch-sync (with-actor event opts) (envelope-opts opts))
       (finally
         (rf/unregister-listener! :errors id)
         (rf/unregister-listener! :events id)))
     (when-let [record (first @errors)]
       (throw (handler-error record (dispatch-state @errors @processed (first event) target before
-                                                   (when target (rf/app-db-value target))))))))
+                                                   (when target (rf/app-db-value target))))))
+    (when settle (js/Promise.resolve {:ok? true}))))
 
 (def host
-  "The kernel Host for re-frame2."
-  {:frames?       true
+  "The kernel Host for re-frame2. The actor rides on the dispatch
+   envelope's :origin, which re-frame2 hands on to every event the
+   dispatched event dispatches, and on the event's metadata as on
+   re-frame 1."
+  {:capabilities  #{:frames :fx-overrides :settle}
    :registered?   registered?
-   :dispatch      (fn [event frame] (if frame (rf/dispatch event {:frame frame}) (rf/dispatch event)))
+   :dispatch      (fn [event opts] (rf/dispatch (with-actor event opts) (envelope-opts opts)))
    :dispatch-sync dispatch-sync-or-throw!
-   :read-sub      (fn [query frame] (if frame (rf/subscribe-once query {:frame frame}) (rf/subscribe-once query)))
-   :app-db        (fn [frame] (rf/app-db-value (or frame (rf/current-frame-id))))
+   :read-sub      (fn [query {:keys [frame]}]
+                    (if frame (rf/subscribe-once query {:frame frame}) (rf/subscribe-once query)))
+   :app-db        (fn [{:keys [frame]}] (rf/app-db-value (or frame (rf/current-frame-id))))
    :check-frame   check-frame!})
 
 (def ^:private adapters

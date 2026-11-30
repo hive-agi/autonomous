@@ -2,22 +2,93 @@
   "What the re-frame and re-frame2 adapters share: event and subscription
    tools, their codecs, the declarations Source and the app-db resource,
    built over a Host of ports. Each adapter namespace supplies only its Host,
-   so neither one loads the other's re-frame.
+   so neither one loads the other's re-frame. The Host contract is `Host`
+   below; a third Host (another re-frame generation, a test double) is
+   written from it alone.
 
-   Host:
-     :frames?        does this re-frame have frames (re-frame2)
-     :registered?    (fn [kind id frame]) is a handler registered
-     :dispatch       (fn [event frame]) enqueue; frame nil is the ambient one
-     :dispatch-sync  (fn [event frame])
-     :read-sub       (fn [query frame]) one read of a subscription
-     :app-db         (fn [frame]) the app-db value
-     :check-frame    (fn [frame]) throw unless frame can be used now"
+   How an actor travels with an event is the Host's business: the kernel
+   hands it over in the dispatch opts and never touches the event."
   (:require [autonomous.core :as core]
             [autonomous.domain.answer :as answer]
             [autonomous.domain.wire :as wire]
             [autonomous.re-frame.model :as model]
-            [autonomous.surface :as surface])
+            [autonomous.surface :as surface]
+            [malli.core :as m]
+            [malli.error :as me])
   (:require-macros [autonomous.domain.answer :as answer]))
+
+;; =============================================================================
+;; The Host contract
+;; =============================================================================
+
+(def DispatchOpts
+  "What a dispatch port receives besides the event. Every key is optional.
+     :frame         frame-id keyword; nil is the Host's ambient frame
+     :actor         who asked for the dispatch (a grant's :actor); nil is the
+                    app itself. The Host carries it so the event's handlers,
+                    its observer and the :autonomous/actor coeffect can see it
+     :fx-overrides  {fx-id replacement} for this dispatch and the events it
+                    dispatches (needs the :fx-overrides capability)
+     :settle        true or {:timeout-ms :settle-window-ms}: :dispatch-sync
+                    answers a thenable that resolves once the cascade the
+                    event started has settled (needs the :settle capability)"
+  [:map
+   [:frame {:optional true} [:maybe keyword?]]
+   [:actor {:optional true} any?]
+   [:fx-overrides {:optional true} [:maybe [:map-of keyword? any?]]]
+   [:settle {:optional true} any?]])
+
+(def ReadOpts
+  "What a read port receives: {:frame}, nil being the ambient frame."
+  [:map [:frame {:optional true} [:maybe keyword?]]])
+
+(def Host
+  "The ports an adapter namespace supplies, as data.
+     :capabilities    set of what this re-frame can do. The kernel reads it
+                      in one place, `capability-refusal`:
+                        :frames        app-db per frame (re-frame2)
+                        :fx-overrides  DispatchOpts :fx-overrides is honoured
+                        :settle        DispatchOpts :settle is honoured
+     :registered?     (fn [kind id frame]) is a handler registered
+     :dispatch        (fn [event DispatchOpts]) enqueue, answer anything
+     :dispatch-sync   (fn [event DispatchOpts]) run the event now; throw when
+                      its handler failed
+     :read-sub        (fn [query ReadOpts]) one read of a subscription
+     :app-db          (fn [ReadOpts]) the app-db value
+     :check-frame     (fn [frame]) throw unless frame can be used now"
+  [:map
+   [:capabilities [:set keyword?]]
+   [:registered? fn?]
+   [:dispatch fn?]
+   [:dispatch-sync fn?]
+   [:read-sub fn?]
+   [:app-db fn?]
+   [:check-frame fn?]])
+
+(defn checked-host
+  "L3 Promote: `host` when it satisfies `Host`, else throw naming what is
+   wrong with it. Run once, when an adapter builds its declarations."
+  [host]
+  (when-let [problem (m/explain Host host)]
+    (throw (ex-info "a re-frame Host does not satisfy autonomous.re-frame.kernel/Host"
+                    {:autonomous/error :invalid-host :errors (me/humanize problem)})))
+  host)
+
+(def ^:private capability-names
+  "What each capability is called in a refusal, and the refusal type."
+  {:frames       [:re-frame/no-frames "the :frame option needs re-frame2; use autonomous.re-frame2"]
+   :fx-overrides [:re-frame/unsupported "fx overrides are not supported by this re-frame adapter"]
+   :settle       [:re-frame/unsupported "settling a cascade is not supported by this re-frame adapter"]})
+
+(defn capability-refusal
+  "L3 Promote: nil when `host` declares `capability` in its :capabilities,
+   else the refusal naming it, with `data` attached. The one place a Host's
+   missing capability is refused."
+  [host capability data]
+  (when-not (contains? (:capabilities host) capability)
+    (let [[type message] (get capability-names capability
+                              [:re-frame/unsupported (str "this re-frame adapter lacks " capability)])]
+      (answer/refusal type message (assoc data :capability capability)))))
 
 (defn frame-refusal
   "nil when `frame` may be declared on `host`, else the refusal saying why."
@@ -26,10 +97,10 @@
     (nil? frame) nil
     (model/frame-problem frame)
     (answer/refusal :invalid-tool (model/frame-problem frame) {:frame frame})
-    (not (:frames? host))
-    (answer/refusal :re-frame/no-frames
-                    (str "the :frame option " (pr-str frame) " needs re-frame2; use autonomous.re-frame2")
-                    {:frame frame})))
+    :else
+    (some-> (capability-refusal host :frames {:frame frame})
+            (assoc-in [:error :message]
+                      (str "the :frame option " (pr-str frame) " needs re-frame2; use autonomous.re-frame2")))))
 
 (defn checked-frame!
   "`frame`, or throw the refusal `frame-refusal` answers for it."
@@ -53,22 +124,30 @@
   "What an event tool answers after its dispatch."
   [host tool args event frame]
   (cond
-    (:result tool)      ((:result tool) ((:app-db host) frame) args)
-    (:result-sub tool)  (let [q (:result-sub tool)] ((:read-sub host) (if (fn? q) (q args) q) frame))
-    (:result-path tool) (get-in ((:app-db host) frame) (:result-path tool))
+    (:result tool)      ((:result tool) ((:app-db host) {:frame frame}) args)
+    (:result-sub tool)  (let [q (:result-sub tool)] ((:read-sub host) (if (fn? q) (q args) q) {:frame frame}))
+    (:result-path tool) (get-in ((:app-db host) {:frame frame}) (:result-path tool))
     :else               {:dispatched (wire/->wire event)}))
+
+(defn dispatch-opts
+  "L3 Promote: the DispatchOpts of a call to `tool` under `grant`: its
+   frame and the calling actor. How the actor reaches the event is the
+   Host's business."
+  [tool grant]
+  {:frame (:frame tool) :actor (:actor grant)})
 
 (defn event-call
   "L3 Pipeline: dispatch an encoded event in the tool's frame and produce
    its declared result. The frame is checked again before the result is
    read: the handler or its effects may have destroyed it."
   [host tool args event grant]
-  (let [frame (usable-frame host (:frame tool))]
+  (let [frame (usable-frame host (:frame tool))
+        opts  (dispatch-opts tool grant)]
     (when-not ((:registered? host) :event (first event) frame)
       (refuse-unregistered :event (first event)))
     (if (:async? tool)
-      (do ((:dispatch host) (model/tag-event event grant) frame) {:queued (wire/->wire event)})
-      (do ((:dispatch-sync host) (model/tag-event event grant) frame)
+      (do ((:dispatch host) event opts) {:queued (wire/->wire event)})
+      (do ((:dispatch-sync host) event opts)
           (result-of host tool args event (usable-frame host frame))))))
 
 (defn subscription-call
@@ -77,7 +156,7 @@
   (let [frame (usable-frame host (:frame tool))]
     (when-not ((:registered? host) :sub (first query) frame)
       (refuse-unregistered :sub (first query)))
-    ((:read-sub host) query frame)))
+    ((:read-sub host) query {:frame frame})))
 
 (def event-codec
   "L3 Codec for a re-frame event tool: encode {:event :args}; dispatch
@@ -120,6 +199,7 @@
    and the event and subscription Codecs with their host ports. `kinds`
    names them: {:source-kind :event-kind :sub-kind}."
   [host {:keys [source-kind event-kind sub-kind] :as kinds}]
+  (checked-host host)
   {:source {:source-kind source-kind
             :derive (fn [source opts]
                       (answer/let-answer [tools (declaration-specs host kinds source)]
@@ -157,6 +237,6 @@
   (core/reg-resource (or uri "re-frame://app-db")
                      (cond-> {:name "app-db"
                               :description (or description "The re-frame application state")
-                              :read (fn [_] (model/db-view ((:app-db host) (usable-frame host frame))
+                              :read (fn [_] (model/db-view ((:app-db host) {:frame (usable-frame host frame)})
                                                            paths redact))}
                        scopes (assoc :scopes scopes))))

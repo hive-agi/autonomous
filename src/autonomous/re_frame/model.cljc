@@ -49,11 +49,17 @@
       actor     (assoc :actor actor)
       payloads? (assoc :payload (wire/->wire (vec (rest event)))))))
 
+(defn with-actor
+  "L3 Promote: `event` carrying `actor` on its metadata, so the event
+   observer can tell an agent's dispatch from the app's own (nil: the app).
+   This is how the re-frame Hosts carry an actor on an event."
+  [event actor]
+  (vary-meta event assoc :autonomous/actor actor))
+
 (defn tag-event
-  "`event` carrying the calling actor on its metadata, so the event
-   observer can tell an agent's dispatch from the app's own."
+  "L3 Promote: `event` carrying the actor of `grant`; see `with-actor`."
   [event grant]
-  (vary-meta event assoc :autonomous/actor (:actor grant)))
+  (with-actor event (:actor grant)))
 
 ;; =============================================================================
 ;; Tracing: what an event span records, and how its children find it

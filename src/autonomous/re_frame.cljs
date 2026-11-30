@@ -57,15 +57,39 @@
     (try @r
          (finally (ratom/dispose! r)))))
 
+(defn- dispatch!
+  "L4 Boundary: enqueue `event` with the calling actor on its metadata, its
+   effects overridden when opts carry :fx-overrides (re-frame's
+   dispatch-with, which hands the overrides on to the events it
+   dispatches)."
+  [event {:keys [actor fx-overrides]}]
+  (let [ev (model/with-actor event actor)]
+    (if fx-overrides (rf/dispatch-with ev fx-overrides) (rf/dispatch ev))))
+
+(defn- dispatch-sync!
+  "L4 Boundary: run `event` now with the calling actor on its metadata.
+   With :fx-overrides its effects are overridden (dispatch-sync-with). With
+   :settle it answers re-frame's dispatch-and-settle promise, which
+   resolves once the events it dispatched have run too; :settle may be a
+   map of dispatch-and-settle's :timeout-ms and :settle-window-ms."
+  [event {:keys [actor fx-overrides settle]}]
+  (let [ev (model/with-actor event actor)]
+    (cond
+      settle       (rf/dispatch-and-settle ev (cond-> (if (map? settle) settle {})
+                                                fx-overrides (assoc :overrides fx-overrides)))
+      fx-overrides (rf/dispatch-sync-with ev fx-overrides)
+      :else        (rf/dispatch-sync ev))))
+
 (def host
-  "The kernel Host for re-frame 1: one global app-db, no frames."
-  {:frames?       false
+  "The kernel Host for re-frame 1: one global app-db, no frames. The actor
+   rides on the event's metadata."
+  {:capabilities  #{:fx-overrides :settle}
    :registered?   (fn [kind id _frame] (registered? kind id))
-   :dispatch      (fn [event _frame] (rf/dispatch event))
-   :dispatch-sync (fn [event _frame] (rf/dispatch-sync event))
-   :read-sub      (fn [query _frame] (read-sub query))
-   :app-db        (fn [_frame] @rf-db/app-db)
-   :check-frame   (fn [frame] (kernel/checked-frame! {:frames? false} frame))})
+   :dispatch      dispatch!
+   :dispatch-sync dispatch-sync!
+   :read-sub      (fn [query _opts] (read-sub query))
+   :app-db        (fn [_opts] @rf-db/app-db)
+   :check-frame   (fn [frame] (kernel/checked-frame! {:capabilities #{}} frame))})
 
 (def ^:private adapters
   (kernel/adapters host {:source-kind :autonomous.re-frame/declarations
@@ -171,7 +195,7 @@
                   :handler (fn [{:keys [event]} grant]
                              (let [ev (wire/read-edn event)]
                                (when-not (registered? :event (first ev)) (refuse-unregistered :event (first ev)))
-                               (rf/dispatch-sync (model/tag-event ev grant))
+                               (dispatch-sync! ev {:actor (:actor grant)})
                                {:dispatched ev}))})
   (core/reg-tool :re-frame/db
                  {:description "Read app-db at an EDN path, e.g. \"[:todos]\"; omit path for all of it. Development only."
