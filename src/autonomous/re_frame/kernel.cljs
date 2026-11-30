@@ -13,6 +13,7 @@
             [autonomous.domain.wire :as wire]
             [autonomous.re-frame.model :as model]
             [autonomous.surface :as surface]
+            [autonomous.thenable :as thenable]
             [malli.core :as m]
             [malli.error :as me])
   (:require-macros [autonomous.domain.answer :as answer]))
@@ -31,12 +32,21 @@
                     dispatches (needs the :fx-overrides capability)
      :settle        true or {:timeout-ms :settle-window-ms}: :dispatch-sync
                     answers a thenable that resolves once the cascade the
-                    event started has settled (needs the :settle capability)"
+                    event started has settled (needs the :settle capability).
+                    The thenable resolves to re-frame's settle result,
+                    {:ok? true ...} or {:ok? false :reason :timeout
+                    :captured-epochs [...]} (see model/settle-outcome)
+     :probe         true: :dispatch-sync answers the effects map the event's
+                    handler returned, captured before any effect ran, so a
+                    dry run (with :fx-overrides stubbing :db and the rest)
+                    can say what the event asked for (needs the :probe
+                    capability)"
   [:map
    [:frame {:optional true} [:maybe keyword?]]
    [:actor {:optional true} any?]
    [:fx-overrides {:optional true} [:maybe [:map-of keyword? any?]]]
-   [:settle {:optional true} any?]])
+   [:settle {:optional true} any?]
+   [:probe {:optional true} boolean?]])
 
 (def ReadOpts
   "What a read port receives: {:frame}, nil being the ambient frame."
@@ -49,6 +59,9 @@
                         :frames        app-db per frame (re-frame2)
                         :fx-overrides  DispatchOpts :fx-overrides is honoured
                         :settle        DispatchOpts :settle is honoured
+                        :probe         DispatchOpts :probe is honoured
+     :adapter         optional keyword naming the adapter namespace, said in
+                      a refusal of a capability it lacks
      :registered?     (fn [kind id frame]) is a handler registered
      :dispatch        (fn [event DispatchOpts]) enqueue, answer anything
      :dispatch-sync   (fn [event DispatchOpts]) run the event now; throw when
@@ -66,6 +79,7 @@
                       namespace for how a handler asks for it)"
   [:map
    [:capabilities [:set keyword?]]
+   [:adapter {:optional true} keyword?]
    [:registered? fn?]
    [:dispatch fn?]
    [:dispatch-sync fn?]
@@ -88,17 +102,25 @@
   "What each capability is called in a refusal, and the refusal type."
   {:frames       [:re-frame/no-frames "the :frame option needs re-frame2; use autonomous.re-frame2"]
    :fx-overrides [:re-frame/unsupported "fx overrides are not supported by this re-frame adapter"]
-   :settle       [:re-frame/unsupported "settling a cascade is not supported by this re-frame adapter"]})
+   :settle       [:re-frame/unsupported "settling a cascade is not supported by this re-frame adapter"]
+   :probe        [:re-frame/unsupported "a dry-run probe is not supported by this re-frame adapter"]})
 
 (defn capability-refusal
   "L3 Promote: nil when `host` declares `capability` in its :capabilities,
-   else the refusal naming it, with `data` attached. The one place a Host's
-   missing capability is refused."
+   else the refusal naming it, the option in `data` (when any) and the
+   Host's :adapter, with `data` attached. The one place a Host's missing
+   capability is refused."
   [host capability data]
   (when-not (contains? (:capabilities host) capability)
     (let [[type message] (get capability-names capability
-                              [:re-frame/unsupported (str "this re-frame adapter lacks " capability)])]
-      (answer/refusal type message (assoc data :capability capability)))))
+                              [:re-frame/unsupported (str "this re-frame adapter lacks " capability)])
+          adapter        (:adapter host)]
+      (answer/refusal type
+                      (cond-> message
+                        (:option data) (str " (option " (:option data) ")")
+                        adapter        (str " (adapter " adapter ")"))
+                      (cond-> (assoc data :capability capability)
+                        adapter (assoc :adapter adapter))))))
 
 (defn frame-refusal
   "nil when `frame` may be declared on `host`, else the refusal saying why."
@@ -119,6 +141,30 @@
     (throw (ex-info (get-in r [:error :message])
                     (assoc (get-in r [:error :data]) :autonomous/error (get-in r [:error :type])))))
   frame)
+
+(defn option-refusal
+  "L3 Promote: nil when the settle and dry-run options of event tool `spec`
+   are valid and `host` can honour them, else the refusal saying why: an
+   :invalid-tool refusal for a malformed option or :settle with :async?
+   (model/event-spec-problem), the capability refusal for an option the
+   Host's :capabilities lack (model/missing-capability)."
+  [host spec]
+  (if-let [problem (model/event-spec-problem spec)]
+    (answer/refusal :invalid-tool problem {})
+    (when-let [{:keys [option capability]} (model/missing-capability (:capabilities host) spec)]
+      (capability-refusal host capability {:option option}))))
+
+(defn- raise!
+  "Throw refusal `r` as the ex-info the registration functions throw."
+  [r]
+  (throw (ex-info (get-in r [:error :message])
+                  (assoc (get-in r [:error :data]) :autonomous/error (get-in r [:error :type])))))
+
+(defn checked-options!
+  "`spec`, or throw the refusal `option-refusal` answers for it."
+  [host spec]
+  (some-> (option-refusal host spec) raise!)
+  spec)
 
 (defn- usable-frame
   "The tool's frame, after the host confirms it can be used for this call."
@@ -141,22 +187,45 @@
 
 (defn dispatch-opts
   "L3 Promote: the DispatchOpts of a call to `tool` under `grant`: its
-   frame and the calling actor. How the actor reaches the event is the
-   Host's business."
+   frame, the calling actor, the no-op :fx-overrides of its :stub-fx
+   (model/fx-stubs) and its :settle, each only when the tool has it. How
+   the actor reaches the event is the Host's business."
   [tool grant]
-  {:frame (:frame tool) :actor (:actor grant)})
+  (cond-> {:frame (:frame tool) :actor (:actor grant)}
+    (seq (:stub-fx tool)) (assoc :fx-overrides (model/fx-stubs (:stub-fx tool)))
+    (some? (:settle tool)) (assoc :settle (:settle tool))))
+
+(defn- settled-result
+  "L3 Pipeline: a thenable of the Answer of a :settle tool once re-frame's
+   settle `pending` resolves: Ok of the tool's declared result, read after
+   the cascade settled, or the refusal model/settle-outcome answers for a
+   cascade that did not settle (a value, never a throw)."
+  [host tool args event frame pending]
+  (thenable/chain pending
+                  (fn [result]
+                    (answer/bind (model/settle-outcome (first event) result)
+                                 (fn [_] (answer/ok (result-of host tool args event (usable-frame host frame))))))))
 
 (defn event-call
   "L3 Pipeline: dispatch an encoded event in the tool's frame and produce
    its declared result. The frame is checked again before the result is
-   read: the handler or its effects may have destroyed it."
+   read: the handler or its effects may have destroyed it. A tool with
+   :settle answers a thenable of the Answer of that result, read after the
+   cascade the event started has settled (`settled-result`); a tool with
+   :stub-fx dispatches with those fx replaced by no-ops (`dispatch-opts`)."
   [host tool args event grant]
   (let [frame (usable-frame host (:frame tool))
         opts  (dispatch-opts tool grant)]
     (when-not ((:registered? host) :event (first event) frame)
       (refuse-unregistered :event (first event)))
-    (if (:async? tool)
+    (cond
+      (:async? tool)
       (do ((:dispatch host) event opts) {:queued (wire/->wire event)})
+
+      (:settle tool)
+      (settled-result host tool args event frame ((:dispatch-sync host) event opts))
+
+      :else
       (do ((:dispatch-sync host) event opts)
           (result-of host tool args event (usable-frame host frame))))))
 
@@ -196,11 +265,14 @@
 
 (defn- declaration-specs
   "L3 Promote: exposed declarations as ToolSpecs; a :frame the host cannot
-   take refuses the whole source."
+   take, or an event's :settle or :stub-fx it gets wrong or the host
+   cannot honour, refuses the whole source."
   [host kinds source]
   (let [specs (exposed-specs kinds source)]
     (or (some (fn [[id spec]]
-                (some-> (frame-refusal host (:frame spec)) (assoc-in [:error :data :tool] (str id))))
+                (some-> (or (frame-refusal host (:frame spec))
+                            (when (= (:event-kind kinds) (:kind spec)) (option-refusal host spec)))
+                        (assoc-in [:error :data :tool] (str id))))
               specs)
         (surface/compile-tools specs))))
 
@@ -222,9 +294,13 @@
                       (answer/ok (subscription-call host tool query)))}})
 
 (defn reg-event-tool
-  "Register event `event-id` as a tool of `kind`; see autonomous.re-frame."
+  "Register event `event-id` as a tool of `kind`; see autonomous.re-frame.
+   A :frame, :settle or :stub-fx the spec gets wrong, or that `host` cannot
+   honour, is refused here (frame-refusal, option-refusal), before
+   anything is registered."
   [host kind event-id spec]
   (checked-frame! host (:frame spec))
+  (checked-options! host spec)
   (core/reg-tool (or (:tool-id spec) event-id)
                  (merge (dissoc spec :tool-id)
                         {:kind kind
@@ -250,6 +326,26 @@
                               :read (fn [_] (model/db-view ((:app-db host) {:frame (usable-frame host frame)})
                                                            paths redact))}
                        scopes (assoc :scopes scopes))))
+
+(defn probe
+  "L3 Pipeline: dry-run `event` on `host` for `grant` and answer, as an
+   Answer, what it asked for (model/probe-report): its effect ids and the
+   ids of the events it dispatches. Every effect in `stub-fx`, :db and the
+   dispatch effects (model/probe-stubbed) are replaced by no-ops, so
+   app-db is untouched and no child event runs. Refused by
+   `capability-refusal` on a Host without the :probe capability, and
+   :unregistered-handler for an event nobody handles."
+  [host event stub-fx grant]
+  (or (capability-refusal host :probe {:option :re-frame/probe})
+      (if-not ((:registered? host) :event (first event) nil)
+        (answer/refusal :unregistered-handler
+                        (str "no re-frame event handler registered for " (first event))
+                        {:kind :event :id (first event)})
+        (answer/ok (model/probe-report (first event)
+                                       ((:dispatch-sync host) event
+                                        {:actor        (:actor grant)
+                                         :fx-overrides (model/probe-overrides stub-fx)
+                                         :probe        true}))))))
 
 ;; =============================================================================
 ;; Pillars: the :autonomous/journal effect and the :autonomous/actor coeffect

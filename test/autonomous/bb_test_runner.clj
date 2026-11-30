@@ -42,6 +42,7 @@
     autonomous.re-frame.model-trifecta-test
     autonomous.re-frame.model-frame-test
     autonomous.re-frame.model-pillars-test
+    autonomous.re-frame.model-settle-test
     autonomous.openapi-test
     autonomous.openapi-derive-test
     autonomous.openapi-surface-test

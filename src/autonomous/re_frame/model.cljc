@@ -271,3 +271,92 @@
   [frame]
   (when-not (or (nil? frame) (keyword? frame))
     (str "a re-frame2 :frame is a frame-id keyword, got " (pr-str frame))))
+
+(defn settle-problem
+  "L3 Promote: nil when `settle`, the :settle option of an event tool spec,
+   is absent, true, or a map of positive integer :timeout-ms and
+   :settle-window-ms (each optional); else why it is not."
+  [settle]
+  (when-not (or (nil? settle)
+                (true? settle)
+                (and (map? settle)
+                     (every? #{:timeout-ms :settle-window-ms} (keys settle))
+                     (every? pos-int? (vals settle))))
+    (str ":settle is true or a map of positive integer :timeout-ms and :settle-window-ms, got "
+         (pr-str settle))))
+
+(defn event-spec-problem
+  "L3 Promote: nil when the settle and dry-run options of event tool `spec`
+   are valid, else why not. :settle must satisfy `settle-problem`, :stub-fx
+   is a set of fx ids (keywords), and :settle with :async? is refused: a
+   queued dispatch answers before its cascade has run."
+  [{:keys [settle stub-fx async?]}]
+  (or (settle-problem settle)
+      (when-not (or (nil? stub-fx) (and (set? stub-fx) (every? keyword? stub-fx)))
+        (str ":stub-fx is a set of fx ids (keywords), got " (pr-str stub-fx)))
+      (when (and (some? settle) async?)
+        ":settle and :async? cannot be combined: a queued dispatch answers before its cascade runs")))
+
+(def option-capabilities
+  "Which Host capability each event tool option needs, in the order they
+   are checked. :frame has its own rule (frame-problem, kernel/frame-refusal)."
+  [[:settle :settle] [:stub-fx :fx-overrides]])
+
+(defn missing-capability
+  "L3 Promote: the first option of tool `spec` that needs a capability the
+   Host's `capabilities` set lacks, as {:option :capability}; nil when
+   nothing is missing. An option that is nil asks for nothing."
+  [capabilities spec]
+  (some (fn [[option capability]]
+          (when (and (some? (get spec option)) (not (contains? capabilities capability)))
+            {:option option :capability capability}))
+        option-capabilities))
+
+(defn fx-stubs
+  "L3 Promote: fx overrides replacing each fx id in `ids` by a no-op, the
+   :fx-overrides of a dispatch; nil for no ids. The no-op takes any
+   arguments (re-frame 1 passes the value, re-frame2 ctx and value) and
+   does nothing."
+  [ids]
+  (when (seq ids)
+    (into {} (map (fn [id] [id (fn [& _] nil)])) ids)))
+
+(defn settle-outcome
+  "L3 Promote: what re-frame's settle `result` means for the event with id
+   `event-id`, as an Answer. Ok :settled when the cascade settled
+   ({:ok? true ...}). Otherwise a refusal, :re-frame/settle-timeout for
+   {:ok? false :reason :timeout} and :re-frame/settle-failed for anything
+   else, naming the event id and how many cascaded events were seen
+   (re-frame's :captured-epochs), never their payloads."
+  [event-id result]
+  (if (true? (:ok? result))
+    (answer/ok :settled)
+    (let [seen     (count (:captured-epochs result))
+          timeout? (= :timeout (:reason result))]
+      (answer/refusal (if timeout? :re-frame/settle-timeout :re-frame/settle-failed)
+                      (str "the cascade of " (pr-str event-id)
+                           (if timeout? " did not settle before its timeout; " " did not settle; ")
+                           seen " cascaded events were seen")
+                      {:event-id event-id :events-seen seen}))))
+
+(def probe-stubbed
+  "The effects a probe always stubs besides the ones it is asked to: :db,
+   so app-db is untouched, and the dispatch effects, so no event the
+   probed event asks for runs."
+  #{:db :dispatch :dispatch-n :dispatch-later})
+
+(defn probe-overrides
+  "L3 Promote: the fx overrides of a probe that also stubs fx `ids`."
+  [ids]
+  (fx-stubs (into probe-stubbed ids)))
+
+(defn probe-report
+  "L3 Promote: what the event with id `event-id` asked for, read from its
+   `effects`: the effect ids (`effect-ids`, :db not among them), the ids of
+   the events it dispatches (`dispatched`) and :db?, whether it would have
+   changed app-db. No payload is shown."
+  [event-id effects]
+  {:event-id   event-id
+   :effects    (effect-ids effects)
+   :dispatched (dispatched effects)
+   :db?        (contains? effects :db)})
