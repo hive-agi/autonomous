@@ -8,6 +8,7 @@
             [autonomous.domain.decision :as decision]
             [autonomous.domain.journal :as journal]
             [autonomous.domain.manifest :as manifest]
+            [autonomous.domain.pending :as pending]
             [autonomous.domain.schema :as s]
             [autonomous.domain.scope :as scope]
             [autonomous.domain.wire :as wire]
@@ -40,8 +41,8 @@
 (defmethod handle :read [req grant]
   (invoke/read! (:uri req) grant))
 
-(defmethod handle :poll [req _]
-  (registry/take-settled! (:id req)))
+(defmethod handle :poll [req grant]
+  (registry/take-settled! (:id req) (pending/owner-of grant)))
 
 (defmethod handle :journal [req grant]
   (requires grant #{:read}
