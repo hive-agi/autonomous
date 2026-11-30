@@ -17,9 +17,13 @@
    Without :frame the call uses the ambient frame (with-frame,
    frame-provider), which re-frame2 refuses outside any scope.
 
+   observe-events! registers the interceptor :autonomous.re-frame/journal,
+   which journals the events of every frame whose :interceptors name it.
+
    Load this namespace instead of autonomous.re-frame, never both: each
    needs its own re-frame on the classpath."
-  (:require [autonomous.re-frame.kernel :as kernel]
+  (:require [autonomous.core :as core]
+            [autonomous.re-frame.kernel :as kernel]
             [autonomous.re-frame.model :as model]
             [autonomous.spi :as spi]
             [re-frame.core :as rf]))
@@ -119,14 +123,25 @@
 
 (defn- envelope-opts
   "L3 Promote: the re-frame2 dispatch opts for kernel DispatchOpts `opts`:
-   the frame, the actor as the envelope's :origin and the fx overrides,
-   each only when present. A dispatch without an actor keeps re-frame2's
-   default origin, :app."
-  [{:keys [frame actor fx-overrides]}]
+   the frame, the actor and the fx overrides, each only when present. The
+   actor rides as the envelope's :origin, as the :autonomous/actor
+   coeffect and in the :trace-id (model/agent-trace-id, with `dispatch-id`
+   to tell one agent dispatch from the next): re-frame2 hands :origin and
+   :trace-id on to every event of the cascade, and only the :trace-id is
+   shown to an interceptor. A dispatch without an actor keeps re-frame2's
+   default origin, :app, and no trace id."
+  [{:keys [frame actor fx-overrides]} dispatch-id]
   (cond-> {}
     frame        (assoc :frame frame)
-    actor        (assoc :origin actor :rf.cofx {:autonomous/actor actor})
+    actor        (assoc :origin actor
+                        :rf.cofx {:autonomous/actor actor}
+                        :trace-id (model/agent-trace-id actor dispatch-id))
     fx-overrides (assoc :fx-overrides fx-overrides)))
+
+(defn- dispatch-envelope
+  "L4 Boundary: `envelope-opts` with a fresh dispatch id."
+  [opts]
+  (envelope-opts opts (str (random-uuid))))
 
 (defn- with-actor
   "L3 Promote: `event` carrying the actor of DispatchOpts `opts` on its
@@ -178,7 +193,7 @@
     (rf/register-listener! :errors id #(swap! errors conj %))
     (rf/register-listener! :events id #(swap! processed conj %))
     (try
-      (rf/dispatch-sync (with-actor event opts) (envelope-opts opts))
+      (rf/dispatch-sync (with-actor event opts) (dispatch-envelope opts))
       (finally
         (rf/unregister-listener! :errors id)
         (rf/unregister-listener! :events id)))
@@ -194,7 +209,7 @@
    re-frame 1."
   {:capabilities  #{:frames :fx-overrides :settle}
    :registered?   registered?
-   :dispatch      (fn [event opts] (rf/dispatch (with-actor event opts) (envelope-opts opts)))
+   :dispatch      (fn [event opts] (rf/dispatch (with-actor event opts) (dispatch-envelope opts)))
    :dispatch-sync dispatch-sync-or-throw!
    :read-sub      (fn [query {:keys [frame]}]
                     (if frame (rf/subscribe-once query {:frame frame}) (rf/subscribe-once query)))
@@ -256,3 +271,62 @@
    autonomous.re-frame/expose-db!, plus :frame."
   ([] (expose-db! {}))
   ([opts] (kernel/expose-db! host opts)))
+
+(def journal-interceptor-id
+  "The id of the interceptor `observe-events!` registers, the reference an
+   app names in its frame's :interceptors."
+  :autonomous.re-frame/journal)
+
+(defn- journal-after
+  "L4 Boundary: the :after of the journal interceptor. Journals the event
+   (unless its id is in `ignore`) with what re-frame2 shows an interceptor
+   about provenance: the :trace-id coeffect, read by
+   model/trace-id-provenance. An event whose chain failed (its handler, an
+   interceptor or a coeffect threw) is not journaled; re-frame2 still runs
+   the :after pass for it."
+  [payloads? ignore]
+  (fn [ctx]
+    (let [{:keys [event trace-id]} (:coeffects ctx)]
+      (when-not (or (:rf/interceptor-error ctx)
+                    (:rf/skip-handler? ctx)
+                    (contains? ignore (first event)))
+        (core/journal! (model/journal-entry event (model/trace-id-provenance trace-id) payloads?))))
+    ctx))
+
+(defn observe-events!
+  "L4 Boundary: register the interceptor :autonomous.re-frame/journal,
+   which journals every event of a frame that names it with its origin
+   (:agent or :app). Answers its id. opts as
+   autonomous.re-frame/observe-events!: :payloads? (default false) and
+   :ignore, a set of event ids. Calling it again replaces the interceptor
+   (re-frame2 re-resolves the reference at the next dispatch).
+
+   re-frame2 has no global interceptors. An interceptor runs only for a
+   frame whose config names it, so the app adds one line to its frame:
+
+     (rf/make-frame {:id :app/main
+                     :interceptors [:autonomous.re-frame/journal]})
+
+   Call observe-events! first: re-frame2 checks a frame's references when
+   it is made. Nothing installs it from outside the frame.
+
+   Provenance: an agent's dispatch carries its actor in the envelope's
+   :trace-id (see envelope-opts), which re-frame2 hands on to every event
+   the dispatch cascades into, :fx :dispatch and :dispatch-later
+   included. So the event and every child it dispatches are journaled with
+   :origin :agent, the agent's :actor and a :trace-id shared by the whole
+   cascade. There is no :cause: re-frame2 does not show an interceptor the
+   parent event. The envelope's :origin is not used here: re-frame2
+   stages :source and :trace-id as coeffects but not :origin
+   (implementation/core/src/re_frame/router.cljc, assemble-initial-ctx,
+   lines 862-882 at the pinned sha 3d443d4). An event the app dispatches
+   itself is journaled :origin :app, and so are its children.
+
+   When: in the :after pass, before re-frame2 commits :db and walks :fx;
+   an event whose chain throws is not journaled."
+  ([] (observe-events! {}))
+  ([{:keys [payloads? ignore]}]
+   (rf/reg-interceptor journal-interceptor-id
+                       {:doc "Journal each event of this frame for agents (autonomous)."}
+                       {:after (journal-after (boolean payloads?) (set ignore))})
+   journal-interceptor-id))
