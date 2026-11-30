@@ -1,5 +1,7 @@
 (ns todo.model
-  "An ordinary re-frame todo app. Nothing here knows about agents."
+  "An ordinary re-frame todo app. Nothing here knows about agents, except
+   that :todo/remove returns an :autonomous/journal effect, which is plain
+   data like any other effect."
   (:require [re-frame.core :as rf]))
 
 (def initial-db {:todos {} :next-id 1 :filter :all})
@@ -16,8 +18,14 @@
 (rf/reg-event-db :todo/toggle
   (fn [db [_ id]] (update-in db [:todos id :done?] not)))
 
-(rf/reg-event-db :todo/remove
-  (fn [db [_ id]] (update db :todos dissoc id)))
+;; Removing a todo tells whoever reads the app's journal (an agent) what
+;; went, through the :autonomous/journal effect that autonomous.re-frame
+;; registers when it loads. The handler stays pure: it only returns data.
+(rf/reg-event-fx :todo/remove
+  (fn [{:keys [db]} [_ id]]
+    (let [todo (get-in db [:todos id])]
+      (cond-> {:db (update db :todos dissoc id)}
+        todo (assoc :fx [[:autonomous/journal {:kind :todo/removed :id id :text (:text todo)}]])))))
 
 (rf/reg-event-db :todo/set-filter
   (fn [db [_ f]] (assoc db :filter f)))

@@ -10,8 +10,13 @@
               redacted paths replaced.
    Origin     who caused an event: :agent (dispatched through a tool, the
               actor rides on the event's metadata) or :app (the human, a
-              timer, a server push)."
-  (:require [autonomous.domain.wire :as wire]))
+              timer, a server push).
+   JournalEffect  the value of an :autonomous/journal effect: one journal
+              entry (a map with a keyword :kind) or a sequence of them.
+   Actor      who dispatched an event, the :autonomous/actor coeffect; nil
+              for the app itself."
+  (:require [autonomous.domain.answer :as answer]
+            [autonomous.domain.wire :as wire]))
 
 (def redacted "<redacted>")
 
@@ -60,6 +65,51 @@
   "L3 Promote: `event` carrying the actor of `grant`; see `with-actor`."
   [event grant]
   (with-actor event (:actor grant)))
+
+(defn actor-of
+  "L3 Promote: the actor that dispatched `event`, read from its metadata;
+   nil for an event the app itself dispatched. The value of the
+   :autonomous/actor coeffect on re-frame 1."
+  [event]
+  (:autonomous/actor (meta event)))
+
+;; =============================================================================
+;; The :autonomous/journal effect: what an event handler tells the agent
+;; =============================================================================
+
+(defn- shape-of
+  "What kind of value `v` is, in words, without showing the value itself
+   (it may carry what the human typed)."
+  [v]
+  (cond (nil? v)        "nil"
+        (map? v)        (if (contains? v :kind)
+                          (str "a map whose :kind is not a keyword")
+                          "a map without :kind")
+        (string? v)     "a string"
+        (keyword? v)    "a keyword"
+        (number? v)     "a number"
+        :else           "a value that is not a map"))
+
+(defn journal-effect
+  "L3 Promote: the journal entry one :autonomous/journal effect value asks
+   for, as an Answer. Ok of the entry when `value` is a map with a keyword
+   :kind; otherwise a :re-frame/invalid-journal-entry refusal that says
+   what was wrong without repeating the value."
+  [value]
+  (if (and (map? value) (keyword? (:kind value)))
+    (answer/ok value)
+    (answer/refusal :re-frame/invalid-journal-entry
+                    (str "the :autonomous/journal effect needs a map with a keyword :kind, got "
+                         (shape-of value)))))
+
+(defn journal-effects
+  "L3 Promote: one Answer per entry the :autonomous/journal effect value
+   `value` asks for. A sequential value (a vector or list of entries)
+   journals each of its elements; anything else is one entry."
+  [value]
+  (if (sequential? value)
+    (mapv journal-effect value)
+    [(journal-effect value)]))
 
 ;; =============================================================================
 ;; Tracing: what an event span records, and how its children find it

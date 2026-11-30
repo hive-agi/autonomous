@@ -55,7 +55,15 @@
                       its handler failed
      :read-sub        (fn [query ReadOpts]) one read of a subscription
      :app-db          (fn [ReadOpts]) the app-db value
-     :check-frame     (fn [frame]) throw unless frame can be used now"
+     :check-frame     (fn [frame]) throw unless frame can be used now
+     :reg-fx          (fn [id handler]) register effect `id`; `handler` is
+                      (fn [ctx value]), the re-frame2 shape, with ctx a map
+                      that may carry :frame and :event. A Host whose
+                      re-frame calls effect handlers with the value alone
+                      adapts it
+     :provide-actor!  (fn []) make the :autonomous/actor coeffect available,
+                      by whatever means this re-frame has (see the adapter
+                      namespace for how a handler asks for it)"
   [:map
    [:capabilities [:set keyword?]]
    [:registered? fn?]
@@ -63,7 +71,9 @@
    [:dispatch-sync fn?]
    [:read-sub fn?]
    [:app-db fn?]
-   [:check-frame fn?]])
+   [:check-frame fn?]
+   [:reg-fx fn?]
+   [:provide-actor! fn?]])
 
 (defn checked-host
   "L3 Promote: `host` when it satisfies `Host`, else throw naming what is
@@ -240,3 +250,30 @@
                               :read (fn [_] (model/db-view ((:app-db host) {:frame (usable-frame host frame)})
                                                            paths redact))}
                        scopes (assoc :scopes scopes))))
+
+;; =============================================================================
+;; Pillars: the :autonomous/journal effect and the :autonomous/actor coeffect
+;; =============================================================================
+
+(defn journal-fx
+  "L4 Boundary: the :autonomous/journal effect handler, in the binary
+   (fn [ctx value]) shape. Each entry model/journal-effects accepts is
+   appended to the journal agents read; each refusal goes to `warn!`
+   (fn [message]), and nothing is journaled for it. `ctx` is unused: an
+   entry says what happened in the app, not which event said it."
+  [warn!]
+  (fn [_ctx value]
+    (doseq [a (model/journal-effects value)]
+      (if (answer/ok? a)
+        (core/journal! (:ok a))
+        (warn! (get-in a [:error :message]))))))
+
+(defn install-pillars!
+  "L4 Boundary: register the :autonomous/journal effect and provide the
+   :autonomous/actor coeffect through `host`'s ports. `warn!` (fn [message])
+   reports an effect value that is not a journal entry. Registering again
+   replaces both, so it is safe on hot reload."
+  [host warn!]
+  ((:reg-fx host) :autonomous/journal (journal-fx warn!))
+  ((:provide-actor! host))
+  nil)

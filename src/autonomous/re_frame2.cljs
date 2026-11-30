@@ -125,7 +125,7 @@
   [{:keys [frame actor fx-overrides]}]
   (cond-> {}
     frame        (assoc :frame frame)
-    actor        (assoc :origin actor)
+    actor        (assoc :origin actor :rf.cofx {:autonomous/actor actor})
     fx-overrides (assoc :fx-overrides fx-overrides)))
 
 (defn- with-actor
@@ -133,6 +133,27 @@
    metadata, as on re-frame 1, for code that reads it there."
   [event {:keys [actor]}]
   (model/with-actor event actor))
+
+(defn- provide-actor!
+  "L4 Boundary: register :autonomous/actor as a recordable re-frame2
+   coeffect. A handler asks for it with {:rf.cofx/requires
+   [:autonomous/actor]} in its registration metadata and reads it flat
+   from its coeffects under :autonomous/actor. An agent's dispatch supplies
+   it through the envelope's :rf.cofx; for a dispatch without one the
+   generator answers nil, the app itself, and re-frame2 records that nil so
+   a replay sees the same value. It is NOT handed on to events the event
+   dispatches: each child is a new causal token. Read the envelope's
+   :origin (inherited by children) for provenance through a cascade.
+
+   Not `:provided? true`: re-frame2 refuses a provided fact that a
+   dispatch did not supply with :rf.error/missing-required-cofx, which
+   would make every handler that asks for the actor fail when the human
+   dispatches it."
+  []
+  (rf/reg-cofx :autonomous/actor
+               {:recordable? true
+                :doc "Who dispatched this event: the agent's actor, or nil for the app itself."}
+               (fn [] nil)))
 
 (defn- dispatch-sync-or-throw!
   "dispatch-sync `event` (in `frame` when given) and throw the first error
@@ -178,7 +199,23 @@
    :read-sub      (fn [query {:keys [frame]}]
                     (if frame (rf/subscribe-once query {:frame frame}) (rf/subscribe-once query)))
    :app-db        (fn [{:keys [frame]}] (rf/app-db-value (or frame (rf/current-frame-id))))
-   :check-frame   check-frame!})
+   :check-frame   check-frame!
+   :reg-fx        (fn [id handler] (rf/reg-fx id handler))
+   :provide-actor! provide-actor!})
+
+(defn install-pillars!
+  "L4 Boundary: register the :autonomous/journal effect and the
+   :autonomous/actor coeffect in re-frame2's registrar. Loading this
+   namespace already did; call it again after something cleared the
+   registrar (a test fixture that resets the runtime)."
+  []
+  (kernel/install-pillars! host #(js/console.warn "autonomous.re-frame2:" %)))
+
+;; Registered when this namespace loads, as on re-frame 1: requiring
+;; autonomous.re-frame2 is enough for an event handler to return
+;; [:autonomous/journal entry] in its :fx and to declare
+;; {:rf.cofx/requires [:autonomous/actor]}.
+(install-pillars!)
 
 (def ^:private adapters
   (kernel/adapters host {:source-kind :autonomous.re-frame2/declarations
