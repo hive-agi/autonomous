@@ -123,9 +123,9 @@
      (reply session id (p/tool-result answer version)))))
 
 (defmethod handle-method "initialize" [srv session {:keys [id params]}]
-  (let [version (p/negotiate (:protocolVersion params))
-        session (assoc session :protocolVersion version)]
-    (reply session id (p/initialize-result version (:app (app-surface srv session)) version))))
+  (let [protocol (p/negotiate (:protocolVersion params))
+        session  (assoc session :protocolVersion protocol)]
+    (reply session id (p/initialize-result protocol (:app (app-surface srv session)) version))))
 
 (defmethod handle-method "ping" [_ session {:keys [id]}]
   (reply session id {}))

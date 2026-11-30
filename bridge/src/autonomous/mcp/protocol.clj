@@ -106,38 +106,41 @@
 (defn- ok-result
   "L1 Promote: CallToolResult of Ok value `v`; structuredContent must be
    an object, so a value that is not a map is carried as {:result v}."
-  [v]
-  {:content (text-content (json/write v)) :structuredContent (if (map? v) v {:result v})})
+  ([v] (ok-result (first supported-versions) v))
+  ([version v]
+   (results/call-tool-result version (text-content (json/write v))
+                             {:structured (if (map? v) v {:result v})})))
 
 (defn- pending-result
   "L1 Promote: CallToolResult telling the agent how to collect Pending `id`."
-  [id]
-  {:content (text-content (str "still running; collect the result with autonomous_poll id=" id))
-   :structuredContent {:pending id}})
+  ([id] (pending-result (first supported-versions) id))
+  ([version id]
+   (results/call-tool-result
+    version
+    (text-content (str "still running; collect the result with autonomous_poll id=" id))
+    {:structured {:pending id}})))
+
+(defn- work-state
+  "L1 Promote: the propolis work state of Answer `a`."
+  [a]
+  (cond
+    (answer/ok? a)      :completed
+    (answer/pending? a) :working
+    (answer/refused? a) :rejected
+    :else               :failed))
 
 (defn tool-result
-  "L1 Promote: MCP CallToolResult of Answer `a`, one per variant and revision."
+  "L1 Promote: MCP CallToolResult of Answer `a` in protocol `version`
+   (the newest by default), one per variant. The bridge does not speak MCP
+   tasks, so a Pending answer has no MCP outcome of its own and is answered
+   as a result carrying the handle autonomous_poll collects."
   ([a] (tool-result a (first supported-versions)))
   ([a version]
-   (let [outcome (cond
-                   (answer/ok? a) :completed
-                   (answer/pending? a) :working
-                   (answer/refused? a) :rejected
-                   :else :failed)
-         mapped (lifecycle/work-state->mcp-outcome outcome version false)
-         value (if (answer/ok? a) (:ok a) (:error a))
-         content (text-content (json/write value))]
-     (case mapped
-       :complete (results/call-tool-result version content
-                                           {:structured (if (map? value) value {:result value})})
-       :tool-error (results/call-tool-result version content {:error? true})
-       :task (results/call-tool-result version content
-                                       {:structured (if (map? value) value {:result value})})
-       (if (answer/pending? a)
-         (results/call-tool-result version
-                                   (text-content (str "still running; collect the result with autonomous_poll id=" (:pending a)))
-                                   {:structured {:pending (:pending a)}})
-         (results/call-tool-result version content {:error? true}))))))
+   (case (lifecycle/work-state->mcp-outcome (work-state a) version false)
+     :complete   (ok-result version (:ok a))
+     :tool-error (results/call-tool-result version (text-content (json/write (:error a)))
+                                           {:error? true})
+     (pending-result version (:pending a)))))
 
 (defn resource-contents
   "L1 Promote: MCP ReadResourceResult of Answer `a` for `uri`."
