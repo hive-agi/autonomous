@@ -34,6 +34,7 @@
             [autonomous.re-frame.kernel :as kernel]
             [autonomous.re-frame.model :as model]
             [autonomous.re-frame.trace :as rf-trace]
+            [autonomous.runtime.invoke :as invoke]
             [autonomous.spi :as spi]
             [autonomous.trace.browser :as browser]
             [re-frame.core :as rf]
@@ -70,18 +71,47 @@
   (let [ev (model/with-actor event actor)]
     (if fx-overrides (rf/dispatch-with ev fx-overrides) (rf/dispatch ev))))
 
+(defn- probe-interceptor
+  "L4 Boundary: a global interceptor whose :after puts into `captured` the
+   :effects of the event carrying `token` on its metadata, as the handler
+   returned them, before re-frame's do-fx applies any."
+  [token captured]
+  (rf/->interceptor
+   :id ::probe
+   :after (fn [ctx]
+            (let [event (or (rf/get-coeffect ctx :original-event) (rf/get-coeffect ctx :event))]
+              (when (= token (::probe (meta event)))
+                (reset! captured (or (:effects ctx) {}))))
+            ctx)))
+
+(defn- probe!
+  "L4 Boundary: run `event` now with `overrides` and answer the effects map
+   its handler returned. The effects are caught by a one-shot global
+   interceptor (`probe-interceptor`), registered for this call and
+   removed after it, so re-frame's tracing is not needed."
+  [event overrides]
+  (let [token    (str (random-uuid))
+        captured (atom nil)]
+    (rf/reg-global-interceptor (probe-interceptor token captured))
+    (try
+      (rf/dispatch-sync-with (vary-meta event assoc ::probe token) overrides)
+      (finally (rf/clear-global-interceptor ::probe)))
+    (or @captured {})))
+
 (defn- dispatch-sync!
   "L4 Boundary: run `event` now with the calling actor on its metadata.
    With :fx-overrides its effects are overridden (dispatch-sync-with). With
    :settle it answers re-frame's dispatch-and-settle promise, which
    resolves once the events it dispatched have run too; :settle may be a
-   map of dispatch-and-settle's :timeout-ms and :settle-window-ms."
-  [event {:keys [actor fx-overrides settle]}]
+   map of dispatch-and-settle's :timeout-ms and :settle-window-ms. With
+   :probe it answers the effects map the handler returned (`probe!`)."
+  [event {:keys [actor fx-overrides settle probe]}]
   (let [ev (model/with-actor event actor)]
     (cond
-      settle       (rf/dispatch-and-settle ev (cond-> (if (map? settle) settle {})
-                                                fx-overrides (assoc :overrides fx-overrides)))
-      fx-overrides (rf/dispatch-sync-with ev fx-overrides)
+      probe        (probe! ev fx-overrides)
+      settle       (tooling/dispatch-and-settle ev (cond-> (if (map? settle) settle {})
+                                                     fx-overrides (assoc :overrides fx-overrides)))
+      fx-overrides (tooling/dispatch-sync-with ev fx-overrides)
       :else        (rf/dispatch-sync ev))))
 
 (defn- reg-fx!
@@ -109,7 +139,8 @@
 (def host
   "The kernel Host for re-frame 1: one global app-db, no frames. The actor
    rides on the event's metadata."
-  {:capabilities   #{:fx-overrides :settle}
+  {:capabilities   #{:fx-overrides :settle :probe}
+   :adapter        :autonomous.re-frame
    :registered?    (fn [kind id _frame] (registered? kind id))
    :dispatch       dispatch!
    :dispatch-sync  dispatch-sync!
@@ -171,6 +202,13 @@
      :result       (fn [db args] value) answered after the dispatch, or
      :result-sub   query vector (or (fn [args] query)) to deref after, or
      :result-path  app-db path to read after
+     :settle       true or {:timeout-ms :settle-window-ms}: answer only once
+                   the events this event dispatches have run too
+                   (re-frame's dispatch-and-settle); the call is Pending
+                   until then, and a cascade that does not settle in time
+                   is refused :re-frame/settle-timeout. Not with :async?
+     :stub-fx      set of fx ids replaced by a no-op for this tool's
+                   dispatches and the events they dispatch (dispatch-with)
    Answers the MCP tool name."
   [event-id spec]
   (kernel/reg-event-tool host :re-frame/event event-id spec))
@@ -261,9 +299,21 @@
 
 (defn install-dev-tools!
   "Register generic, :admin-scoped tools for development: dispatch any
-   event, read any app-db path, list registered handlers. Never install in
-   production; an :admin grant is required to see or call them."
+   event, dry-run one (:re-frame/probe), read any app-db path, list
+   registered handlers. Never install in production; an :admin grant is
+   required to see or call them."
   []
+  (core/reg-tool :re-frame/probe
+                 {:description (str "Dry-run a re-frame event, given as EDN text: app-db is untouched, no event it "
+                                    "dispatches runs, and the fx ids in stub-fx (EDN, e.g. \"[:http-xhrio]\") are "
+                                    "not run. Answers the effect ids and the dispatched event ids the event asked "
+                                    "for. Other effects still run. Development only.")
+                  :scopes [:admin]
+                  :input [:map [:event :string] [:stub-fx {:optional true} :string]]
+                  :handler (fn [{:keys [event stub-fx]} grant]
+                             (invoke/return-answer
+                              (kernel/probe host (wire/read-edn event)
+                                            (set (when stub-fx (wire/read-edn stub-fx))) grant)))})
   (core/reg-tool :re-frame/dispatch
                  {:description "Dispatch any re-frame event, given as EDN text, e.g. \"[:todo/add \\\"milk\\\"]\". Development only."
                   :scopes [:admin]

@@ -206,8 +206,19 @@
   "The kernel Host for re-frame2. The actor rides on the dispatch
    envelope's :origin, which re-frame2 hands on to every event the
    dispatched event dispatches, and on the event's metadata as on
-   re-frame 1."
+   re-frame 1.
+
+   Capabilities: :frames; :fx-overrides, the envelope's :fx-overrides,
+   which re-frame2 hands on to the cascade (an event tool's :stub-fx);
+   :settle, satisfied by re-frame2's dispatch-sync, which returns once the
+   SYNCHRONOUS cascade has drained, so an event tool's :settle waits for
+   :fx :dispatch children but not for timers, HTTP replies or
+   :dispatch-later, and its :timeout-ms and :settle-window-ms have
+   nothing to wait for. No :probe: re-frame2's :db is not an fx and cannot
+   be stubbed, so the :re-frame/probe dry run is refused with
+   :re-frame/unsupported."
   {:capabilities  #{:frames :fx-overrides :settle}
+   :adapter       :autonomous.re-frame2
    :registered?   registered?
    :dispatch      (fn [event opts] (rf/dispatch (with-actor event opts) (dispatch-envelope opts)))
    :dispatch-sync dispatch-sync-or-throw!
@@ -271,6 +282,13 @@
    autonomous.re-frame/expose-db!, plus :frame."
   ([] (expose-db! {}))
   ([opts] (kernel/expose-db! host opts)))
+
+(defn probe
+  "The :re-frame/probe dry run of autonomous.re-frame, which re-frame2
+   cannot do (its :db is not an fx and cannot be stubbed): always the
+   :re-frame/unsupported refusal naming the option and this adapter."
+  [event stub-fx grant]
+  (kernel/probe host event stub-fx grant))
 
 (def journal-interceptor-id
   "The id of the interceptor `observe-events!` registers, the reference an
