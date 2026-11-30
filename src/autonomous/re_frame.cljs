@@ -35,8 +35,13 @@
             [autonomous.spi :as spi]
             [autonomous.trace.browser :as browser]
             [re-frame.core :as rf]
+            ;; re-frame.db/app-db is not re-exported by re-frame.tooling; the Host reads the app-db value.
             [re-frame.db :as rf-db]
+            ;; re-frame.loggers/console is re-frame's documented console; the journal effect warns through it.
+            [re-frame.loggers :as loggers]
+            ;; tooling exports kind->id->handler but not registrar/get-handler used by registered?.
             [re-frame.registrar :as registrar]
+            [re-frame.tooling :as tooling]
             [reagent.ratom :as ratom]))
 
 (defn- registered? [kind id]
@@ -54,15 +59,77 @@
     (try @r
          (finally (ratom/dispose! r)))))
 
+(defn- dispatch!
+  "L4 Boundary: enqueue `event` with the calling actor on its metadata, its
+   effects overridden when opts carry :fx-overrides (re-frame's
+   dispatch-with, which hands the overrides on to the events it
+   dispatches)."
+  [event {:keys [actor fx-overrides]}]
+  (let [ev (model/with-actor event actor)]
+    (if fx-overrides (rf/dispatch-with ev fx-overrides) (rf/dispatch ev))))
+
+(defn- dispatch-sync!
+  "L4 Boundary: run `event` now with the calling actor on its metadata.
+   With :fx-overrides its effects are overridden (dispatch-sync-with). With
+   :settle it answers re-frame's dispatch-and-settle promise, which
+   resolves once the events it dispatched have run too; :settle may be a
+   map of dispatch-and-settle's :timeout-ms and :settle-window-ms."
+  [event {:keys [actor fx-overrides settle]}]
+  (let [ev (model/with-actor event actor)]
+    (cond
+      settle       (rf/dispatch-and-settle ev (cond-> (if (map? settle) settle {})
+                                                fx-overrides (assoc :overrides fx-overrides)))
+      fx-overrides (rf/dispatch-sync-with ev fx-overrides)
+      :else        (rf/dispatch-sync ev))))
+
+(defn- reg-fx!
+  "L4 Boundary: register effect `id` whose `handler` takes (ctx value).
+   re-frame 1 calls an effect handler with the value alone, so the handler
+   gets an empty ctx: re-frame 1 does not tell an effect which event
+   asked for it."
+  [id handler]
+  (rf/reg-fx id (fn [value] (handler {} value))))
+
+(defn- provide-actor!
+  "L4 Boundary: register the :autonomous/actor coeffect. A handler asks for
+   it with (rf/inject-cofx :autonomous/actor) in its interceptor chain and
+   finds the calling actor under :autonomous/actor in its coeffects, nil
+   for an event the app dispatched itself. It reads :original-event, so
+   trim-v and unwrap earlier in the chain do not hide the actor. Events
+   that this event dispatches do not carry the actor on re-frame 1."
+  []
+  (rf/reg-cofx :autonomous/actor
+               (fn [coeffects]
+                 (assoc coeffects :autonomous/actor
+                        (model/actor-of (or (:original-event coeffects) (:event coeffects)))))))
+
 (def host
-  "The kernel Host for re-frame 1: one global app-db, no frames."
-  {:frames?       false
-   :registered?   (fn [kind id _frame] (registered? kind id))
-   :dispatch      (fn [event _frame] (rf/dispatch event))
-   :dispatch-sync (fn [event _frame] (rf/dispatch-sync event))
-   :read-sub      (fn [query _frame] (read-sub query))
-   :app-db        (fn [_frame] @rf-db/app-db)
-   :check-frame   (fn [frame] (kernel/checked-frame! {:frames? false} frame))})
+  "The kernel Host for re-frame 1: one global app-db, no frames. The actor
+   rides on the event's metadata."
+  {:capabilities   #{:fx-overrides :settle}
+   :registered?    (fn [kind id _frame] (registered? kind id))
+   :dispatch       dispatch!
+   :dispatch-sync  dispatch-sync!
+   :read-sub       (fn [query _opts] (read-sub query))
+   :app-db         (fn [_opts] @rf-db/app-db)
+   :check-frame    (fn [frame] (kernel/checked-frame! {:capabilities #{}} frame))
+   :reg-fx         reg-fx!
+   :provide-actor! provide-actor!})
+
+(defn install-pillars!
+  "L4 Boundary: register the :autonomous/journal effect and the
+   :autonomous/actor coeffect with re-frame. Loading this namespace already
+   did; call it again after something cleared re-frame's registrar. An
+   :autonomous/journal value that is not a journal entry is reported through
+   re-frame's console as a warning and journals nothing."
+  []
+  (kernel/install-pillars! host #(loggers/console :warn "autonomous.re-frame:" %)))
+
+;; Registered when this namespace loads, as day8.re-frame.http-fx registers
+;; :http-xhrio: requiring autonomous.re-frame is enough for an event handler
+;; to return [:autonomous/journal entry] in its :fx and to inject the
+;; :autonomous/actor coeffect.
+(install-pillars!)
 
 (def ^:private adapters
   (kernel/adapters host {:source-kind :autonomous.re-frame/declarations
@@ -168,7 +235,7 @@
                   :handler (fn [{:keys [event]} grant]
                              (let [ev (wire/read-edn event)]
                                (when-not (registered? :event (first ev)) (refuse-unregistered :event (first ev)))
-                               (rf/dispatch-sync (model/tag-event ev grant))
+                               (dispatch-sync! ev {:actor (:actor grant)})
                                {:dispatched ev}))})
   (core/reg-tool :re-frame/db
                  {:description "Read app-db at an EDN path, e.g. \"[:todos]\"; omit path for all of it. Development only."
@@ -182,5 +249,5 @@
                   :scopes [:admin]
                   :read-only? true
                   :handler (fn [_ _]
-                             {:events (vec (sort (map str (keys (get @registrar/kind->id->handler :event)))))
-                              :subs   (vec (sort (map str (keys (get @registrar/kind->id->handler :sub)))))})}))
+                             {:events (vec (sort (map str (keys (get @tooling/kind->id->handler :event)))))
+                              :subs   (vec (sort (map str (keys (get @tooling/kind->id->handler :sub)))))})}))
