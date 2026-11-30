@@ -58,7 +58,6 @@
 (defonce ^:private !compat-child-meta (atom nil))
 (defonce ^:private !compat-enabled? (atom false))
 
-(set! re-frame.trace/trace-enabled? true)
 (defonce ^:private !compat-base-effects (atom 0))
 (defonce ^:private !compat-overrides (atom 0))
 
@@ -72,28 +71,59 @@
                    (reset! !compat-child-meta (meta (:event cofx)))
                    {::compat-effect :child}))
 
-(deftest router-dispatch-wrapper-preserves-re-frame-cascade-metadata
-  (async done
-    (when-not @!compat-enabled?
-      (reset! !compat-enabled? true)
-      (trace/enable!))
-    (reset! !compat-child-meta nil)
-    (reset! !compat-base-effects 0)
-    (reset! !compat-overrides 0)
+(defn- re-frame-tracing-on!
+  "Turn re-frame's own tracing on and answer a function that puts the
+   previous value back. Calling that function twice restores once."
+  []
+  (let [before    re-frame.trace/trace-enabled?
+        restored? (atom false)]
+    (set! re-frame.trace/trace-enabled? true)
+    (fn []
+      (when (compare-and-set! restored? false true)
+        (set! re-frame.trace/trace-enabled? before)))))
+
+(defn- run-compat-cascade!
+  "Dispatch ::compat-parent with its effect overridden, wait for the
+   cascaded child, run `check` on the child's metadata, then `finish!`.
+   `finish!` runs on every path: a throw while dispatching or while
+   checking still reaches it."
+  [check finish!]
+  (when-not @!compat-enabled?
+    (reset! !compat-enabled? true)
+    (trace/enable!))
+  (reset! !compat-child-meta nil)
+  (reset! !compat-base-effects 0)
+  (reset! !compat-overrides 0)
+  (try
     (rf/dispatch-with [::compat-parent]
                       {::compat-effect (fn [_] (swap! !compat-overrides inc))})
-    (js/setTimeout
-     (fn []
-       (let [m @!compat-child-meta]
+    (js/setTimeout (fn [] (try (check @!compat-child-meta) (finally (finish!)))) 50)
+    (catch :default e
+      (is (nil? e) "dispatching the compat cascade threw")
+      (finish!))))
+
+(defn- overrides-were-inherited [m]
+  (is (contains? (:re-frame/fx-overrides m) ::compat-effect)
+      "dispatch-with overrides are inherited by the child event")
+  (is (= 2 @!compat-overrides)
+      "the override handles the parent effect and its cascaded child's effect")
+  (is (zero? @!compat-base-effects) "the original fx handler is not called"))
+
+(deftest router-dispatch-wrapper-preserves-re-frame-cascade-metadata
+  (async done
+    (let [restore! (re-frame-tracing-on!)]
+      (run-compat-cascade!
+       (fn [m]
          (is (some? (:re-frame/parent-dispatch-id m))
-             "re-frame's dispatch correlation metadata reaches a cascaded event")
-         (is (contains? (:re-frame/fx-overrides m) ::compat-effect)
-             "dispatch-with overrides are inherited by the child event")
-         (is (= 2 @!compat-overrides)
-             "the override handles the parent effect and its cascaded child's effect")
-         (is (zero? @!compat-base-effects) "the original fx handler is not called"))
-       (done))
-     50)))
+             "with re-frame tracing on, the dispatch correlation reaches a cascaded event")
+         (overrides-were-inherited m))
+       (fn [] (restore!) (done))))))
+
+(deftest router-dispatch-wrapper-keeps-fx-overrides-with-re-frame-tracing-off
+  (async done
+    (is (not (re-frame.trace/is-trace-enabled?))
+        "re-frame tracing is off, the production path, and no earlier test left it on")
+    (run-compat-cascade! overrides-were-inherited done)))
 
 (deftest a-throwing-event-ends-its-span-as-an-error
   (try (rf/dispatch-sync [::boom]) (catch :default _ nil))
