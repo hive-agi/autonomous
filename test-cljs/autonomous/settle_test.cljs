@@ -24,7 +24,7 @@
                        (is (some? settled) "the call settled before the deadline")
                        (is (= [] @torn) "every state that holds the settled answer holds its entry too")
                        (when settled
-                         (is (= {:ok {:done true}} (a/rpc {:op :poll :id (:id settled)})))
+                         (is (= {:ok {:done true}} (a/rpc {:op :poll :id (:id settled) :actor "agent"})))
                          (is (some? (settled-of (:id settled) (:entries settled)))))
                        (done)))
           id       (:pending (a/rpc {:op :call :tool "slow" :actor "agent" :scopes [:write]}))]
