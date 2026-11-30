@@ -5,6 +5,7 @@
             [autonomous.domain.schema :as s]
             [autonomous.runtime.invoke :as invoke]
             [autonomous.surface :as surface]
+            [autonomous.thenable :as thenable]
             [malli.core :as m]
             [malli.error :as me])
   #?(:cljs (:require-macros [autonomous.domain.answer :as answer])))
@@ -94,16 +95,31 @@
                 #(try (host tool input grant)
                       (catch #?(:clj Throwable :cljs :default) e (answer/from-exception e)))))
 
+(defn- decoded
+  "L3 Pipeline: the complete Answer of host Answer `hosted` decoded by
+   `codec`: the Ok output through decode-result, a refusal unchanged."
+  [codec tool hosted]
+  (invoke/return-answer (answer/bind hosted #(decode-result codec tool %))))
+
 (defn codec->invoke
   "L3 Pipeline: build an invoke-kind method from a Codec. The only effect
-   is the host port, supplied here or on each tool under :host/invoke."
+   is the host port, supplied here or on each tool under :host/invoke.
+   A host port that answers Ok of a thenable (work still running) makes
+   the method answer a thenable too: what the thenable resolves to must
+   be an Ok or a refusal, and is decoded once it is there, so
+   autonomous.runtime.invoke/settle parks the call as Pending."
   ([codec] (codec->invoke codec mounted-invoke))
   ([codec host]
    (fn [tool args grant]
-     (invoke/return-answer
-      (answer/let-answer [input (encode-call codec tool args)
-                          output (host-answer host tool input grant)]
-        (decode-result codec tool output))))))
+     (let [hosted (answer/let-answer [input (encode-call codec tool args)]
+                    (host-answer host tool input grant))]
+       (if (and (answer/ok? hosted) (thenable/thenable? (:ok hosted)))
+         (thenable/chain (:ok hosted)
+                         (fn [a]
+                           (decoded codec tool
+                                    (guard-answer :adapter/host "host port must settle to Ok or a refusal"
+                                                  [:or s/Ok s/Refusal] (constantly a)))))
+         (decoded codec tool hosted))))))
 
 (defn- source-method
   "L3 boundary: run a Source and require an Answer containing a Surface."
