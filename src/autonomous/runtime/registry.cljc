@@ -388,12 +388,13 @@
     (settle-with! id a (constantly entry))))
 
 (defn take-settled!
-  "Answer for parked `id`: the settled answer (removed once taken), Pending
-   while it runs, or an :unknown-pending refusal."
+  "Answer for parked `id`: the settled answer (removed in the swap that finds it, so
+   one concurrent taker gets it), Pending while it runs, or an :unknown-pending refusal."
   [id]
-  (let [e (get-in @(state-ref) [:pending id])]
+  (let [settled? #(= :settled (get-in % [:pending id :status]))
+        [before] (swap-vals! (state-ref) #(cond-> % (settled? %) (update :pending dissoc id)))
+        e        (get-in before [:pending id])]
     (case (:status e)
       nil      (answer/refusal :unknown-pending (str "no pending result " id " (expired or already collected)"))
       :pending (answer/pending id)
-      (do (swap! (state-ref) update :pending dissoc id)
-          (:answer e)))))
+      (:answer e))))
