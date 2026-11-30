@@ -67,8 +67,7 @@
             initialize-result (protocol/initialize-result revision
                                                           {:name "records" :description "Record API"}
                                                           "0.2.3")
-            list-result (results/list-tools-result revision
-                                                   (mapv protocol/->mcp-tool [sample-tool]))]
+            list-result (project-list-tools [sample-tool])]
         (is (valid-for-revision? :call-tool-result revision tool-result))
         (is (valid-for-revision? :read-resource-result revision resource-result))
         (is (valid-for-revision? :initialize-result revision initialize-result))
