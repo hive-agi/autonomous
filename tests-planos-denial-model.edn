@@ -1,0 +1,4 @@
+#kaocha/v1
+{:tests [{:id :planos-denial-model
+          :test-paths ["test-planos-denial-model"]
+          :ns-patterns ["-test$"]}]}

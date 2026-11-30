@@ -1,0 +1,4 @@
+#kaocha/v1
+{:tests [{:id :cli
+          :test-paths ["bridge/test"]
+          :ns-patterns ["^autonomous[.]cli-test$"]}]}
