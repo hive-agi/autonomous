@@ -16,14 +16,16 @@
 
    Events run through re-frame (dispatch-sync by default), so interceptors,
    effects and the UI behave exactly as for a human. The calling actor rides
-   on the event's metadata; the observer journals each event with its
-   origin, so agents see what the human did and the human's tools (10x,
-   re-frisk) see what agents did.
+   on the event's metadata; the observer (a global interceptor) journals
+   each event with its origin and hands the actor on to the events it
+   dispatches, so agents see what the human did and the human's tools
+   (10x, re-frisk) see what agents did.
 
    For re-frame2, whose app-db lives per frame, use autonomous.re-frame2:
-   reg-event-tool, reg-sub-tool and expose-db!, with a :frame option. It
-   has no observe-events! or install-dev-tools! yet. This namespace has no
-   frames, so a :frame is refused here.
+   reg-event-tool, reg-sub-tool and expose-db!, with a :frame option, and
+   an observe-events! whose interceptor a frame names in its config. It has
+   no install-dev-tools! yet. This namespace has no frames, so a :frame is
+   refused here.
 
    Pure decisions live in autonomous.re-frame.model; the tool-building code
    both adapters share lives in autonomous.re-frame.kernel."
@@ -96,7 +98,8 @@
    finds the calling actor under :autonomous/actor in its coeffects, nil
    for an event the app dispatched itself. It reads :original-event, so
    trim-v and unwrap earlier in the chain do not hide the actor. Events
-   that this event dispatches do not carry the actor on re-frame 1."
+   that this event dispatches carry the actor too once `observe-events!`
+   is installed, whose interceptor hands it on; without it they do not."
   []
   (rf/reg-cofx :autonomous/actor
                (fn [coeffects]
@@ -186,22 +189,55 @@
   ([] (expose-db! {}))
   ([opts] (kernel/expose-db! host opts)))
 
-(defonce ^:private !observing? (atom false))
+(defn- journal-interceptor
+  "L4 Boundary: the global interceptor `observe-events!` registers. Its
+   :after journals the event (unless its id is in `ignore`) and tags every
+   event the handler dispatches with the event's actor and id, through
+   model/tag-origin, so the child's own entry keeps the provenance."
+  [payloads? ignore]
+  (rf/->interceptor
+   :id ::journal
+   :after (fn [ctx]
+            (let [event (or (rf/get-coeffect ctx :original-event) (rf/get-coeffect ctx :event))
+                  m     (meta event)]
+              (when-not (contains? ignore (first event))
+                (core/journal! (model/event-entry event m payloads?)))
+              (update ctx :effects model/map-dispatches
+                      #(model/tag-origin % (:autonomous/actor m) (first event)))))))
 
 (defn observe-events!
-  "Journal every re-frame event with its origin (:agent or :app).
+  "L4 Boundary: journal every re-frame event with its origin (:agent or
+   :app), through a global interceptor with id :autonomous.re-frame/journal.
    opts: :payloads? keep event arguments (default false: only the id),
    :ignore set of event ids not to journal (e.g. high-frequency ticks).
-   Calling it again (hot reload, a reinstall) replaces the observer."
+   re-frame keeps one global interceptor per id, so calling it again (hot
+   reload, a reinstall) replaces the observer in place.
+
+   Provenance through a cascade: an event the handler dispatches
+   (:dispatch, :dispatch-n, :dispatch-later and their :fx forms) carries
+   the parent's actor and, as :cause, the parent's event id, so an event
+   an agent's event dispatched is journaled with :origin :agent, the same
+   :actor and that :cause. A child the app's own event dispatches is
+   journaled :origin :app, with the :cause. An actor or a cause a child
+   already carries is never replaced, so this composes with
+   autonomous.re-frame.trace in either install order. It does not depend
+   on re-frame's tracing (re-frame 1 sets :re-frame/parent-dispatch-id
+   only when its tracing is on).
+
+   When: an event is journaled in the interceptor's :after, which runs
+   after the handler and before re-frame's do-fx applies its effects. So
+   its entry precedes the entries its own :autonomous/journal effect
+   writes, and an event whose effect handler later throws has already
+   been journaled. An event whose handler (or an earlier interceptor)
+   throws is not journaled: re-frame 1 runs no :after for it.
+
+   An event dispatched from an async callback (an :http-xhrio on-success,
+   a timer) has no parent being handled, so it is journaled :origin :app;
+   only autonomous.re-frame.trace, when installed, keeps such an event a
+   child of its cause, in the trace."
   ([] (observe-events! {}))
   ([{:keys [payloads? ignore]}]
-   (when @!observing? (rf/remove-post-event-callback ::journal))
-   (rf/add-post-event-callback
-    ::journal
-    (fn [event _queue]
-      (when-not (contains? (set ignore) (first event))
-        (core/journal! (model/event-entry event (meta event) payloads?)))))
-   (reset! !observing? true)
+   (rf/reg-global-interceptor (journal-interceptor (boolean payloads?) (set ignore)))
    nil))
 
 (defn install-tracing!

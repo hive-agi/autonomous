@@ -43,16 +43,71 @@
     (reduce (fn [m p] (if (= ::absent (get-in m p ::absent)) m (assoc-in m p redacted)))
             picked redact)))
 
+(defn journal-entry
+  "L3 Promote: the journal entry for re-frame `event`, built from plain
+   values the same way on both re-frame generations. `provenance` is a map,
+   every key optional:
+     :actor     who dispatched the event, or the cascade it belongs to;
+                nil is the app itself, and the entry says :origin :app
+     :cause     id of the event that dispatched this one (re-frame 1)
+     :trace-id  the correlation re-frame2 hands to every event of one
+                agent dispatch's cascade (re-frame2)
+   The payload is kept only when `payloads?` (it may carry what the human
+   typed)."
+  [event {:keys [actor cause trace-id]} payloads?]
+  (cond-> {:kind     :re-frame/event
+           :event-id (first event)
+           :origin   (if (some? actor) :agent :app)}
+    (some? actor)    (assoc :actor actor)
+    (some? cause)    (assoc :cause cause)
+    (some? trace-id) (assoc :trace-id trace-id)
+    payloads?        (assoc :payload (wire/->wire (vec (rest event))))))
+
 (defn event-entry
-  "Journal entry for re-frame `event` with metadata `m`. The payload is
-   kept only when `payloads?` (it may carry what the human typed)."
+  "L3 Promote: journal entry for re-frame `event` with metadata `m`: the
+   actor and the cause it carries there (see `tag-origin`), handed to
+   `journal-entry`. The payload is kept only when `payloads?`."
   [event m payloads?]
-  (let [actor (:autonomous/actor m)]
-    (cond-> {:kind     :re-frame/event
-             :event-id (first event)
-             :origin   (if actor :agent :app)}
-      actor     (assoc :actor actor)
-      payloads? (assoc :payload (wire/->wire (vec (rest event)))))))
+  (journal-entry event {:actor (:autonomous/actor m) :cause (:autonomous/cause m)} payloads?))
+
+(defn tag-origin
+  "L3 Promote: child `event`, dispatched while the event with id `cause`
+   was handled for `actor`, carrying both on its metadata, so the child's
+   own journal entry says who started the cascade and which event
+   dispatched it. An actor or a cause the child already carries is kept,
+   never overwritten; a nil `actor` (the app's own event) adds only the
+   cause. The event's value never changes, only its metadata."
+  [event actor cause]
+  (vary-meta event
+             (fn [m]
+               (cond-> (or m {})
+                 (and (some? actor) (nil? (:autonomous/actor m)))
+                 (assoc :autonomous/actor actor)
+                 (and (some? cause) (nil? (:autonomous/cause m)))
+                 (assoc :autonomous/cause cause)))))
+
+(defn agent-trace-id
+  "L3 Promote: the re-frame2 envelope :trace-id of an agent's dispatch:
+   the actor and `dispatch-id`, a correlation id unique to that dispatch.
+   re-frame2 hands the :trace-id on to every event the dispatch cascades
+   into and shows it to interceptors as a coeffect. The envelope's :origin
+   it hands on too is not shown to interceptors, so the actor rides here as
+   well."
+  [actor dispatch-id]
+  {:autonomous/actor actor :autonomous/dispatch dispatch-id})
+
+(defn trace-id-provenance
+  "L3 Promote: what a re-frame2 envelope :trace-id says about who caused an
+   event: {:actor :trace-id} from an `agent-trace-id`, {:trace-id t} for a
+   string or keyword trace id the app chose itself, {} for none."
+  [trace-id]
+  (cond
+    (map? trace-id)
+    (cond-> {}
+      (some? (:autonomous/actor trace-id))    (assoc :actor (:autonomous/actor trace-id))
+      (some? (:autonomous/dispatch trace-id)) (assoc :trace-id (:autonomous/dispatch trace-id)))
+    (or (string? trace-id) (keyword? trace-id)) {:trace-id trace-id}
+    :else {}))
 
 (defn with-actor
   "L3 Promote: `event` carrying `actor` on its metadata, so the event
@@ -115,10 +170,16 @@
 ;; Tracing: what an event span records, and how its children find it
 ;; =============================================================================
 
-(defn- dispatch-later-event [x] (if (map? x) (:event x) x))
-
-(defn- map-dispatch-later [f x]
-  (if (map? x) (update x :event #(when % (f %))) x))
+(defn- map-dispatch-later
+  "One :dispatch-later value with its event passed through `f`. re-frame 1
+   names the event :dispatch ({:ms 200 :dispatch [...]}, re-frame.fx); an
+   :event key is passed through `f` too, for code that writes it so."
+  [f x]
+  (if (map? x)
+    (cond-> x
+      (vector? (:dispatch x)) (update :dispatch f)
+      (vector? (:event x))    (update :event f))
+    x))
 
 (defn- map-fx-entry
   "One [:fx] entry with every event it dispatches passed through `f`."
