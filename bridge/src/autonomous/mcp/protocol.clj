@@ -2,7 +2,12 @@
   "MCP over JSON-RPC 2.0, as pure functions from Answers and Manifests to
    protocol messages. No transport, no state: stdio and HTTP share this."
   (:require [autonomous.domain.answer :as answer]
-            [autonomous.mcp.json :as json]))
+            [autonomous.mcp.json :as json]
+            [propolis.core.jsonrpc :as jsonrpc]
+            [propolis.core.errors :as errors]
+            [propolis.core.lifecycle :as lifecycle]
+            [propolis.mcp.revisions :as revisions]
+            [propolis.mcp.results :as results]))
 
 (def supported-versions
   "Newest first. A client asking for another version gets the newest."
@@ -12,28 +17,35 @@
   "L1 Promote: the protocol version to speak: `requested` when supported,
    else the newest."
   [requested]
-  (if (some #{requested} supported-versions) requested (first supported-versions)))
+  (revisions/negotiate supported-versions :initialize requested))
 
 (def error-codes
-  {:parse            -32700
-   :invalid-request  -32600
-   :method-not-found -32601
-   :invalid-params   -32602
-   :internal         -32603})
+  "The public legacy keywords mapped to propolis JSON-RPC error codes."
+  {:parse            (errors/code-of :jsonrpc/parse-error)
+   :invalid-request  (errors/code-of :jsonrpc/invalid-request)
+   :method-not-found (errors/code-of :jsonrpc/method-not-found)
+   :invalid-params   (errors/code-of :jsonrpc/invalid-params)
+   :internal         (errors/code-of :jsonrpc/internal-error)})
 
 (defn result
   "L1 Promote: the JSON-RPC success response to request `id`."
   [id r]
-  {:jsonrpc "2.0" :id id :result r})
+  (jsonrpc/result id r))
 
 (defn error
   "L1 Promote: the JSON-RPC error response to request `id`; `code-key`
    names an entry of error-codes, `data` is left out when nil."
   ([id code-key message] (error id code-key message nil))
   ([id code-key message data]
-   {:jsonrpc "2.0" :id id
-    :error (cond-> {:code (error-codes code-key) :message message}
-             (some? data) (assoc :data data))}))
+   (let [kind (case code-key
+                :parse :jsonrpc/parse-error
+                :invalid-request :jsonrpc/invalid-request
+                :method-not-found :jsonrpc/method-not-found
+                :invalid-params :jsonrpc/invalid-params
+                :internal :jsonrpc/internal-error)
+         error-value (cond-> (errors/error kind {:message message})
+                       (some? data) (assoc :data data))]
+     (errors/->jsonrpc id error-value))))
 
 (defn refusal-error
   "L1 Promote: the JSON-RPC :invalid-params error carrying refusal `a`'s
@@ -45,13 +57,15 @@
   "L1 Promote: a JSON-RPC notification of `method`, `params` left out when
    falsy."
   [method params]
-  (cond-> {:jsonrpc "2.0" :method method}
-    params (assoc :params params)))
+  (if params
+    (jsonrpc/notification method params)
+    (jsonrpc/notification method)))
 
 (defn notification?
-  "L1 Promote: true when `msg` is a JSON-RPC notification (a method, no id)."
+  "L1 Promote: true when `msg` is a JSON-RPC notification."
   [msg]
-  (and (map? msg) (contains? msg :method) (not (contains? msg :id))))
+  (and (map? msg) (not (contains? msg :id))
+       (= :notification (jsonrpc/classify msg))))
 
 (defn request?
   "L1 Promote: true when `msg` is a JSON-RPC 2.0 message naming a method."
@@ -61,17 +75,28 @@
 (defn ->mcp-tool
   "L1 Promote: MCP tool definition of a manifest tool entry."
   [t]
-  (cond-> {:name        (:name t)
-           :title       (:title t)
-           :description (:description t)
-           :inputSchema (:input-schema t)
-           :annotations (:annotations t)}
-    (:output-schema t) (assoc :outputSchema (:output-schema t))))
+  (let [annotations (or (:annotations t)
+                        (let [hints (keep (fn [[source target]]
+                                            (when (contains? t source)
+                                              [target (get t source)]))
+                                          [[:read-only? :readOnlyHint]
+                                           [:destructive? :destructiveHint]
+                                           [:idempotent? :idempotentHint]
+                                           [:open-world? :openWorldHint]])]
+                          (when (seq hints) (into {} hints))))]
+    (into {} (remove (comp nil? val))
+          (cond-> {:name (:name t)
+                   :title (:title t)
+                   :description (:description t)
+                   :inputSchema (or (:input-schema t) {:type "object"})
+                   :annotations annotations}
+            (:output-schema t) (assoc :outputSchema (:output-schema t))))))
 
 (defn ->mcp-resource
   "L1 Promote: MCP resource definition of a manifest resource entry."
   [r]
-  {:uri (:uri r) :name (:name r) :description (:description r) :mimeType (:mime r)})
+  (into {} (remove (comp nil? val))
+        {:uri (:uri r) :name (:name r) :description (:description r) :mimeType (:mime r)}))
 
 (defn- text-content
   "L1 Promote: an MCP content vector of one text item."
@@ -91,19 +116,38 @@
    :structuredContent {:pending id}})
 
 (defn tool-result
-  "L1 Promote: MCP CallToolResult of Answer `a`, one per variant."
-  [a]
-  (cond
-    (answer/ok? a)      (ok-result (:ok a))
-    (answer/pending? a) (pending-result (:pending a))
-    :else               {:content (text-content (json/write (:error a))) :isError true}))
+  "L1 Promote: MCP CallToolResult of Answer `a`, one per variant and revision."
+  ([a] (tool-result a (first supported-versions)))
+  ([a version]
+   (let [outcome (cond
+                   (answer/ok? a) :completed
+                   (answer/pending? a) :working
+                   (answer/refused? a) :rejected
+                   :else :failed)
+         mapped (lifecycle/work-state->mcp-outcome outcome version false)
+         value (if (answer/ok? a) (:ok a) (:error a))
+         content (text-content (json/write value))]
+     (case mapped
+       :complete (results/call-tool-result version content
+                                           {:structured (if (map? value) value {:result value})})
+       :tool-error (results/call-tool-result version content {:error? true})
+       :task (results/call-tool-result version content
+                                       {:structured (if (map? value) value {:result value})})
+       (if (answer/pending? a)
+         (results/call-tool-result version
+                                   (text-content (str "still running; collect the result with autonomous_poll id=" (:pending a)))
+                                   {:structured {:pending (:pending a)}})
+         (results/call-tool-result version content {:error? true}))))))
 
 (defn resource-contents
   "L1 Promote: MCP ReadResourceResult of Answer `a` for `uri`."
-  [uri a]
-  {:contents [{:uri uri
-               :mimeType (get-in a [:ok :mime] "application/json")
-               :text (json/write (get-in a [:ok :value]))}]})
+  ([uri a] (resource-contents uri a (first supported-versions)))
+  ([uri a version]
+   (results/read-resource-result
+    version
+    [{:uri uri
+      :mimeType (get-in a [:ok :mime] "application/json")
+      :text (json/write (get-in a [:ok :value]))}])))
 
 (def base-instructions
   (str "This server exposes a running application. Its own tools act on the app; tools prefixed "
@@ -123,8 +167,9 @@
   "L1 Promote: the MCP InitializeResult for protocol `version`, `app` and
    `server-version`."
   [version app server-version]
-  {:protocolVersion version
-   :capabilities {:tools {:listChanged true}
-                  :resources {}}
-   :serverInfo {:name "autonomous" :version server-version}
-   :instructions (instructions app)})
+  (results/initialize-result
+   version
+   {:tools {:listChanged true}
+    :resources {}}
+   {:name "autonomous" :version server-version}
+   (instructions app)))

@@ -116,15 +116,16 @@
 (defn- call-response
   "L1 Promote: the step result of a tools/call `answer`: an unknown tool is
    a protocol error, every other Answer a CallToolResult."
-  [session id answer]
-  (if (= :unknown-tool (get-in answer [:error :type]))
-    (respond session (p/refusal-error id answer (get-in answer [:error :data])))
-    (reply session id (p/tool-result answer))))
+  ([session id answer] (call-response session id answer (first p/supported-versions)))
+  ([session id answer version]
+   (if (= :unknown-tool (get-in answer [:error :type]))
+     (respond session (p/refusal-error id answer (get-in answer [:error :data])))
+     (reply session id (p/tool-result answer version)))))
 
 (defmethod handle-method "initialize" [srv session {:keys [id params]}]
-  (reply session id (p/initialize-result (p/negotiate (:protocolVersion params))
-                                         (:app (app-surface srv session))
-                                         version)))
+  (let [version (p/negotiate (:protocolVersion params))
+        session (assoc session :protocolVersion version)]
+    (reply session id (p/initialize-result version (:app (app-surface srv session)) version))))
 
 (defmethod handle-method "ping" [_ session {:keys [id]}]
   (reply session id {}))
@@ -141,15 +142,17 @@
   (reply session id {:resources (mapv p/->mcp-resource (:resources (app-surface srv session)))}))
 
 (defn- read-response
-  "L1 Promote: the step result of a resources/read Answer `a` for `uri`:
-   its contents when Ok, else an :invalid-params error carrying the refusal."
-  [session id uri a]
-  (if (answer/ok? a)
-    (reply session id (p/resource-contents uri a))
-    (respond session (p/refusal-error id a (:error a)))))
+  "L1 Promote: the step result of a resources/read Answer `a` for `uri`."
+  ([session id uri a] (read-response session id uri a (first p/supported-versions)))
+  ([session id uri a version]
+   (if (answer/ok? a)
+     (reply session id (p/resource-contents uri a version))
+     (respond session (p/refusal-error id a (:error a))))))
 
 (defmethod handle-method "resources/read" [srv session {:keys [id params]}]
-  (read-response session id (:uri params) (fleet/read-resource (:fleet srv) session (:uri params))))
+  (let [version (or (:protocolVersion session) (first p/supported-versions))]
+    (read-response session id (:uri params)
+                   (fleet/read-resource (:fleet srv) session (:uri params)) version)))
 
 (defmethod handle-method :default [_ session msg]
   (respond session (when-not (p/notification? msg)
@@ -165,15 +168,15 @@
   "L1 Promote: the step result of a handler that threw `e`: a JSON-RPC
    internal error, none for a notification."
   [session msg e]
-  (respond session (when-not (p/notification? msg)
-                         (p/error (:id msg) :internal (or (ex-message e) (str e))))))
+  (respond session (when (contains? msg :id)
+                     (p/error (:id msg) :internal (or (ex-message e) (str e))))))
 
 (defn handle
   "L2 Pipeline: response (or nil) and next session for one parsed message.
    Never throws: an internal failure becomes a JSON-RPC internal error."
   [srv session msg]
   (cond
-    (not (p/request? msg))
+    (and (not (p/request? msg)) (not (and (not (contains? msg :id)) (p/notification? msg))))
     (respond session (p/error (:id msg) :invalid-request "not a JSON-RPC 2.0 request"))
 
     (unhandled-notification? msg) (respond session nil)
