@@ -18,6 +18,14 @@
 
 (defn- call [grant tool args] (a/rpc (merge grant {:op :call :tool tool :args args})))
 
+(deftest requires-re-frame-1-4-6-or-newer
+  (let [[major minor patch] (mapv #(js/parseInt % 10) (.split rf/version "."))]
+    (is (or (> major 1)
+            (and (= major 1)
+                 (or (> minor 4)
+                     (and (= minor 4) (>= patch 6)))))
+        (str "autonomous requires re-frame 1.4.6 or newer; found " rf/version))))
+
 (deftest event-tools-dispatch-through-re-frame
   (let [r (call agent "todo_add" {:text "milk"})]
     (is (= [{:id 1 :text "milk" :done? false}] (:ok r)) "answers the :result-sub after dispatch"))

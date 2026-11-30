@@ -35,8 +35,11 @@
             [autonomous.spi :as spi]
             [autonomous.trace.browser :as browser]
             [re-frame.core :as rf]
+            ;; re-frame.db/app-db is not re-exported by re-frame.tooling; the Host reads the app-db value.
             [re-frame.db :as rf-db]
+            ;; tooling exports kind->id->handler but not registrar/get-handler used by registered?.
             [re-frame.registrar :as registrar]
+            [re-frame.tooling :as tooling]
             [reagent.ratom :as ratom]))
 
 (defn- registered? [kind id]
@@ -182,5 +185,5 @@
                   :scopes [:admin]
                   :read-only? true
                   :handler (fn [_ _]
-                             {:events (vec (sort (map str (keys (get @registrar/kind->id->handler :event)))))
-                              :subs   (vec (sort (map str (keys (get @registrar/kind->id->handler :sub)))))})}))
+                             {:events (vec (sort (map str (keys (get @tooling/kind->id->handler :event)))))
+                              :subs   (vec (sort (map str (keys (get @tooling/kind->id->handler :sub)))))})}))

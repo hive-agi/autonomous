@@ -7,6 +7,7 @@
             [autonomous.runtime.trace :as trace]
             [cljs.test :refer [async deftest is testing use-fixtures]]
             [re-frame.core :as rf]
+            [re-frame.trace]
             [todo.agentic :as agentic]
             [todo.model]))
 
@@ -51,6 +52,46 @@
          (is (= (:trace-id p) (:trace-id c)))
          (is (= (:span-id p) (:parent-id c)))
          (is (seq (get-in p [:attrs :re-frame.dispatched])) "the parent names what it dispatched"))
+       (done))
+     50)))
+
+(defonce ^:private !compat-child-meta (atom nil))
+(defonce ^:private !compat-enabled? (atom false))
+
+(set! re-frame.trace/trace-enabled? true)
+(defonce ^:private !compat-base-effects (atom 0))
+(defonce ^:private !compat-overrides (atom 0))
+
+(rf/reg-fx ::compat-effect (fn [_] (swap! !compat-base-effects inc)))
+(rf/reg-event-fx ::compat-parent
+                 (fn [_ _]
+                   {:fx [[::compat-effect :parent]
+                         [:dispatch [::compat-child]]]}))
+(rf/reg-event-fx ::compat-child
+                 (fn [cofx _]
+                   (reset! !compat-child-meta (meta (:event cofx)))
+                   {::compat-effect :child}))
+
+(deftest router-dispatch-wrapper-preserves-re-frame-cascade-metadata
+  (async done
+    (when-not @!compat-enabled?
+      (reset! !compat-enabled? true)
+      (trace/enable!))
+    (reset! !compat-child-meta nil)
+    (reset! !compat-base-effects 0)
+    (reset! !compat-overrides 0)
+    (rf/dispatch-with [::compat-parent]
+                      {::compat-effect (fn [_] (swap! !compat-overrides inc))})
+    (js/setTimeout
+     (fn []
+       (let [m @!compat-child-meta]
+         (is (some? (:re-frame/parent-dispatch-id m))
+             "re-frame's dispatch correlation metadata reaches a cascaded event")
+         (is (contains? (:re-frame/fx-overrides m) ::compat-effect)
+             "dispatch-with overrides are inherited by the child event")
+         (is (= 2 @!compat-overrides)
+             "the override handles the parent effect and its cascaded child's effect")
+         (is (zero? @!compat-base-effects) "the original fx handler is not called"))
        (done))
      50)))
 
