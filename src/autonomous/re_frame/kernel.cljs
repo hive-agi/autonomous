@@ -60,6 +60,8 @@
                         :fx-overrides  DispatchOpts :fx-overrides is honoured
                         :settle        DispatchOpts :settle is honoured
                         :probe         DispatchOpts :probe is honoured
+                        :declarations  :declared-tools answers the tools
+                                       declared at registration
      :adapter         optional keyword naming the adapter namespace, said in
                       a refusal of a capability it lacks
      :registered?     (fn [kind id frame]) is a handler registered
@@ -76,7 +78,13 @@
                       adapts it
      :provide-actor!  (fn []) make the :autonomous/actor coeffect available,
                       by whatever means this re-frame has (see the adapter
-                      namespace for how a handler asks for it)"
+                      namespace for how a handler asks for it)
+     :declared-tools  optional (fn []) the tools declared where their event
+                      or subscription is registered, under :autonomous/tool
+                      in the registration metadata, as
+                      [{:kind :event|:sub :id id :spec spec}]. Needs the
+                      :declarations capability; `install-declared-tools!`
+                      registers them"
   [:map
    [:capabilities [:set keyword?]]
    [:adapter {:optional true} keyword?]
@@ -87,7 +95,8 @@
    [:app-db fn?]
    [:check-frame fn?]
    [:reg-fx fn?]
-   [:provide-actor! fn?]])
+   [:provide-actor! fn?]
+   [:declared-tools {:optional true} fn?]])
 
 (defn checked-host
   "L3 Promote: `host` when it satisfies `Host`, else throw naming what is
@@ -103,7 +112,8 @@
   {:frames       [:re-frame/no-frames "the :frame option needs re-frame2; use autonomous.re-frame2"]
    :fx-overrides [:re-frame/unsupported "fx overrides are not supported by this re-frame adapter"]
    :settle       [:re-frame/unsupported "settling a cascade is not supported by this re-frame adapter"]
-   :probe        [:re-frame/unsupported "a dry-run probe is not supported by this re-frame adapter"]})
+   :probe        [:re-frame/unsupported "a dry-run probe is not supported by this re-frame adapter"]
+   :declarations [:re-frame/unsupported "tools declared at registration are not supported by this re-frame adapter"]})
 
 (defn capability-refusal
   "L3 Promote: nil when `host` declares `capability` in its :capabilities,
@@ -295,16 +305,17 @@
 
 (defn reg-event-tool
   "Register event `event-id` as a tool of `kind`; see autonomous.re-frame.
-   A :frame, :settle or :stub-fx the spec gets wrong, or that `host` cannot
-   honour, is refused here (frame-refusal, option-refusal), before
-   anything is registered."
+   A :frame, :settle, :stub-fx or :event-args the spec gets wrong, or that
+   `host` cannot honour, is refused here (frame-refusal, option-refusal),
+   before anything is registered. How args become the event:
+   model/args->event-fn."
   [host kind event-id spec]
   (checked-frame! host (:frame spec))
   (checked-options! host spec)
   (core/reg-tool (or (:tool-id spec) event-id)
-                 (merge (dissoc spec :tool-id)
+                 (merge (dissoc spec :tool-id :event-args)
                         {:kind kind
-                         :args->event (or (:args->event spec) #(model/default-event event-id %))})))
+                         :args->event (model/args->event-fn event-id spec)})))
 
 (defn reg-sub-tool
   "Register subscription `query-id` as a read-only tool of `kind`."
@@ -373,3 +384,59 @@
   ((:reg-fx host) :autonomous/journal (journal-fx warn!))
   ((:provide-actor! host))
   nil)
+
+;; =============================================================================
+;; Tools declared at registration: :autonomous/tool registration metadata
+;; =============================================================================
+
+(def ^:private declared-registrars
+  "How each declared kind is registered: the same functions the explicit
+   style calls, so both styles meet every refusal written for them."
+  {:event {:register reg-event-tool :kind-key :event-kind}
+   :sub   {:register reg-sub-tool   :kind-key :sub-kind}})
+
+(defn declaration-refusal
+  "L3 Promote: nil when declaration `d` ({:kind :id :spec}) can be
+   installed on `host`, else the refusal saying why, with :tool naming its
+   id: model/declaration->spec for the declaration itself, then the
+   refusals reg-event-tool and reg-sub-tool raise (frame-refusal, and
+   option-refusal for an event), as values."
+  [host {:keys [kind id] :as d}]
+  (let [a (model/declaration->spec d)]
+    (if (answer/refused? a)
+      a
+      (let [spec (:ok a)]
+        (some-> (or (frame-refusal host (:frame spec))
+                    (when (= :event kind) (option-refusal host spec)))
+                (assoc-in [:error :data :tool] (str id)))))))
+
+(defn declared-specs
+  "L3 Pipeline: the declarations `host` collects (its :declared-tools
+   port, Collect) promoted to [kind id spec] triples, as an Answer: Ok of
+   them all, or the first refusal (`declaration-refusal`), or the
+   capability refusal of a Host without :declarations."
+  [host]
+  (or (capability-refusal host :declarations {:option :autonomous/tool})
+      (answer/reduce-answer
+       (fn [acc {:keys [kind id] :as d}]
+         (or (declaration-refusal host d)
+             (answer/ok (conj acc [kind id (:ok (model/declaration->spec d))]))))
+       []
+       (sort-by (comp str :id) ((:declared-tools host))))))
+
+(defn install-declared-tools!
+  "L4 Boundary: register as tools every event and subscription `host`
+   declares at registration (its :declared-tools port), through
+   reg-event-tool and reg-sub-tool, with the tool kinds of `kinds`
+   ({:event-kind :sub-kind}). All or nothing: every declaration is
+   checked first (`declared-specs`), and the first refusal is answered as
+   a value with nothing registered. Otherwise answers Ok of the MCP names,
+   in id order. A tool keeps its id, so installing again (hot reload)
+   replaces each tool in place; a declaration removed from the source
+   leaves its tool registered until autonomous.core/unreg-tool."
+  [host kinds]
+  (answer/let-answer [specs (declared-specs host)]
+    (answer/ok (mapv (fn [[kind id spec]]
+                       (let [{:keys [register kind-key]} (declared-registrars kind)]
+                         (register host (get kinds kind-key) id spec)))
+                     specs))))

@@ -202,6 +202,17 @@
                                                    (when target (rf/app-db-value target))))))
     (when settle (js/Promise.resolve {:ok? true}))))
 
+(defn- declared-tools
+  "L3 Collect: the tools declared at registration, read with re-frame2's
+   public registrar query (rf/registrations kind pred) from the metadata
+   map every reg-event and reg-sub takes, as
+   [{:kind :event|:sub :id id :spec spec}]. The default source store is
+   read; a spec names its frame with :frame."
+  []
+  (for [kind [:event :sub]
+        [id m] (rf/registrations kind #(some? (:autonomous/tool %)))]
+    {:kind kind :id id :spec (:autonomous/tool m)}))
+
 (def host
   "The kernel Host for re-frame2. The actor rides on the dispatch
    envelope's :origin, which re-frame2 hands on to every event the
@@ -216,8 +227,10 @@
    :dispatch-later, and its :timeout-ms and :settle-window-ms have
    nothing to wait for. No :probe: re-frame2's :db is not an fx and cannot
    be stubbed, so the :re-frame/probe dry run is refused with
-   :re-frame/unsupported."
-  {:capabilities  #{:frames :fx-overrides :settle}
+   :re-frame/unsupported. :declarations, from the :autonomous/tool key of
+   the registration metadata re-frame2's reg-event and reg-sub already
+   take."
+  {:capabilities  #{:frames :fx-overrides :settle :declarations}
    :adapter       :autonomous.re-frame2
    :registered?   registered?
    :dispatch      (fn [event opts] (rf/dispatch (with-actor event opts) (dispatch-envelope opts)))
@@ -227,7 +240,8 @@
    :app-db        (fn [{:keys [frame]}] (rf/app-db-value (or frame (rf/current-frame-id))))
    :check-frame   check-frame!
    :reg-fx        (fn [id handler] (rf/reg-fx id handler))
-   :provide-actor! provide-actor!})
+   :provide-actor! provide-actor!
+   :declared-tools declared-tools})
 
 (defn install-pillars!
   "L4 Boundary: register the :autonomous/journal effect and the
@@ -276,6 +290,23 @@
    autonomous.re-frame/reg-sub-tool, plus :frame."
   [query-id spec]
   (kernel/reg-sub-tool host :re-frame2/sub query-id spec))
+
+(defn install-declared-tools!
+  "Register as tools the events and subscriptions declared with an
+   :autonomous/tool spec in their re-frame2 registration metadata:
+
+     (rf/reg-event :todo/add
+       {:autonomous/tool {:description \"Add a todo item\"
+                          :input [:map [:text :string]]
+                          :event-args [:text]
+                          :result-sub [:todos/visible]
+                          :frame :app/main}}
+       (fn [{:keys [db]} [_ text]] ...))
+
+   The app keeps plain re-frame.core. Spec and answer as
+   autonomous.re-frame/install-declared-tools!, plus :frame."
+  []
+  (kernel/install-declared-tools! host {:event-kind :re-frame2/event :sub-kind :re-frame2/sub}))
 
 (defn expose-db!
   "Register a frame's app-db as a resource; opts as

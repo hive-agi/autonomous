@@ -31,6 +31,83 @@
   [query-id args]
   (if (seq args) [query-id args] [query-id]))
 
+(defn positional-event
+  "L3 Promote: the event [event-id v1 v2 ...] whose values are those of
+   `args` under the keys `ks`, in order; a missing key gives nil. This is
+   how an event tool's :event-args turns {:text \"milk\"} into
+   [:todo/add \"milk\"]."
+  [event-id ks args]
+  (into [event-id] (map #(get args %)) ks))
+
+(defn args->event-fn
+  "L3 Promote: the (fn [args] event) of event tool `spec` registered for
+   `event-id`: its own :args->event, else `positional-event` over its
+   :event-args, else `default-event`."
+  [event-id {:keys [args->event event-args]}]
+  (cond
+    args->event args->event
+    event-args  #(positional-event event-id event-args %)
+    :else       #(default-event event-id %)))
+
+(defn split-metadata
+  "L3 Promote: [metadata more-args] for the source forms that follow a
+   registration's id in a call of autonomous.re-frame.core, read at
+   compile time. The metadata is the first form when it is a map literal
+   followed by more forms and holds neither :before nor :after (a literal
+   interceptor map); otherwise nil and `args` unchanged."
+  [args]
+  (let [[m & more] args]
+    (if (and (map? m) (seq more) (not (some #{:before :after} (keys m))))
+      [m more]
+      [nil args])))
+
+(def protocol-keys
+  "Keys a tool declaration may not carry: the names a protocol projection
+   gives a tool's parts (MCP's inputSchema, outputSchema and annotations,
+   in either spelling). A declaration is protocol-neutral; the projection
+   adds them."
+  #{:inputSchema :outputSchema :annotations :input-schema :output-schema})
+
+(def hint-annotations
+  "The neutral behaviour hints a tool declaration may carry, and the
+   ToolSpec :annotations key each becomes. :read-only? is a ToolSpec key
+   of its own and needs no entry."
+  {:destructive? :destructiveHint
+   :idempotent?  :idempotentHint
+   :open-world?  :openWorldHint})
+
+(defn declaration-problem
+  "L3 Promote: nil when `spec`, the value of a registration's
+   :autonomous/tool metadata, can be a tool declaration, else why not. It
+   must be a map, carry none of the `protocol-keys`, and give each hint of
+   `hint-annotations` as a boolean."
+  [spec]
+  (cond
+    (not (map? spec))
+    (str "an :autonomous/tool declaration is a map, got " (pr-str spec))
+    (seq (filter protocol-keys (keys spec)))
+    (str "an :autonomous/tool declaration is protocol-neutral; drop "
+         (pr-str (vec (sort (filter protocol-keys (keys spec)))))
+         " (use :input, :output, :read-only? and :destructive?, :idempotent?, :open-world?)")
+    (some #(and (contains? spec %) (not (boolean? (get spec %)))) (keys hint-annotations))
+    (str "the hints " (pr-str (vec (keys hint-annotations))) " are booleans")))
+
+(defn declaration->spec
+  "L3 Promote: the tool spec a declaration {:kind :event|:sub :id :spec}
+   asks for, as an Answer: Ok of its :spec with the neutral hints folded
+   into :annotations (`hint-annotations`), or the :invalid-tool refusal of
+   `declaration-problem` naming the :tool id. The options an event tool
+   shares with reg-event-tool (:settle, :stub-fx, :event-args) are checked
+   where reg-event-tool checks them (`event-spec-problem`, through the
+   kernel), so both styles refuse them alike. The kind of the tool and how
+   it is invoked are the adapter's to add."
+  [{:keys [kind id spec]}]
+  (if-let [problem (declaration-problem spec)]
+    (answer/refusal :invalid-tool problem {:tool (str id) :declared kind})
+    (let [hints (keep (fn [[k a]] (when (contains? spec k) [a (get spec k)])) hint-annotations)]
+      (answer/ok (cond-> (apply dissoc spec (keys hint-annotations))
+                   (seq hints) (assoc :annotations (into {} hints)))))))
+
 (defn db-view
   "The DbView of `db`: only `paths` when given (each kept at its place),
    then every present path in `redact` replaced by the redaction marker."
@@ -286,16 +363,23 @@
          (pr-str settle))))
 
 (defn event-spec-problem
-  "L3 Promote: nil when the settle and dry-run options of event tool `spec`
-   are valid, else why not. :settle must satisfy `settle-problem`, :stub-fx
-   is a set of fx ids (keywords), and :settle with :async? is refused: a
-   queued dispatch answers before its cascade has run."
-  [{:keys [settle stub-fx async?]}]
+  "L3 Promote: nil when the settle, dry-run and event-shape options of
+   event tool `spec` are valid, else why not. :settle must satisfy
+   `settle-problem`, :stub-fx is a set of fx ids (keywords), :settle with
+   :async? is refused (a queued dispatch answers before its cascade has
+   run), and :event-args is a vector of keywords that cannot be combined
+   with :args->event (both would say how args become the event)."
+  [{:keys [settle stub-fx async? event-args args->event] :as spec}]
   (or (settle-problem settle)
       (when-not (or (nil? stub-fx) (and (set? stub-fx) (every? keyword? stub-fx)))
         (str ":stub-fx is a set of fx ids (keywords), got " (pr-str stub-fx)))
       (when (and (some? settle) async?)
-        ":settle and :async? cannot be combined: a queued dispatch answers before its cascade runs")))
+        ":settle and :async? cannot be combined: a queued dispatch answers before its cascade runs")
+      (when (and (contains? spec :event-args)
+                 (not (and (vector? event-args) (every? keyword? event-args))))
+        (str ":event-args is a vector of arg keys (keywords), got " (pr-str event-args)))
+      (when (and (some? event-args) (some? args->event))
+        ":event-args and :args->event cannot be combined: each says how args become the event")))
 
 (def option-capabilities
   "Which Host capability each event tool option needs, in the order they
