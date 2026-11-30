@@ -16,14 +16,16 @@
 
    Events run through re-frame (dispatch-sync by default), so interceptors,
    effects and the UI behave exactly as for a human. The calling actor rides
-   on the event's metadata; the observer journals each event with its
-   origin, so agents see what the human did and the human's tools (10x,
-   re-frisk) see what agents did.
+   on the event's metadata; the observer (a global interceptor) journals
+   each event with its origin and hands the actor on to the events it
+   dispatches, so agents see what the human did and the human's tools
+   (10x, re-frisk) see what agents did.
 
    For re-frame2, whose app-db lives per frame, use autonomous.re-frame2:
-   reg-event-tool, reg-sub-tool and expose-db!, with a :frame option. It
-   has no observe-events! or install-dev-tools! yet. This namespace has no
-   frames, so a :frame is refused here.
+   reg-event-tool, reg-sub-tool and expose-db!, with a :frame option, and
+   an observe-events! whose interceptor a frame names in its config. It has
+   no install-dev-tools! yet. This namespace has no frames, so a :frame is
+   refused here.
 
    Pure decisions live in autonomous.re-frame.model; the tool-building code
    both adapters share lives in autonomous.re-frame.kernel."
@@ -32,11 +34,17 @@
             [autonomous.re-frame.kernel :as kernel]
             [autonomous.re-frame.model :as model]
             [autonomous.re-frame.trace :as rf-trace]
+            [autonomous.runtime.invoke :as invoke]
             [autonomous.spi :as spi]
             [autonomous.trace.browser :as browser]
             [re-frame.core :as rf]
+            ;; re-frame.db/app-db is not re-exported by re-frame.tooling; the Host reads the app-db value.
             [re-frame.db :as rf-db]
+            ;; re-frame.loggers/console is re-frame's documented console; the journal effect warns through it.
+            [re-frame.loggers :as loggers]
+            ;; tooling exports kind->id->handler but not registrar/get-handler used by registered?.
             [re-frame.registrar :as registrar]
+            [re-frame.tooling :as tooling]
             [reagent.ratom :as ratom]))
 
 (defn- registered? [kind id]
@@ -54,15 +62,124 @@
     (try @r
          (finally (ratom/dispose! r)))))
 
+(defn- dispatch!
+  "L4 Boundary: enqueue `event` with the calling actor on its metadata, its
+   effects overridden when opts carry :fx-overrides (re-frame's
+   dispatch-with, which hands the overrides on to the events it
+   dispatches)."
+  [event {:keys [actor fx-overrides]}]
+  (let [ev (model/with-actor event actor)]
+    (if fx-overrides (rf/dispatch-with ev fx-overrides) (rf/dispatch ev))))
+
+(defn- probe-interceptor
+  "L4 Boundary: a global interceptor whose :after puts into `captured` the
+   :effects of the event carrying `token` on its metadata, as the handler
+   returned them, before re-frame's do-fx applies any."
+  [token captured]
+  (rf/->interceptor
+   :id ::probe
+   :after (fn [ctx]
+            (let [event (or (rf/get-coeffect ctx :original-event) (rf/get-coeffect ctx :event))]
+              (when (= token (::probe (meta event)))
+                (reset! captured (or (:effects ctx) {}))))
+            ctx)))
+
+(defn- probe!
+  "L4 Boundary: run `event` now with `overrides` and answer the effects map
+   its handler returned. The effects are caught by a one-shot global
+   interceptor (`probe-interceptor`), registered for this call and
+   removed after it, so re-frame's tracing is not needed."
+  [event overrides]
+  (let [token    (str (random-uuid))
+        captured (atom nil)]
+    (rf/reg-global-interceptor (probe-interceptor token captured))
+    (try
+      (rf/dispatch-sync-with (vary-meta event assoc ::probe token) overrides)
+      (finally (rf/clear-global-interceptor ::probe)))
+    (or @captured {})))
+
+(defn- dispatch-sync!
+  "L4 Boundary: run `event` now with the calling actor on its metadata.
+   With :fx-overrides its effects are overridden (dispatch-sync-with). With
+   :settle it answers re-frame's dispatch-and-settle promise, which
+   resolves once the events it dispatched have run too; :settle may be a
+   map of dispatch-and-settle's :timeout-ms and :settle-window-ms. With
+   :probe it answers the effects map the handler returned (`probe!`)."
+  [event {:keys [actor fx-overrides settle probe]}]
+  (let [ev (model/with-actor event actor)]
+    (cond
+      probe        (probe! ev fx-overrides)
+      settle       (tooling/dispatch-and-settle ev (cond-> (if (map? settle) settle {})
+                                                     fx-overrides (assoc :overrides fx-overrides)))
+      fx-overrides (tooling/dispatch-sync-with ev fx-overrides)
+      :else        (rf/dispatch-sync ev))))
+
+(defn- reg-fx!
+  "L4 Boundary: register effect `id` whose `handler` takes (ctx value).
+   re-frame 1 calls an effect handler with the value alone, so the handler
+   gets an empty ctx: re-frame 1 does not tell an effect which event
+   asked for it."
+  [id handler]
+  (rf/reg-fx id (fn [value] (handler {} value))))
+
+(defn- provide-actor!
+  "L4 Boundary: register the :autonomous/actor coeffect. A handler asks for
+   it with (rf/inject-cofx :autonomous/actor) in its interceptor chain and
+   finds the calling actor under :autonomous/actor in its coeffects, nil
+   for an event the app dispatched itself. It reads :original-event, so
+   trim-v and unwrap earlier in the chain do not hide the actor. Events
+   that this event dispatches carry the actor too once `observe-events!`
+   is installed, whose interceptor hands it on; without it they do not."
+  []
+  (rf/reg-cofx :autonomous/actor
+               (fn [coeffects]
+                 (assoc coeffects :autonomous/actor
+                        (model/actor-of (or (:original-event coeffects) (:event coeffects)))))))
+
+(defn- declared-tools
+  "L3 Collect: the tools declared at registration, read from the metadata
+   of the registered event chains and subscription handlers (where
+   autonomous.re-frame.core keeps a registration's metadata map), as
+   [{:kind :event|:sub :id id :spec spec}]."
+  []
+  (let [registry @tooling/kind->id->handler]
+    (for [kind [:event :sub]
+          [id handler] (get registry kind)
+          :let [spec (:autonomous/tool (meta handler))]
+          :when (some? spec)]
+      {:kind kind :id id :spec spec})))
+
 (def host
-  "The kernel Host for re-frame 1: one global app-db, no frames."
-  {:frames?       false
-   :registered?   (fn [kind id _frame] (registered? kind id))
-   :dispatch      (fn [event _frame] (rf/dispatch event))
-   :dispatch-sync (fn [event _frame] (rf/dispatch-sync event))
-   :read-sub      (fn [query _frame] (read-sub query))
-   :app-db        (fn [_frame] @rf-db/app-db)
-   :check-frame   (fn [frame] (kernel/checked-frame! {:frames? false} frame))})
+  "The kernel Host for re-frame 1: one global app-db, no frames. The actor
+   rides on the event's metadata. Tools declared at registration are read
+   from the registered handlers' metadata, which autonomous.re-frame.core
+   keeps there."
+  {:capabilities   #{:fx-overrides :settle :probe :declarations}
+   :adapter        :autonomous.re-frame
+   :registered?    (fn [kind id _frame] (registered? kind id))
+   :dispatch       dispatch!
+   :dispatch-sync  dispatch-sync!
+   :read-sub       (fn [query _opts] (read-sub query))
+   :app-db         (fn [_opts] @rf-db/app-db)
+   :check-frame    (fn [frame] (kernel/checked-frame! {:capabilities #{}} frame))
+   :reg-fx         reg-fx!
+   :provide-actor! provide-actor!
+   :declared-tools declared-tools})
+
+(defn install-pillars!
+  "L4 Boundary: register the :autonomous/journal effect and the
+   :autonomous/actor coeffect with re-frame. Loading this namespace already
+   did; call it again after something cleared re-frame's registrar. An
+   :autonomous/journal value that is not a journal entry is reported through
+   re-frame's console as a warning and journals nothing."
+  []
+  (kernel/install-pillars! host #(loggers/console :warn "autonomous.re-frame:" %)))
+
+;; Registered when this namespace loads, as day8.re-frame.http-fx registers
+;; :http-xhrio: requiring autonomous.re-frame is enough for an event handler
+;; to return [:autonomous/journal entry] in its :fx and to inject the
+;; :autonomous/actor coeffect.
+(install-pillars!)
 
 (def ^:private adapters
   (kernel/adapters host {:source-kind :autonomous.re-frame/declarations
@@ -101,6 +218,13 @@
      :result       (fn [db args] value) answered after the dispatch, or
      :result-sub   query vector (or (fn [args] query)) to deref after, or
      :result-path  app-db path to read after
+     :settle       true or {:timeout-ms :settle-window-ms}: answer only once
+                   the events this event dispatches have run too
+                   (re-frame's dispatch-and-settle); the call is Pending
+                   until then, and a cascade that does not settle in time
+                   is refused :re-frame/settle-timeout. Not with :async?
+     :stub-fx      set of fx ids replaced by a no-op for this tool's
+                   dispatches and the events they dispatch (dispatch-with)
    Answers the MCP tool name."
   [event-id spec]
   (kernel/reg-event-tool host :re-frame/event event-id spec))
@@ -112,6 +236,28 @@
   [query-id spec]
   (kernel/reg-sub-tool host :re-frame/sub query-id spec))
 
+(defn install-declared-tools!
+  "Register as tools the events and subscriptions declared with an
+   :autonomous/tool spec in their registration metadata, through
+   autonomous.re-frame.core (an alias swap for re-frame.core):
+
+     (rf/reg-event-db :todo/add
+       {:autonomous/tool {:description \"Add a todo item\"
+                          :input [:map [:text :string]]
+                          :event-args [:text]
+                          :result-sub [:todos/visible]}}
+       (fn [db [_ text]] ...))
+
+   A spec is the one reg-event-tool or reg-sub-tool takes (:event-args
+   [:text] gives [:todo/add text]), without MCP key names: behaviour hints
+   are :read-only?, :destructive?, :idempotent? and :open-world?.
+   Every declaration is checked before any is registered, with the checks
+   reg-event-tool and reg-sub-tool make. Answers Ok of the MCP names, or
+   the first refusal as a value with nothing registered. Calling it again
+   (hot reload) replaces each tool in place."
+  []
+  (kernel/install-declared-tools! host {:event-kind :re-frame/event :sub-kind :re-frame/sub}))
+
 (defn expose-db!
   "Register app-db as a resource. opts: :uri (default re-frame://app-db),
    :paths (only these), :redact (paths shown as <redacted>), :scopes,
@@ -119,22 +265,55 @@
   ([] (expose-db! {}))
   ([opts] (kernel/expose-db! host opts)))
 
-(defonce ^:private !observing? (atom false))
+(defn- journal-interceptor
+  "L4 Boundary: the global interceptor `observe-events!` registers. Its
+   :after journals the event (unless its id is in `ignore`) and tags every
+   event the handler dispatches with the event's actor and id, through
+   model/tag-origin, so the child's own entry keeps the provenance."
+  [payloads? ignore]
+  (rf/->interceptor
+   :id ::journal
+   :after (fn [ctx]
+            (let [event (or (rf/get-coeffect ctx :original-event) (rf/get-coeffect ctx :event))
+                  m     (meta event)]
+              (when-not (contains? ignore (first event))
+                (core/journal! (model/event-entry event m payloads?)))
+              (update ctx :effects model/map-dispatches
+                      #(model/tag-origin % (:autonomous/actor m) (first event)))))))
 
 (defn observe-events!
-  "Journal every re-frame event with its origin (:agent or :app).
+  "L4 Boundary: journal every re-frame event with its origin (:agent or
+   :app), through a global interceptor with id :autonomous.re-frame/journal.
    opts: :payloads? keep event arguments (default false: only the id),
    :ignore set of event ids not to journal (e.g. high-frequency ticks).
-   Calling it again (hot reload, a reinstall) replaces the observer."
+   re-frame keeps one global interceptor per id, so calling it again (hot
+   reload, a reinstall) replaces the observer in place.
+
+   Provenance through a cascade: an event the handler dispatches
+   (:dispatch, :dispatch-n, :dispatch-later and their :fx forms) carries
+   the parent's actor and, as :cause, the parent's event id, so an event
+   an agent's event dispatched is journaled with :origin :agent, the same
+   :actor and that :cause. A child the app's own event dispatches is
+   journaled :origin :app, with the :cause. An actor or a cause a child
+   already carries is never replaced, so this composes with
+   autonomous.re-frame.trace in either install order. It does not depend
+   on re-frame's tracing (re-frame 1 sets :re-frame/parent-dispatch-id
+   only when its tracing is on).
+
+   When: an event is journaled in the interceptor's :after, which runs
+   after the handler and before re-frame's do-fx applies its effects. So
+   its entry precedes the entries its own :autonomous/journal effect
+   writes, and an event whose effect handler later throws has already
+   been journaled. An event whose handler (or an earlier interceptor)
+   throws is not journaled: re-frame 1 runs no :after for it.
+
+   An event dispatched from an async callback (an :http-xhrio on-success,
+   a timer) has no parent being handled, so it is journaled :origin :app;
+   only autonomous.re-frame.trace, when installed, keeps such an event a
+   child of its cause, in the trace."
   ([] (observe-events! {}))
   ([{:keys [payloads? ignore]}]
-   (when @!observing? (rf/remove-post-event-callback ::journal))
-   (rf/add-post-event-callback
-    ::journal
-    (fn [event _queue]
-      (when-not (contains? (set ignore) (first event))
-        (core/journal! (model/event-entry event (meta event) payloads?)))))
-   (reset! !observing? true)
+   (rf/reg-global-interceptor (journal-interceptor (boolean payloads?) (set ignore)))
    nil))
 
 (defn install-tracing!
@@ -158,9 +337,21 @@
 
 (defn install-dev-tools!
   "Register generic, :admin-scoped tools for development: dispatch any
-   event, read any app-db path, list registered handlers. Never install in
-   production; an :admin grant is required to see or call them."
+   event, dry-run one (:re-frame/probe), read any app-db path, list
+   registered handlers. Never install in production; an :admin grant is
+   required to see or call them."
   []
+  (core/reg-tool :re-frame/probe
+                 {:description (str "Dry-run a re-frame event, given as EDN text: app-db is untouched, no event it "
+                                    "dispatches runs, and the fx ids in stub-fx (EDN, e.g. \"[:http-xhrio]\") are "
+                                    "not run. Answers the effect ids and the dispatched event ids the event asked "
+                                    "for. Other effects still run. Development only.")
+                  :scopes [:admin]
+                  :input [:map [:event :string] [:stub-fx {:optional true} :string]]
+                  :handler (fn [{:keys [event stub-fx]} grant]
+                             (invoke/return-answer
+                              (kernel/probe host (wire/read-edn event)
+                                            (set (when stub-fx (wire/read-edn stub-fx))) grant)))})
   (core/reg-tool :re-frame/dispatch
                  {:description "Dispatch any re-frame event, given as EDN text, e.g. \"[:todo/add \\\"milk\\\"]\". Development only."
                   :scopes [:admin]
@@ -168,7 +359,7 @@
                   :handler (fn [{:keys [event]} grant]
                              (let [ev (wire/read-edn event)]
                                (when-not (registered? :event (first ev)) (refuse-unregistered :event (first ev)))
-                               (rf/dispatch-sync (model/tag-event ev grant))
+                               (dispatch-sync! ev {:actor (:actor grant)})
                                {:dispatched ev}))})
   (core/reg-tool :re-frame/db
                  {:description "Read app-db at an EDN path, e.g. \"[:todos]\"; omit path for all of it. Development only."
@@ -182,5 +373,5 @@
                   :scopes [:admin]
                   :read-only? true
                   :handler (fn [_ _]
-                             {:events (vec (sort (map str (keys (get @registrar/kind->id->handler :event)))))
-                              :subs   (vec (sort (map str (keys (get @registrar/kind->id->handler :sub)))))})}))
+                             {:events (vec (sort (map str (keys (get @tooling/kind->id->handler :event)))))
+                              :subs   (vec (sort (map str (keys (get @tooling/kind->id->handler :sub)))))})}))

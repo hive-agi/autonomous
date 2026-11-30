@@ -61,6 +61,8 @@
                                                (rpc 4 "tools/call" {:name "todo_wipe" :arguments {}})
                                                "{not json"])]
     (is (= "2025-03-26" (get-in init [:result :protocolVersion])))
+    (testing "serverInfo carries the server's version, not the protocol's"
+      (is (= {:name "autonomous" :version server/version} (get-in init [:result :serverInfo]))))
     (is (str/starts-with? (get-in init [:result :instructions]) "todo: A todo list"))
     (testing "the admin tool is not listed for a read/write grant"
       (is (some #{"todo_add"} (map :name (get-in tools [:result :tools]))))
