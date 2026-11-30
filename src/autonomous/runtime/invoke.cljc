@@ -9,6 +9,7 @@
   (:require [autonomous.domain.answer :as answer]
             [autonomous.domain.decision :as decision]
             [autonomous.domain.journal :as journal]
+            [autonomous.domain.pending :as pending]
             [autonomous.domain.wire :as wire]
             [autonomous.runtime.registry :as registry]
             [autonomous.runtime.chain :as chain]
@@ -125,8 +126,8 @@
    then `finish` (Answer -> Answer, already guarded) settles the call. With
    tracing on, the settlement is an :agent/settled span under the span
    current when the call was parked."
-  [x project finish]
-  (let [id  (registry/park!)
+  [x project finish owner]
+  (let [id  (registry/park! owner)
         ctx (trace/current)]
     (thenable/chain (thenable/attempt #(thenable/chain x (fn [v] (completed v project)))
                                       answer/from-exception)
@@ -141,13 +142,16 @@
    default answer/ok) maps every Ok value, direct or settled later, before
    wire normalization. `finish` (Answer -> Answer, default identity) maps
    the final Answer, direct or settled later, refusals included; if it
-   throws, a refusal is kept without its :data, so a call always settles."
+   throws, a refusal is kept without its :data, so a call always settles.
+   `owner` (autonomous.domain.pending/owner-of, default nil) is who may
+   collect a Pending."
   ([x] (settle x answer/ok))
   ([x project] (settle x project identity))
-  ([x project finish]
+  ([x project finish] (settle x project finish nil))
+  ([x project finish owner]
    (let [finish (guarded finish)]
      (if (thenable? x)
-       (settle-later! x project finish)
+       (settle-later! x project finish owner)
        (finish (completed x project))))))
 
 (defn- invoke-gated
@@ -168,7 +172,8 @@
   [{:keys [tool] :as ctx}]
   (let [finish (partial decorator/project-refusal tool)]
     (try
-      (settle (invoke-gated ctx) (partial decorator/project-output tool) finish)
+      (settle (invoke-gated ctx) (partial decorator/project-output tool) finish
+              (pending/owner-of (:grant ctx)))
       (catch #?(:clj Throwable :cljs :default) e
         ((guarded finish) (answer/from-exception e))))))
 
@@ -220,18 +225,18 @@
 (defn- resource-answer
   "Answer for resource result `x`: an Ok (value wire-normalized), Pending or
    refusal map as given; any other value, thenables included, through
-   `settle`."
-  [x]
+   `settle`, parked for `owner`."
+  [x owner]
   (cond
-    (not (map? x))                               (settle x)
+    (not (map? x))                               (settle x answer/ok identity owner)
     (answer/ok? x)                               (answer/ok (wire/->wire (:ok x)))
     (or (answer/pending? x) (answer/refused? x)) x
-    :else                                        (settle x)))
+    :else                                        (settle x answer/ok identity owner)))
 
 (defn- read-result
-  "The runtime read envelope of resource `uri` for result `x`."
-  [uri mime x]
-  (answer/bind (resource-answer x) #(answer/ok {:uri uri :mime mime :value %})))
+  "The runtime read envelope of resource `uri` for result `x`, read by `owner`."
+  [uri mime x owner]
+  (answer/bind (resource-answer x owner) #(answer/ok {:uri uri :mime mime :value %})))
 
 (defn read!
   "Plan and run a read of resource `uri` for `grant`. Both a plain resource
@@ -242,6 +247,6 @@
       :refuse (:refusal plan)
       :read   (let [r (:resource plan)]
                 (try
-                  (read-result uri (:mime r) ((:read r) grant))
+                  (read-result uri (:mime r) ((:read r) grant) (pending/owner-of grant))
                   (catch #?(:clj Throwable :cljs :default) e
                     (answer/from-exception e)))))))
