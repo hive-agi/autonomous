@@ -136,10 +136,25 @@
                  (assoc coeffects :autonomous/actor
                         (model/actor-of (or (:original-event coeffects) (:event coeffects)))))))
 
+(defn- declared-tools
+  "L3 Collect: the tools declared at registration, read from the metadata
+   of the registered event chains and subscription handlers (where
+   autonomous.re-frame.core keeps a registration's metadata map), as
+   [{:kind :event|:sub :id id :spec spec}]."
+  []
+  (let [registry @tooling/kind->id->handler]
+    (for [kind [:event :sub]
+          [id handler] (get registry kind)
+          :let [spec (:autonomous/tool (meta handler))]
+          :when (some? spec)]
+      {:kind kind :id id :spec spec})))
+
 (def host
   "The kernel Host for re-frame 1: one global app-db, no frames. The actor
-   rides on the event's metadata."
-  {:capabilities   #{:fx-overrides :settle :probe}
+   rides on the event's metadata. Tools declared at registration are read
+   from the registered handlers' metadata, which autonomous.re-frame.core
+   keeps there."
+  {:capabilities   #{:fx-overrides :settle :probe :declarations}
    :adapter        :autonomous.re-frame
    :registered?    (fn [kind id _frame] (registered? kind id))
    :dispatch       dispatch!
@@ -148,7 +163,8 @@
    :app-db         (fn [_opts] @rf-db/app-db)
    :check-frame    (fn [frame] (kernel/checked-frame! {:capabilities #{}} frame))
    :reg-fx         reg-fx!
-   :provide-actor! provide-actor!})
+   :provide-actor! provide-actor!
+   :declared-tools declared-tools})
 
 (defn install-pillars!
   "L4 Boundary: register the :autonomous/journal effect and the
@@ -219,6 +235,28 @@
    :args->query (fn [args] query-vector), default [id] / [id args]."
   [query-id spec]
   (kernel/reg-sub-tool host :re-frame/sub query-id spec))
+
+(defn install-declared-tools!
+  "Register as tools the events and subscriptions declared with an
+   :autonomous/tool spec in their registration metadata, through
+   autonomous.re-frame.core (an alias swap for re-frame.core):
+
+     (rf/reg-event-db :todo/add
+       {:autonomous/tool {:description \"Add a todo item\"
+                          :input [:map [:text :string]]
+                          :event-args [:text]
+                          :result-sub [:todos/visible]}}
+       (fn [db [_ text]] ...))
+
+   A spec is the one reg-event-tool or reg-sub-tool takes (:event-args
+   [:text] gives [:todo/add text]), without MCP key names: behaviour hints
+   are :read-only?, :destructive?, :idempotent? and :open-world?.
+   Every declaration is checked before any is registered, with the checks
+   reg-event-tool and reg-sub-tool make. Answers Ok of the MCP names, or
+   the first refusal as a value with nothing registered. Calling it again
+   (hot reload) replaces each tool in place."
+  []
+  (kernel/install-declared-tools! host {:event-kind :re-frame/event :sub-kind :re-frame/sub}))
 
 (defn expose-db!
   "Register app-db as a resource. opts: :uri (default re-frame://app-db),
