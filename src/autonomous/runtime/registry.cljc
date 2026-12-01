@@ -378,14 +378,28 @@
   [id a]
   (settle-with! id a #(journal/settled-entry id a (:call-detail %))))
 
+(defn- committed?
+  "Has the settle of parked `id` committed in state `st`
+   (journal/settle-committed?: its parked status, else the journal)?"
+  [st id]
+  (journal/settle-committed? (:journal st) (get-in st [:pending id]) id))
+
 (defn settle-unrecorded!
   "Record fallback Answer `a` of parked `id` and its literal
    journal/unrecorded-entry in one swap. Reads no CallDetail and redacts
-   nothing, so it does not throw on what made settle! throw. Answers the
-   entry's sequence number."
+   nothing, so it does not throw on what made settle! throw. An id whose
+   settle already committed (`committed?`: a settle! that committed, then
+   threw from a watch) is left as it is: no second entry, its answer kept,
+   no swap. Answers the entry's sequence number, or nil when it left the
+   id alone."
   [id a]
-  (let [entry (journal/unrecorded-entry id a)]
-    (settle-with! id a (constantly entry))))
+  (let [ref   (state-ref)
+        entry (journal/unrecorded-entry id a)
+        now   (now-ms)]
+    (when-not (committed? @ref id)
+      (let [[before after] (swap-vals! ref #(if (committed? % id) % (settled % id a (constantly entry) now)))]
+        (when-not (committed? before id)
+          (get-in after [:journal :seq]))))))
 
 (defn take-settled!
   "Answer for parked `id` polled by `caller` (a pending owner; nil: no actor and no
