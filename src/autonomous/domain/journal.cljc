@@ -228,3 +228,18 @@
   (let [d (unrecorded-decision (:autonomous/approval (meta ans)))]
     (cond-> {:kind :autonomous/settled :pending id :outcome :settle-failed}
       (some? d) (assoc :approval d))))
+
+(defn settle-committed?
+  "Has the settle of parked `id` committed, given its parked entry
+   `parked` (nil once collected or expired) and `journal`? The parked
+   entry's status decides while the entry is there: :pending is no, even
+   beside a stale :autonomous/settled entry for the same id (ids restart
+   when the runtime is cleared); :settled is yes, even when the journal's
+   cap has evicted its entry. Only an id no longer parked is decided by
+   the journal holding an :autonomous/settled entry for it. Pure."
+  [journal parked id]
+  (case (:status parked)
+    :pending false
+    :settled true
+    (boolean (some #(and (= :autonomous/settled (:kind %)) (= id (:pending %)))
+                   (:entries journal)))))

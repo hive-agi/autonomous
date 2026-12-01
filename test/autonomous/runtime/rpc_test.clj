@@ -217,6 +217,39 @@
             "one settled entry for the id, not a second fallback one"))
       (finally (remove-watch state k)))))
 
+(deftest a-fallback-settle-that-throws-too-is-reported-with-both-failure-types
+  (let [p        (promise)
+        reported (promise)
+        parked   (atom nil)
+        k        ::throwing-watch-on-the-fallback
+        newly    (fn [id old new] (and (nil? (wait/settled-of id (get-in old [:journal :entries])))
+                                       (wait/settled-of id (get-in new [:journal :entries]))))]
+    (add-watch state k (fn [_ _ old new]
+                         (when-let [id @parked]
+                           (when (newly id old new)
+                             (throw (ex-info "watch saw s3cret" {:value "s3cret"}))))))
+    (try
+      (a/reg-tool :slow {:description "Slow" :handler (fn [_ _] p)})
+      (let [{:keys [pending]} (binding [*err* (reporting-writer reported "parked call")]
+                                (call rw "slow" {}))]
+        (reset! parked pending)
+        (swap! state assoc :call-detail (sorted-map 1 1))
+        (deliver p {:done true})
+        (let [err (str (deref reported wait/default-ms nil))]
+          (is (str/includes? err (str "parked call " pending " could not record its answer"
+                                      " (java.lang.ClassCastException) and its fallback settle threw"))
+              "the settle's own failure is named by its type")
+          (is (str/includes? err "(clojure.lang.ExceptionInfo)") "and so is the fallback's")
+          (is (not (str/includes? err "may be unsettled")) "it does not claim the call is unsettled")
+          (is (not (str/includes? err "s3cret")) "by their types, never their messages"))
+        (is (= :settle-failed (get-in (poll-until-settled pending) [:error :type]))
+            "the fallback committed before the watch threw: the call is settled as unknown")
+        (is (= [{:kind :autonomous/settled :pending pending :outcome :settle-failed}]
+               (map #(dissoc % :seq :at)
+                    (filter #(and (= :autonomous/settled (:kind %)) (= pending (:pending %)))
+                            (:entries (:ok (a/rpc {:op :journal}))))))
+            "one settled entry for the id"))
+      (finally (remove-watch state k)))))
 
 (deftest an-async-call-joins-its-settled-entry-by-pending-id
   (a/reg-tool :slow-boom {:description "x" :handler (fn [_ _] (future (throw (ex-info "late" {:why 1}))))})

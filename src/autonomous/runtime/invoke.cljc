@@ -85,10 +85,22 @@
 
 (defn- failure-name
   "L1 host: the name of the type of what was thrown, `e`: never its
-   message or data, which may hold values. Total: never throws."
+   message or data, which may hold values. On cljs an ExceptionInfo is
+   \"ExceptionInfo\"; a js/Error is its .name when that reads as a type
+   name (an identifier of at most 64 characters), else \"Error\"; any
+   other thrown value is \"error\", its properties never read. Total:
+   never throws."
   [e]
   #?(:clj  (.getName (class e))
-     :cljs (if (instance? ExceptionInfo e) "ExceptionInfo" (or (some-> e .-name str) "error"))))
+     :cljs (try
+             (cond
+               (instance? ExceptionInfo e) "ExceptionInfo"
+               (instance? js/Error e)      (let [n (try (.-name e) (catch :default _ nil))]
+                                             (if (and (string? n) (re-matches #"[A-Za-z_$][\w$.]{0,63}" n))
+                                               n
+                                               "Error"))
+               :else                       "error")
+             (catch :default _ "error"))))
 
 (defn- unrecorded
   "L2 Promote: the :settle-failed refusal standing in for Answer `a` of a
@@ -119,10 +131,12 @@
   "L2 Boundary: settle parked call `id` with Answer `a` and its
    :autonomous/settled entry in one registry swap (registry/settle!). When
    that throws, settle it with the `unrecorded` refusal and a literal entry
-   (registry/settle-unrecorded!). An id already journaled (a settle! that
-   committed, then threw from a watch on the state) keeps its answer and
-   entry, and the throw is reported (report-settle-failure!), as is a
-   fallback that throws too. Total: never throws."
+   (registry/settle-unrecorded!). An id whose settle already committed (a
+   settle! that committed, then threw from a watch on the state) keeps its
+   answer and entry, and the throw is reported (report-settle-failure!).
+   A fallback that throws too is reported with both failures' types; it
+   may have committed before a watch threw, so the report claims neither.
+   Total: never throws."
   [id a]
   (try
     (registry/settle! id a)
@@ -131,7 +145,11 @@
         (when (nil? (registry/settle-unrecorded! id (unrecorded a e)))
           (report-settle-failure! id "settled, but a watch on the runtime state threw" e))
         (catch #?(:clj Throwable :cljs :default) e2
-          (report-settle-failure! id "may be unsettled: its fallback settle threw" e2))))))
+          (report-settle-failure!
+           id
+           (str "could not record its answer (" (failure-name e) ") and its fallback settle threw:"
+                " it is settled as unknown if the fallback committed before a watch threw, unsettled otherwise")
+           e2))))))
 
 (defn- settled-span!
   "L2 Boundary: record the :agent/settled span of parked call `id` ending
