@@ -4,6 +4,7 @@
    surface value carries no runtime state."
   (:require [autonomous.core :as a]
             [autonomous.domain.answer :as answer]
+            [autonomous.domain.journal :as journal]
             [autonomous.runtime.registry :as registry]
             [autonomous.surface :as surface]
             [clojure.test :refer [deftest is testing]]))
@@ -89,6 +90,35 @@
         (registry/clear!)
         (is (= surface/empty-surface (registry/surface-value)))
         (is (= 0 (get-in (registry/snapshot) [:journal :seq])))))))
+
+(deftest a-fallback-settle-goes-by-the-parked-status-before-the-journal
+  (let [unknown (answer/refusal :settle-failed "unknown" {})]
+    (testing "a stale settled entry for the same id does not leave a parked call Pending"
+      (registry/with-instance (registry/make-runtime)
+        (fn []
+          (registry/record! {:kind :autonomous/settled :pending "p1" :outcome :ok})
+          (let [id (registry/park!)]
+            (is (= "p1" id) "the parked id the stale entry names")
+            (is (some? (registry/settle-unrecorded! id unknown)) "the fallback settles it")
+            (is (= :settle-failed (get-in (registry/take-settled! id) [:error :type])))))))
+    (testing "a settled call whose entry the journal's cap evicted keeps its answer"
+      (registry/with-instance (registry/make-runtime)
+        (fn []
+          (let [id (registry/park!)]
+            (registry/settle! id (answer/ok 1))
+            (dotimes [_ journal/default-cap] (registry/record! {:kind :t/e}))
+            (is (empty? (filter #(= :autonomous/settled (:kind %))
+                                (get-in (registry/snapshot) [:journal :entries])))
+                "its settled entry is gone from the journal")
+            (is (nil? (registry/settle-unrecorded! id unknown)) "the fallback leaves it alone")
+            (is (= {:ok 1} (registry/take-settled! id)))))))
+    (testing "an id no longer parked is decided by the journal"
+      (registry/with-instance (registry/make-runtime)
+        (fn []
+          (let [id (registry/park!)]
+            (registry/settle! id (answer/ok 1))
+            (registry/take-settled! id)
+            (is (nil? (registry/settle-unrecorded! id unknown)) "collected and journaled: left alone")))))))
 
 (deftest a-held-lease-refusal-quotes-the-holder-as-shown
   (let [rt (registry/make-runtime)
