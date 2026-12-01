@@ -1,0 +1,12 @@
+{:addon/id           "hive.acceptance-replay-preview"
+ :addon/kind         :addon
+ :addon/type         :native
+ :addon/init-ns      "hive.acceptance-replay-preview.addon"
+ :addon/init-fn      "addon-ctor"
+ :addon/version      "0.0.1"
+ :addon/capabilities #{:tools :health-reporting}
+ :addon/config       {}
+ :addon/description  "Preview tool for planning acceptance workflows, running synthetic or host-configured cases, and replaying a supplied or host-archived receipt."
+ :addon/license      "MIT"
+ :addon/maturity     :experimental
+ :addon/trust-class  :foss}

@@ -46,6 +46,15 @@ path a human click does (for re-frame: a real `dispatch-sync` through
 interceptors and effects). Every call is
 attributed to an actor and recorded, so several agents can share one app.
 
+## Try it live
+
+<https://autonomous.buddhilw.com> runs the [fullstack todo](example/fullstack)
+for anyone: one shared list, a Rust backend that agents drive over MCP, and an
+Elm page that shows what they do. The page prints the command that connects
+your own agent. The list resets every 10 minutes, and todo text is untrusted
+input written by other visitors. How the sandbox is built:
+[deploy/playground](deploy/playground/README.md).
+
 ## Quickstart
 
 The repository ships a re-frame todo app (`example/`). Run it and drive it
@@ -105,8 +114,8 @@ comes along; re-frame and datahike stay your choice):
 io.github.hive-agi/autonomous {:mvn/version "0.2.0"}
 ```
 
-Second, a namespace that registers its surface, called from your init. This
-is the example's, shortened:
+Second, a namespace that registers its surface, called from your init. With
+the explicit style, every tool an agent may use is listed in that one file:
 
 ```clojure no-run
 (ns todo.agentic
@@ -127,6 +136,29 @@ is the example's, shortened:
   (arf/observe-events! {:payloads? true})
   (when dev? (arf/install-dev-tools!)))
 ```
+
+Or declare each tool where its event or subscription is registered. Swap
+`re-frame.core` for the mirror `autonomous.re-frame.core`, put the spec under
+`:autonomous/tool` in the registration's metadata map, and call
+`(arf/install-declared-tools!)` once from your init. The example app does it
+this way ([example/src/todo/model.cljs](example/src/todo/model.cljs)):
+
+```clojure no-run
+(ns todo.model
+  (:require [autonomous.re-frame.core :as rf]))   ; was re-frame.core
+
+(rf/reg-event-db :todo/add
+  {:autonomous/tool {:description "Add a todo item. Answers the visible todos."
+                     :input [:map [:text [:string {:min 1 :max 200}]]]
+                     :event-args [:text]
+                     :result-sub [:todos/visible]}}
+  (fn [db [_ text]] ...))
+```
+
+On re-frame2 the same map goes into `rf/reg-event`'s own metadata. The
+journal effect, the actor coeffect, the journal interceptor, settle and dry
+run, and declared tools are described for both generations in
+[doc/re-frame.md](doc/re-frame.md).
 
 ## Core concepts
 
@@ -153,6 +185,7 @@ is the example's, shortened:
 | guide | what |
 |---|---|
 | [concepts](doc/concepts.md) | tools, resources, scopes, grants, sessions, leases, journal, ledger, actors |
+| [re-frame](doc/re-frame.md) | the re-frame 1 and re-frame2 adapters, one artifact per domino: journal effect, actor coeffect, journal interceptor, settle and dry run, tools declared at registration |
 | [naming](doc/naming.md) | how a tool id becomes its MCP name: `[A-Za-z0-9_-]{1,64}`, hyphens kept, fleet names |
 | [security](doc/security.md) | remote exposure, tokens, Origin checks, tunnels, secrets via hive-compose |
 | [swarms](doc/swarms.md) | many agents on one app: spread over instances or share one under leases |
@@ -161,6 +194,7 @@ is the example's, shortened:
 | [websocket](doc/websocket.md) | production: the app dials the bridge with a runtime token, no nREPL, no inbound port |
 | [any language](doc/cabi.md) | `libautonomous`, the runtime as a C library: apps in Rust, C, Go, Zig dial the bridge and keep validation, scopes and the journal |
 | [OpenAPI](doc/openapi.md) | an OpenAPI 3 service's operations as agent tools, with no change to the service |
+| [telemetry](doc/telemetry.md) | OpenTelemetry spans of a run: clicks, re-frame events, requests, server spans, agent calls and errors, one trace per cause; findings, metrics, OTLP export |
 | [middleware](doc/middleware.md) | `autonomous.ring`: MCP from the app's own Ring/reitit stack, routes opted in by route data |
 | [sim](doc/sim.md) | provider allowlist on money-moving tools; agents pay a simulated bank over a port-forward |
 | [bb-mcp](doc/bb-mcp.md) | an app fleet mounted inside bb-mcp, beside its own tools |

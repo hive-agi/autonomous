@@ -10,6 +10,7 @@
             [autonomous.domain.answer :as answer]
             [autonomous.domain.journal :as journal]
             [autonomous.domain.lease :as lease]
+            [autonomous.domain.pending :as pending]
             [autonomous.domain.schema :as s]
             [malli.core :as m]
             [malli.error :as me]
@@ -18,6 +19,11 @@
             [autonomous.domain.naming :as naming]))
 
 (def pending-ttl-ms (* 10 60 1000))
+
+(def trace-default-cap
+  "Spans the trace ring keeps when the app sets no :cap. Spans are many
+   more than journal entries (a click can make ten), so the ring is its own."
+  5000)
 
 (defn now-ms []
   #?(:clj (System/currentTimeMillis) :cljs (js/Date.now)))
@@ -32,6 +38,8 @@
   {:epoch       (now-ms)
    :version     0
    :journal     journal/empty-journal
+   :trace       journal/empty-journal
+   :trace-opts  {:enabled? false :cap trace-default-cap}
    :call-detail nil
    :lease       nil
    :pending     {}
@@ -287,6 +295,26 @@
   (-> (swap! (state-ref) update :journal journal/append entry (now-ms) journal/default-cap)
       (get-in [:journal :seq])))
 
+(defn trace-opts
+  "How this runtime traces: {:enabled? :cap :payloads? ...}."
+  []
+  (:trace-opts @(state-ref)))
+
+(defn configure-trace!
+  "Merge `opts` into the trace options; answers them. A smaller :cap
+   trims the ring at the next span."
+  [opts]
+  (:trace-opts (swap! (state-ref) update :trace-opts merge opts)))
+
+(defn record-span!
+  "Append finished span `span` to the trace ring; answers its sequence
+   number."
+  [span]
+  (-> (swap! (state-ref)
+             (fn [st] (update st :trace journal/append span (now-ms)
+                              (get-in st [:trace-opts :cap] trace-default-cap))))
+      (get-in [:trace :seq])))
+
 (defn acquire-lease!
   "Apply the domain's lease decision for `actor`. Answers Ok lease or a
    :leased refusal naming the holder."
@@ -312,20 +340,19 @@
 ;; Parked (async) results
 ;; =============================================================================
 
-(defn- expire [pending now]
-  (into {} (remove (fn [[_ e]] (< (:at e) (- now pending-ttl-ms)))) pending))
-
 (defn park!
-  "Reserve an id for a result still being computed."
-  []
-  (let [now (now-ms)
-        st  (swap! (state-ref) (fn [st]
-                            (let [n (inc (:next-id st))]
-                              (-> st
-                                  (assoc :next-id n)
-                                  (update :pending expire now)
-                                  (assoc-in [:pending (str "p" n)] {:status :pending :at now})))))]
-    (str "p" (:next-id st))))
+  "Reserve an id for a result still being computed, started by `owner`
+   (autonomous.domain.pending/owner-of; nil: no actor and no session)."
+  ([] (park! nil))
+  ([owner]
+   (let [now (now-ms)
+         st  (swap! (state-ref) (fn [st]
+                             (let [n (inc (:next-id st))]
+                               (-> st
+                                   (assoc :next-id n)
+                                   (update :pending pending/expire now pending-ttl-ms)
+                                   (assoc-in [:pending (str "p" n)] (pending/entry owner now))))))]
+     (str "p" (:next-id st)))))
 
 (defn- settled
   "State `st` with parked `id` settled to Answer `a` (an id that expired or
@@ -375,12 +402,12 @@
           (get-in after [:journal :seq]))))))
 
 (defn take-settled!
-  "Answer for parked `id`: the settled answer (removed once taken), Pending
-   while it runs, or an :unknown-pending refusal."
-  [id]
-  (let [e (get-in @(state-ref) [:pending id])]
-    (case (:status e)
-      nil      (answer/refusal :unknown-pending (str "no pending result " id " (expired or already collected)"))
-      :pending (answer/pending id)
-      (do (swap! (state-ref) update :pending dissoc id)
-          (:answer e)))))
+  "Answer for parked `id` polled by `caller` (a pending owner; nil: no actor and no
+   session), as autonomous.domain.pending/answer-of decides it. A settled answer is
+   removed in the swap that finds its owner asking, so one concurrent taker gets it;
+   another caller's poll removes nothing."
+  ([id] (take-settled! id nil))
+  ([id caller]
+   (let [mine?    #(pending/collectable? (get-in % [:pending id]) caller)
+         [before] (swap-vals! (state-ref) #(cond-> % (mine? %) (update :pending dissoc id)))]
+     (pending/answer-of id (get-in before [:pending id]) caller))))

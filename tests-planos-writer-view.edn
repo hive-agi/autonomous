@@ -1,0 +1,4 @@
+#kaocha/v1
+{:tests [{:id :planos-writer-view
+          :test-paths ["test-planos-writer-view"]
+          :ns-patterns ["-test$"]}]}

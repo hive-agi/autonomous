@@ -33,12 +33,14 @@
   "A fleet over `members`, a vector of [target-id client-context] in fleet
    order. opts: :mode (:fleet, or :single for exactly one member),
    :probe-ms, :clock (ms), :view-ttl-ms and :max-views (bounds of :last;
-   :max-views is the total over all targets, default 1024 per target).
+   :max-views is the total over all targets, default 1024 per target),
+   :trace (a span collector, autonomous.bridge.trace/collector; the trace
+   built-ins make one on first use when none is given).
 
    :last is {view-key {:probe Probe :up Probe :touched ms}}, a view-key being
    [target-id actor scopes runtime]: :probe the latest look, :up the latest
    look that answered a manifest."
-  [members {:keys [mode probe-ms clock view-ttl-ms max-views]}]
+  [members {:keys [mode probe-ms clock view-ttl-ms max-views trace]}]
   (let [ids  (mapv first members)
         mode (or mode (if (= 1 (count ids)) :single :fleet))]
     {:mode        mode
@@ -50,7 +52,8 @@
      :view-ttl-ms (or view-ttl-ms default-view-ttl-ms)
      :max-views   (or max-views (* default-max-views (max 1 (count ids))))
      :inflight    (atom {})
-     :last        (atom {})}))
+     :last        (atom {})
+     :trace       (atom trace)}))
 
 (defn from-context
   "The single-mode fleet of client context `ctx` (the bridge as it always
@@ -229,14 +232,17 @@
 
 (defn call!
   "Answer of calling exposed tool `exposed` with `args` as `session`, from
-   the owning target. A Pending id comes back qualified by the target."
-  [f session exposed args]
-  (let [r (route-tool f session exposed)]
-    (if (answer/refused? r)
-      r
-      (let [{:keys [target local]} (:ok r)]
-        (fleet/qualify (:view f) target
-                       (client/call! (member f target) (on f session target) local args))))))
+   the owning target. A Pending id comes back qualified by the target.
+   `caller` is the optional agent coordinate of the issuing step, sent with
+   the request so the runtime records it on the call entry; nil for none."
+  ([f session exposed args] (call! f session exposed args nil))
+  ([f session exposed args caller]
+   (let [r (route-tool f session exposed)]
+     (if (answer/refused? r)
+       r
+       (let [{:keys [target local]} (:ok r)]
+         (fleet/qualify (:view f) target
+                        (client/call! (member f target) (on f session target) local args caller)))))))
 
 (defn read-resource
   "Answer of reading exposed resource `uri` as `session`."

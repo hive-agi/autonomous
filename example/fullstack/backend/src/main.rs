@@ -9,9 +9,16 @@
 //!
 //! Environment:
 //!   TODO_BIND                  HTTP address           [127.0.0.1:8090]
-//!   TODO_STATIC                the built frontend     [../frontend/dist]
+//!   TODO_STATIC                the built frontend     [../frontend/dist];
+//!                              only the files in statics::ALLOWED, read
+//!                              once at start, are served
 //!   AUTONOMOUS_WS_URL          the bridge             [ws://127.0.0.1:7890/autonomous/ws]
 //!   AUTONOMOUS_BACKEND_TOKEN   runtime token of target "backend"
+//!   AUTONOMOUS_BACKEND_TOKEN_FILE  a file holding it instead (wins; one
+//!                              trailing newline is dropped), so the token
+//!                              never sits in the process environment
+//!   TODO_MAX_BRIDGE_SILENT_SECS  /healthz answers 503 once the bridge has
+//!                              sent nothing for this long          [180]
 //!   AUTONOMOUS_FRONTEND_TOKEN  runtime token of target "frontend", handed
 //!                              to the browser by /config.json (a local demo;
 //!                              a real app gets it from its own login)
@@ -24,8 +31,11 @@
 //!                                                      [0 = never]
 //!   PLAYGROUND_MCP_URL         public MCP endpoint; when set, /config.json
 //!   PLAYGROUND_AGENT_TOKEN     tells visitors how to connect their own agent
+//!   PLAYGROUND_AGENT_TOKEN_FILE  the same, read from a file (wins)
 
 mod agent_tools;
+mod health;
+mod statics;
 mod store;
 
 use std::io::{Read, Write};
@@ -35,7 +45,9 @@ use std::thread;
 use std::time::Duration;
 
 use agent_tools::agent_tools;
-use autonomous::{json, Dial, Runtime, Value};
+use health::health;
+use autonomous::{json, Dial, Link, Runtime, Value};
+use statics::Statics;
 use store::{added, removed, toggled, Limits, Store};
 use tiny_http::{Header, Method, Request, Response, Server};
 
@@ -49,6 +61,8 @@ struct Shared {
     store: Arc<Mutex<Store>>,
     streams: Arc<Mutex<Vec<Sender<String>>>>,
     journal: Sender<Value>,
+    link: Link,
+    max_silent: Duration,
 }
 
 impl Shared {
@@ -100,23 +114,12 @@ fn body_json(req: &mut Request) -> Value {
     serde_json::from_str(&s).unwrap_or(Value::Null)
 }
 
-fn serve_static(req: Request, dir: &str, path: &str) {
-    let name = if path == "/" {
-        "index.html"
-    } else {
-        path.trim_start_matches('/')
-    };
-    let mime = match name.rsplit('.').next() {
-        Some("html") => "text/html; charset=utf-8",
-        Some("js") => "text/javascript",
-        Some("css") => "text/css",
-        _ => "application/octet-stream",
-    };
-    match (!name.contains("..")).then(|| std::fs::read(format!("{dir}/{name}"))) {
-        Some(Ok(bytes)) => req
-            .respond(Response::from_data(bytes).with_header(header("Content-Type", mime)))
+fn serve_static(req: Request, statics: &Statics, path: &str) {
+    match statics.get(path) {
+        Some((mime, bytes)) => req
+            .respond(Response::from_data(bytes.to_vec()).with_header(header("Content-Type", mime)))
             .ok(),
-        _ => req.respond(text_response(404, "not found")).ok(),
+        None => req.respond(text_response(404, "not found")).ok(),
     };
 }
 
@@ -161,7 +164,7 @@ fn event_stream(req: Request, shared: &Shared) {
     });
 }
 
-fn handle(mut req: Request, shared: &Shared, dir: &str, config: &Value) {
+fn handle(mut req: Request, shared: &Shared, statics: &Statics, config: &Value) {
     let path = req.url().split('?').next().unwrap_or("/").to_string();
     let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
     let method = req.method().clone();
@@ -217,7 +220,11 @@ fn handle(mut req: Request, shared: &Shared, dir: &str, config: &Value) {
         (Method::Get, ["config.json"]) => {
             req.respond(json_response(config)).ok();
         }
-        (Method::Get, _) => serve_static(req, dir, &path),
+        (Method::Get, ["healthz"]) => {
+            let (code, body) = health(shared.link.silent_for(), shared.max_silent);
+            req.respond(json_response(&body).with_status_code(code)).ok();
+        }
+        (Method::Get, _) => serve_static(req, statics, &path),
         _ => {
             req.respond(text_response(404, "not found")).ok();
         }
@@ -226,6 +233,26 @@ fn handle(mut req: Request, shared: &Shared, dir: &str, config: &Value) {
 
 fn env(k: &str, default: &str) -> String {
     std::env::var(k).unwrap_or_else(|_| default.to_string())
+}
+
+/// A secret named `k`: the content of the file `<k>_FILE` when that is set
+/// (one trailing newline dropped), else the variable `k`, else "".
+/// Exits when the file is set but unreadable: a silent "" would run the
+/// backend without its token.
+fn secret(k: &str) -> String {
+    secret_from(k, |v| std::env::var(v).ok()).unwrap_or_else(|e| {
+        eprintln!("todo-backend: {e}");
+        std::process::exit(2)
+    })
+}
+
+fn secret_from(k: &str, var: impl Fn(&str) -> Option<String>) -> Result<String, String> {
+    match var(&format!("{k}_FILE")).filter(|p| !p.is_empty()) {
+        Some(path) => std::fs::read_to_string(&path)
+            .map(|s| s.strip_suffix('\n').unwrap_or(&s).trim_end_matches('\r').to_string())
+            .map_err(|e| format!("{k}_FILE {path}: {e}")),
+        None => Ok(var(k).unwrap_or_default()),
+    }
 }
 
 fn env_num(k: &str, default: usize) -> usize {
@@ -243,7 +270,7 @@ fn page_config(ws_url: &str, reset_secs: usize, limits: Limits) -> Value {
     if !mcp_url.is_empty() {
         config["playground"] = json!({
             "mcpUrl": mcp_url,
-            "agentToken": env("PLAYGROUND_AGENT_TOKEN", ""),
+            "agentToken": secret("PLAYGROUND_AGENT_TOKEN"),
             "resetSecs": reset_secs,
             "maxTodos": limits.max_todos,
             "maxText": limits.max_text,
@@ -256,7 +283,7 @@ fn main() {
     let bind = env("TODO_BIND", "127.0.0.1:8090");
     let dir = env("TODO_STATIC", "../frontend/dist");
     let ws_url = env("AUTONOMOUS_WS_URL", "ws://127.0.0.1:7890/autonomous/ws");
-    let backend_token = env("AUTONOMOUS_BACKEND_TOKEN", "");
+    let backend_token = secret("AUTONOMOUS_BACKEND_TOKEN");
     let limits = Limits {
         max_todos: env_num("TODO_MAX_TODOS", 0),
         max_text: env_num("TODO_MAX_TEXT", 200),
@@ -264,12 +291,19 @@ fn main() {
     };
     let reset_secs = env_num("TODO_RESET_SECS", 0);
     let config = page_config(&ws_url, reset_secs, limits);
+    let (statics, missing) = Statics::load(&dir);
+    if !missing.is_empty() {
+        eprintln!("todo-backend: not in {dir}, not served: {}", missing.join(" "));
+    }
+    let statics = Arc::new(statics);
 
     let (journal_tx, journal_rx) = channel::<Value>();
     let shared = Shared {
         store: Arc::new(Mutex::new(Store::new(limits))),
         streams: Arc::default(),
         journal: journal_tx,
+        link: Link::default(),
+        max_silent: Duration::from_secs(env_num("TODO_MAX_BRIDGE_SILENT_SECS", 180) as u64),
     };
     if reset_secs > 0 {
         shared.store.lock().unwrap().reset();
@@ -287,11 +321,11 @@ fn main() {
     let server = Arc::new(Server::http(&bind).expect("could not bind"));
     eprintln!("todo-backend: http://{bind}");
     for _ in 0..16 {
-        let (server, shared, dir, config) =
-            (server.clone(), shared.clone(), dir.clone(), config.clone());
+        let (server, shared, statics, config) =
+            (server.clone(), shared.clone(), statics.clone(), config.clone());
         thread::spawn(move || {
             for req in server.incoming_requests() {
-                handle(req, &shared, &dir, &config);
+                handle(req, &shared, &statics, &config);
             }
         });
     }
@@ -308,10 +342,48 @@ fn main() {
     }
     let dial = Dial::new(&ws_url, &backend_token)
         .runtime_id("backend-1")
-        .label("todo backend (Rust)");
+        .label("todo backend (Rust)")
+        .link(shared.link.clone());
     rt.serve(&dial, |rt| {
         while let Ok(entry) = journal_rx.try_recv() {
             rt.journal(&entry);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn vars(kv: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let m: HashMap<String, String> =
+            kv.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        move |k| m.get(k).cloned()
+    }
+
+    #[test]
+    fn a_secret_file_wins_over_the_variable_and_loses_its_newline() {
+        let f = std::env::temp_dir().join(format!("todo-secret-{}", std::process::id()));
+        std::fs::write(&f, "from-file\n").unwrap();
+        let p = f.to_string_lossy().into_owned();
+        let got = secret_from("T", vars(&[("T", "from-env"), ("T_FILE", &p)]));
+        assert_eq!(got, Ok("from-file".to_string()));
+        std::fs::write(&f, "crlf\r\n").unwrap();
+        assert_eq!(secret_from("T", vars(&[("T_FILE", &p)])), Ok("crlf".to_string()));
+        std::fs::remove_file(&f).unwrap();
+    }
+
+    #[test]
+    fn without_a_file_the_variable_or_nothing() {
+        assert_eq!(secret_from("T", vars(&[("T", "v")])), Ok("v".to_string()));
+        assert_eq!(secret_from("T", vars(&[("T", "v"), ("T_FILE", "")])), Ok("v".to_string()));
+        assert_eq!(secret_from("T", vars(&[])), Ok(String::new()));
+    }
+
+    #[test]
+    fn an_unreadable_secret_file_is_an_error_not_an_empty_token() {
+        let got = secret_from("T", vars(&[("T", "v"), ("T_FILE", "/nonexistent/token")]));
+        assert!(got.unwrap_err().starts_with("T_FILE /nonexistent/token"));
+    }
 }

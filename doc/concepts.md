@@ -79,7 +79,11 @@ Every call answers one of three shapes:
   500 ms) until the call timeout (30 s by default, `--timeout-ms` to change).
   A result still running after that is answered as pending, and the agent
   collects it later with `autonomous_poll`. A parked result is kept for
-  10 minutes.
+  10 minutes. Only the caller that started the call collects it: the same
+  actor, from any session, or, when the call named no actor, the same
+  session. Any other caller's poll is refused with `:not-owner` and the
+  result stays parked. A call with neither an actor nor a session has no
+  owner: every caller with no session may collect it.
 
 A re-frame event tool with `:async? true` answers `{:queued event}` at once,
 without waiting for the event to run.
