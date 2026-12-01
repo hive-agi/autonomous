@@ -141,6 +141,32 @@
   (when (string? s)
     (re-find #"(?s)-----BEGIN PGP SIGNATURE-----.*?-----END PGP SIGNATURE-----\r?\n?" s)))
 
+(def ^:private stderr-console
+  "L1 host: the process's stderr as one PrintWriter built straight over
+   System/err, so its checkError reports that PrintStream's error flag
+   (stderr closed, a broken pipe), which the root *err* never does."
+  (delay (java.io.PrintWriter. System/err true)))
+
+(defn- default-console
+  "L1 host: the console a solicit prints on when it is given none: the
+   process's stderr (`stderr-console`) while *err* is the root *err*, and
+   a rebound *err* (an nREPL session, a test) as it is."
+  []
+  (let [err *err*]
+    (if (identical? err (.getRawRoot #'*err*)) @stderr-console err)))
+
+(defn- dead-console?
+  "L1 host: has a write to console `out` failed? A PrintWriter answers by
+   its own checkError, which also asks the PrintStream it was built over
+   (`stderr-console`). The root *err* is a PrintWriter over an
+   OutputStreamWriter over System/err, and System/err is a PrintStream that
+   swallows the IOException, so that PrintWriter never sees it: for the
+   root *err* the answer is System/err's own checkError. Both flags are
+   sticky: once set they stay set."
+  [out]
+  (or (and (instance? java.io.PrintWriter out) (.checkError ^java.io.PrintWriter out))
+      (and (identical? out (.getRawRoot #'*err*)) (.checkError System/err))))
+
 (defn console!
   "L1 Boundary: print on the gate's own console `out` the request it is
    waiting on, rendered per line by `lines` (hive-cloak's
@@ -150,24 +176,27 @@
    hive ask only ties the prompts for one request together, and anyone who
    knows the hash can print it beside a different request. Throws
    :invalid-approval, printing nothing, when `lines` is not a function or
-   renders no line, and after printing when `out` is a PrintWriter that
-   reports an error (checkError: stderr closed, a broken pipe), so the
+   renders no line; when writing to `out` throws an IOException; and after
+   printing when `out` reports a failed write (`dead-console?`), so the
    caller never asks without the console. A console that accepts the text
    and discards it (/dev/null) cannot be told apart from a working one."
   [out lines nonce request request-sha256]
-  (let [rows (when (ifn? lines) (seq (lines request request-sha256)))]
+  (let [rows (when (ifn? lines) (seq (lines request request-sha256)))
+        dead (fn [] (ex-info "the gate console cannot be written, so the request is not asked"
+                             {:autonomous/error :invalid-approval}))]
     (when-not rows
       (throw (ex-info "the gate console cannot render the request, so it is not asked"
                       {:autonomous/error :invalid-approval})))
     (locking out
-      (binding [*out* out]
-        (println (str "[" (subs (str nonce) 0 (min 8 (count (str nonce)))) "] waiting for a signed approval;"
-                      " this console is the request; the prefix only matches it to the other prompt"))
-        (run! println rows)
-        (flush))
-      (when (and (instance? java.io.PrintWriter out) (.checkError ^java.io.PrintWriter out))
-        (throw (ex-info "the gate console cannot be written, so the request is not asked"
-                        {:autonomous/error :invalid-approval}))))))
+      (try
+        (binding [*out* out]
+          (println (str "[" (subs (str nonce) 0 (min 8 (count (str nonce)))) "] waiting for a signed approval;"
+                        " this console is the request; the prefix only matches it to the other prompt"))
+          (run! println rows)
+          (flush))
+        (catch java.io.IOException _ (throw (dead))))
+      (when (dead-console? out)
+        (throw (dead))))))
 
 (defn hive-solicit-with
   "L1 adapter (clj): `hive-solicit` over the hive-cloak functions it is
@@ -177,7 +206,7 @@
    re-resolves anything. Each request first prints on `:console` (see
    `console!`); when that cannot render the request, the solicit's promise
    throws and the ask is never sent, so the asker denies."
-  [{:keys [statement lines]} {:keys [ask! agent-id timeout-ms console] :or {timeout-ms 120000 console *err*}}]
+  [{:keys [statement lines]} {:keys [ask! agent-id timeout-ms console] :or {timeout-ms 120000 console (default-console)}}]
   (when-not (and (ifn? statement) (ifn? lines))
     (throw (ex-info "hive-solicit needs hive-cloak on the classpath"
                     {:autonomous/error :invalid-approval})))
@@ -206,7 +235,7 @@
    injected by the app (a client of the hive's ask, with
    hive-mcp.hivemind.messaging/ask!'s shape); nothing is resolved in this
    process. Before it asks, the request is printed on the gate's own
-   `:console` (default *err*, see `console!`): anything in the hive can
+   `:console` (default stderr, see `console!`): anything in the hive can
    rewrite the ask's text, so the operator reads the request there, and
    when the console cannot render it nothing is asked. The ask carries the
    request (escaped per line), the hash prefix and the exact statement to
@@ -227,7 +256,7 @@
    the console cannot render the request, the signer is never asked. No
    signature, no answer."
   ([] (cloak-solicit {}))
-  ([{:keys [timeout-ms console] :or {timeout-ms 120000 console *err*}}]
+  ([{:keys [timeout-ms console] :or {timeout-ms 120000 console (default-console)}}]
    (let [sign! (cloak 'sign-approval!)
          lines (cloak 'approval-request-lines)]
      (when-not (and sign! lines)

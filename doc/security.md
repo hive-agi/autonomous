@@ -188,13 +188,27 @@ neither sees nor calls them. Still, install them only in development builds
 
 `autonomous.approval.signed` prints each request on the gate's own console
 (`:console`, stderr by default) before it asks anyone, and the operator
-reads the request there (hive-cloak `doc/signed-approval.md`). When the
-console is a `PrintWriter` that reports an error after the flush (stderr
-closed, a broken pipe), the request is denied and nothing is asked. A
-console that accepts the text and throws it away cannot be detected: with
-stderr redirected to `/dev/null` the ask still goes out and the operator
-sees nothing. Run the gate with its stderr on a terminal or a log the
-operator reads.
+reads the request there (hive-cloak `doc/signed-approval.md`). After the
+flush the gate checks whether a write to the console failed, and when one
+did the request is denied and nothing is asked. What it detects:
+
+- the default console: the error flag of `System/err` (stderr closed, a
+  broken pipe). The gate writes to a `PrintWriter` built straight over
+  `System/err` for this, because Clojure's own `*err*` never reports the
+  `IOException` that `System/err` swallows;
+- a `:console` that is a `PrintWriter`: its `checkError`, which also asks
+  a `PrintStream` it was built over. Clojure's root `*err*` passed as
+  `:console` is checked through `System/err`'s flag;
+- any other `:console` writer: an `IOException` thrown while printing.
+
+When no `:console` is given and `*err*` is rebound to another writer (an
+nREPL session, a test), that writer is the console and is checked as
+itself, not as stderr. The error flags are sticky: after one
+failed write the gate denies every later request until it is restarted
+with a working console. A console that accepts the text and throws it
+away cannot be detected: with stderr redirected to `/dev/null` the ask
+still goes out and the operator sees nothing. Run the gate with its stderr
+on a terminal or a log the operator reads.
 
 ## What to check before exposing an app
 
