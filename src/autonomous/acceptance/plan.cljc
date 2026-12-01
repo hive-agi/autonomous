@@ -19,6 +19,7 @@
    Pure. Data in, `autonomous.domain.answer` out."
   (:require [autonomous.acceptance.authority :as authority]
             [autonomous.acceptance.binding :as binding]
+            [autonomous.acceptance.route :as route]
             [autonomous.acceptance.wire :as wire]
             [autonomous.domain.answer :as answer]))
 
@@ -44,7 +45,8 @@
   ;; :step and :binding are this compiler's OWN vocabulary, so a declaration
   ;; may spell them bare or namespaced; read either rather than destructure
   (let [step    (or (:step/name decl) (:step decl))
-        binding (or (:step/binding decl) (:binding decl))]
+        binding (or (:step/binding decl) (:binding decl))
+        capability (:step/capability decl)]
     (answer/bind
      (binding/resolve-binding ctx (assoc binding
                                          :binding/case case-id
@@ -52,10 +54,11 @@
                                          :binding/index idx))
      (fn [op]
        (answer/ok
-        (assoc op
-               :step/id    (step-ids case-id step)
-               :step/index idx
-               :step/name  step))))))
+        (cond-> (assoc op
+                       :step/id    (step-ids case-id step)
+                       :step/index idx
+                       :step/name  step)
+          capability (assoc :op/capability capability)))))))
 
 (defn- plan-case
   "Resolve every step of `case` and attach its checks. Any refusal aborts the
@@ -65,6 +68,7 @@
   ;; UNQUALIFIED :id and reads nil — the same trap on every namespaced key
   (let [id      (:case/id case)
         persona (:case/persona case)
+        ctx     (assoc ctx :case/persona persona)
         ;; a declaration may spell these namespaced or bare; accept either, so
         ;; a fixture written plainly is not silently an empty case
         steps   (or (:case/steps case) (:steps case))
@@ -87,11 +91,23 @@
                                            ;; both discharge `route-answered` cannot collide
                                            (let [obligation (or (:check/obligation c) (:obligation c))
                                                  step       (or (:check/step c) (:step c))]
-                                             {:check/id         (check-id id step obligation)
-                                              :check/step       (step-ids id step)
-                                              :check/obligation obligation
-                                              :check/on         :check/pass
-                                              :check/expect     (get expects obligation)}))
+                                             (cond-> {:check/id         (check-id id step obligation)
+                                                      :check/step       (step-ids id step)
+                                                      :check/obligation obligation
+                                                      :check/on         :check/pass
+                                                      :check/expect     (get c :check/expect
+                                                                            (get expects obligation))}
+                                               (contains? c :check/readback)
+                                               (assoc :check/readback (:check/readback c))
+
+                                               (contains? c :check/fixture)
+                                               (assoc :check/fixture (:check/fixture c))
+
+                                               (contains? c :check/trace)
+                                               (assoc :check/trace (:check/trace c))
+
+                                               (contains? c :check/log)
+                                               (assoc :check/log (:check/log c)))))
                                          (or (mapcat :checks steps) []))
                      :case/intent  (:case/intent case)})))))
 
@@ -105,7 +121,9 @@
       :workflow/contract anchor-or-nil
       :workflow/app     {:app/controls {…} :app/routes […] :app/transitions {…}}
       :workflow/cases   [{:case/id … :case/persona … :case/intent … :case/steps […]}]}
-   "
+
+   A step's check can supply :check/expect. Otherwise it uses the case's
+   expectation for that obligation."
   [workflow]
   ;; every key spelled out: a `:keys [workflow/id]` vector binds the
   ;; UNQUALIFIED :id and reads nil, which silently plans an empty workflow
@@ -136,8 +154,9 @@
                      ;; the anchors this plan was compiled against, by identity
                      ;; only: a reader can tell a wire change from an
                      ;; authority change from a route change
-                     :plan/anchors     {:wire      (wire/format-line (:wire ctx))
-                                        :authority (authority/format-line (:authority ctx))}
+                     :plan/anchors     (cond-> {:wire (wire/format-line (:wire ctx))
+                                                :authority (authority/format-line (:authority ctx))}
+                                         (:route ctx) (assoc :route (route/format-line (:route ctx))))
                      :plan/cases       (vec cs)
                      :plan/summary     {:cases (count cs)
                                         :steps (reduce + (map (comp count :case/steps) cs))

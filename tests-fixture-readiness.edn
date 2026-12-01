@@ -1,0 +1,4 @@
+#kaocha/v1
+{:tests [{:id :fixture-readiness
+          :test-paths ["test-fixture-readiness"]
+          :ns-patterns ["-test$"]}]}

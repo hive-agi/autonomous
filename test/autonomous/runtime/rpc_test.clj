@@ -82,17 +82,17 @@
    naming the id when it has not within the wait's deadline."
   [id]
   (wait/await-settled! state id)
-  (a/rpc {:op :poll :id id}))
+  (a/rpc (merge rw {:op :poll :id id})))
 
 (deftest async-results-park-then-settle
   (let [p (promise)]
     (a/reg-tool :slow {:description "Slow" :handler (fn [_ _] p)})
     (let [{:keys [pending]} (call rw "slow" {})]
       (is (string? pending))
-      (is (= {:pending pending} (a/rpc {:op :poll :id pending})))
+      (is (= {:pending pending} (a/rpc (merge rw {:op :poll :id pending}))))
       (deliver p {:done true})
       (is (= {:ok {:done true}} (poll-until-settled pending)))
-      (is (= :unknown-pending (get-in (a/rpc {:op :poll :id pending}) [:error :type]))
+      (is (= :unknown-pending (get-in (a/rpc (merge rw {:op :poll :id pending})) [:error :type]))
           "a collected result is gone"))))
 
 (deftest a-failed-future-settles-as-a-refusal

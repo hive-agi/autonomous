@@ -116,6 +116,19 @@
         (is (= (count ids) (count (distinct ids)))
             "a map keyed by :check/id would otherwise lose one verdict")))))
 
+(deftest checks-can-declare-different-statuses-in-one-case
+  (let [update-check (assoc (fx/check :update :route-answered)
+                            :check/expect {:expect/status 200})
+        workflow (assoc-in fx/writer-workflow
+                           [:workflow/cases 0 :case/steps 1 :checks]
+                           [update-check])
+        result (plan/generate workflow)
+        checks (get-in result [:ok :plan/cases 0 :case/checks])]
+    (is (answer/ok? result))
+    (is (= [[:case/escritorio-write.create.route-answered {:expect/status 201}]
+            [:case/escritorio-write.update.route-answered {:expect/status 200}]]
+           (mapv (juxt :check/id :check/expect) (take 2 checks))))))
+
 ;; -----------------------------------------------------------------------------
 ;; THE WIRE GATE: a declared operation must exist in the inventory
 
@@ -211,6 +224,28 @@
                                        [:workflow/cases 0 :case/steps 0 :step/binding
                                         :binding/authority] req))]
         (is (= :no-authority-projection (answer/outcome a)))))))
+
+(deftest an-explicit-denial-needs-a-known-missing-capability-for-the-case-persona
+  (let [req {:authority/persona :agentes
+             :authority/capability :perm/WRITE_REFERENCE
+             :authority/expect :denied}
+        make-case (fn [persona requirement projection]
+                    (-> (with-anchors fx/read-workflow reference-wire projection)
+                        (assoc-in [:workflow/cases 0 :case/persona] persona)
+                        (assoc-in [:workflow/cases 0 :case/steps 0 :step/binding
+                                   :binding/authority] requirement)))
+        accepted (plan/generate (make-case :agentes req authz))]
+    (is (answer/ok? accepted) (pr-str accepted))
+    (is (= req (get-in accepted [:ok :plan/cases 0 :case/steps 0 :op/authority])))
+    (doseq [[persona requirement projection outcome]
+            [[:escritorio (assoc req :authority/persona :escritorio) authz :authority-unexpected-grant]
+             [:unknown (assoc req :authority/persona :unknown) authz :unknown-persona]
+             [:agentes (assoc req :authority/capability :perm/WRITE_REFERNCE) authz :unknown-capability]
+             [:agentes (dissoc req :authority/capability) authz :unknown-capability]
+             [:escritorio req authz :authority-persona-mismatch]
+             [:agentes (assoc req :authority/expect :maybe) authz :invalid-authority-expectation]
+             [:agentes req nil :no-authority-anchor]]]
+      (is (= outcome (answer/outcome (plan/generate (make-case persona requirement projection))))))))
 
 ;; -----------------------------------------------------------------------------
 ;; Negative: each declared defect is its own refusal

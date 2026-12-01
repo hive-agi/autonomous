@@ -9,7 +9,8 @@
   org.clojure/data.json {:mvn/version "2.5.2"}
   nrepl/nrepl           {:mvn/version "1.3.1"}
   ;; autonomous.openapi.load reads YAML specs (built into babashka).
-  clj-commons/clj-yaml  {:mvn/version "1.0.29"}}
+  clj-commons/clj-yaml  {:mvn/version "1.0.29"}
+  io.github.hive-agi/propolis {:mvn/version "0.1.3"}}
 
  :aliases
  {;; Canonical hive release entrypoint (clojure -T:build <task>): jar / install /
@@ -33,10 +34,16 @@
   :datahike {:extra-deps {io.replikativ/datahike {:mvn/version "0.7.1624"}}}
 
   :test
-  {:extra-paths ["test" "test-cljc"]
+  ;; bridge/src is on the test classpath because the acceptance intake reads a
+  ;; REAL OpenAPI document with the same loader the bridge uses
+  ;; (autonomous.openapi.load + derive), rather than a second YAML reader that
+  ;; could disagree with the one that actually serves tools.
+  {:extra-paths ["test" "test-cljc" "bridge/src"]
    :extra-deps {lambdaisland/kaocha             {:mvn/version "1.91.1392"}
                 org.clojure/test.check          {:mvn/version "1.1.3"}
-                io.github.hive-agi/hive-test    {:mvn/version "0.5.2"}
+                ;; The evidence provider will return to a Maven pin after release.
+                io.github.hive-agi/hive-test    {:git/url "https://github.com/hive-agi/hive-test.git"
+                                                 :git/sha "f58c486e320226123fc051ec24a105734ce7d89f"}
                 io.github.hive-agi/hive-schemas {:mvn/version "0.2.2"}
                 io.replikativ/datahike          {:mvn/version "0.7.1624"}
                 ;; optional at runtime: autonomous.ring resolves reitit lazily
@@ -58,7 +65,7 @@
   {:extra-paths ["test-cljs" "test-cljc" "example/src"]
    :extra-deps {thheller/shadow-cljs {:mvn/version "3.4.11"}
                 org.clojure/test.check {:mvn/version "1.1.3"}
-                re-frame/re-frame    {:mvn/version "1.4.3"}
+                re-frame/re-frame    {:mvn/version "1.4.7"}
                 reagent/reagent      {:mvn/version "1.2.0"}}}
 
   ;; ClojureScript against real re-frame2 (autonomous.re-frame2), which
@@ -82,7 +89,57 @@
   ;; for the example. Its suite is a bridge suite: example/orders/README.md.
   :example/orders-dev
   {:extra-paths ["example/orders/src" "example/orders/test"]}
-  :recife-test {:extra-paths ["test-recife"]}
+  ;; Use with :test, Hive CLJS, and Chromium installed for Playwright.
+  :browser-witness-test {:extra-paths ["test-browser"]
+                         :main-opts ["-m" "kaocha.runner" "--config-file" "tests-browser-witness.edn"]}
+
+  ;; Use with :test, the Hive CLJS and Hive Test evidence providers,
+  ;; Chromium, and a local postgres:16-alpine image.
+  :browser-db-witness-test
+  {:extra-paths ["test-browser" "test-browser-db"]
+   :extra-deps {io.github.hive-agi/hive-acceptance-replay-preview
+                {:local/root "hive/acceptance-replay-preview"}}
+   :main-opts ["-m" "kaocha.runner" "--config-file" "tests-browser-db-witness.edn"]}
+
+  ;; Use with :test, the Hive Test provider and the pinned backend bundle.
+  :planos-denial-test
+  {:extra-paths ["test-planos-denial"]
+   :main-opts ["-m" "kaocha.runner" "--config-file" "tests-planos-denial.edn"]}
+
+  ;; Combine with :planos-denial-test, the Hive CLJS provider and Chromium.
+  :planos-writer-view-test
+  {:extra-paths ["test-planos-writer-view" "test-browser"]
+   :main-opts ["-m" "kaocha.runner" "--config-file" "tests-planos-writer-view.edn"]}
+
+  ;; Combine with :planos-denial-test and the Hive Recife provider.
+  :planos-denial-model-test
+  {:extra-paths ["test-planos-denial-model"]
+   :main-opts ["-m" "kaocha.runner" "--config-file" "tests-planos-denial-model.edn"]}
+
+  ;; Supply the Hive Test and Hive Compose providers on this isolated basis.
+  :fixture-readiness-test
+  {:extra-paths ["test" "test-fixture-readiness"]
+   :extra-deps {lambdaisland/kaocha {:mvn/version "1.91.1392"}
+                io.github.hive-agi/hive-acceptance-replay-preview
+                {:local/root "hive/acceptance-replay-preview"}}
+   :main-opts ["-m" "kaocha.runner" "--config-file" "tests-fixture-readiness.edn"]}
+
+  ;; Supply the Hive Test and Hive Datahike providers on this isolated basis.
+  :datahike-evidence-test
+  {:extra-paths ["test" "test-datahike"]
+   :extra-deps {lambdaisland/kaocha {:mvn/version "1.91.1392"}
+                io.github.hive-agi/hive-acceptance-replay-preview
+                {:local/root "hive/acceptance-replay-preview"}}
+   :main-opts ["-m" "kaocha.runner" "--config-file" "tests-datahike-evidence.edn"]}
+
+  ;; Use with :test and the JVM Hive Recife dependency on the classpath.
+  :recife-test {:extra-paths ["test-recife"]
+                :main-opts ["-m" "kaocha.runner" "--config-file" "tests-recife.edn"]}
+
+  ;; Supply the pinned DomainSpec, authz contract and OpenAPI files, then use
+  ;; clojure -M:test:planos-artifact-test (see the suite for the input names).
+  :planos-artifact-test
+  {:main-opts ["-m" "kaocha.runner" "--config-file" "tests-planos-artifact.edn"]}
 
   :cli-test {:extra-paths ["bridge/src" "bridge/test"]
              :main-opts ["-m" "kaocha.runner" "--config-file" "tests-cli.edn"]}}}

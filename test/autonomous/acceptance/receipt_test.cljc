@@ -24,6 +24,7 @@
    an independent observable. No test oracle is generated from the observations:
    expectations come from the plan."
   (:require [autonomous.acceptance.adapter :as adapter]
+            [autonomous.acceptance.log :as log]
             [autonomous.acceptance.plan :as plan]
             [autonomous.acceptance.planos-fixture :as fx]
             [autonomous.acceptance.receipt :as receipt]
@@ -415,6 +416,12 @@
   (testing "a present but wrong value fails"
     (is (= :fail (receipt/expectation-verdict {:expect/status 201}
                                               {:expect/status 409}))))
+  (testing "positive evidence must cover every comparable expectation"
+    (let [declared {:expect/status 201 :expect/present true}]
+      (is (nil? (receipt/expectation-verdict declared {:expect/status 201})))
+      (is (= :fail (receipt/expectation-verdict declared {:expect/status 409})))
+      (is (= :ok (receipt/expectation-verdict declared
+                                              {:expect/status 201 :expect/present true})))))
   (testing "an absent expectation is its own declared outcome"
     (is (= :ok (receipt/expectation-verdict {:expect/present :absent}
                                             {:expect/present :absent}))))
@@ -521,6 +528,25 @@
 ;; The port seam: the verdict is the diagnosis's, never the wrapper's
 ;; =============================================================================
 
+(deftest the-wrapper-does-not-infer-independent-readback-from-the-obligation
+  (let [service (:adapter (reference-service {}))
+        wrapped (update service :adapter/observe
+                        (fn [observe]
+                          (fn [op ctx]
+                            (answer/bind
+                             (observe op ctx)
+                             (fn [observations]
+                               (answer/ok
+                                (mapv (fn [obs]
+                                        (if (= :readback-absent (:observed/obligation obs))
+                                          (dissoc obs :observed/provenance)
+                                          obs))
+                                      observations)))))))
+        result (receipt/run {:diagnosis reference-diagnosis :adapters [wrapped]}
+                            {:plan (own-plan) :run/id "run-unlabelled"
+                             :run/case :case/svc-write})]
+    (is (= :unindependent-readback (answer/outcome result)))))
+
 (deftest the-wrapper-does-not-decide-the-verdict
   (let [svc (reference-service {})
         p   (own-plan)]
@@ -552,6 +578,41 @@
       (is (= :passed (:replay/verdict (:ok a))))
       (is (= :passed (:replay/stored (:ok a))))
       (is (true? (:replay/agrees? (:ok a)))))))
+
+(deftest replay-refuses-checks-that-disagree-with-the-pinned-plan
+  (let [saved (receipt-of)
+        replay (fn [r] (receipt/replay {:diagnosis reference-diagnosis} r {}))]
+    (doseq [edited [(assoc saved :receipt/checks [])
+                   (assoc-in saved [:receipt/checks 0 :check/declared :expect/status] 200)
+                   (update saved :receipt/pin dissoc :pin/plan)
+                   (assoc-in saved [:receipt/pin :pin/contract :contract/version] "other")]]
+      (is (= :malformed-receipt (answer/outcome (replay edited)))))))
+
+(deftest replay-rederives-ordinary-checks-from-measured-values-and-identity
+  (let [saved (receipt-of)
+        fact [:receipt/observations 0]
+        replay (fn [r] (:ok (receipt/replay {:diagnosis reference-diagnosis} r {})))]
+    (testing "a stored green badge cannot override the status"
+      (let [r (replay (assoc-in saved (conj fact :evidence/value :expect/status) 503))]
+        (is (= :failed (:replay/verdict r)))
+        (is (false? (:replay/agrees? r)))))
+    (testing "a missing measurement or foreign step cannot fill the check"
+      (is (= :incomplete
+             (:replay/verdict (replay (update-in saved (conj fact :evidence/value)
+                                                dissoc :expect/status)))))
+      (is (= :incomplete
+             (:replay/verdict (replay (assoc-in saved (conj fact :evidence/step) :step/other))))))
+    (testing "native status wins over its stale copied value"
+      (let [with-response (assoc-in saved (conj fact :evidence/value :api/request)
+                                    {:request/correlation (get-in saved (conj fact :evidence/request))
+                                     :request/status 409})]
+        (is (= :failed (:replay/verdict (replay with-response))))))))
+
+(deftest replay-accepts-a-receipt-written-without-sensor-records
+  (let [older (dissoc (receipt-of) :receipt/sensors)
+        replayed (receipt/replay {:diagnosis reference-diagnosis} older {})]
+    (is (answer/ok? replayed))
+    (is (true? (get-in replayed [:ok :replay/agrees?])))))
 
 (deftest replay-calls-no-adapter-and-needs-none
   (let [{:keys [svc answer]} (execute (own-plan) :case/svc-write {:run-id "run-11"})
@@ -639,6 +700,10 @@
   (doseq [bad [(assoc (receipt-of) :receipt/format "other/9")
                (dissoc (receipt-of) :receipt/checks)
                (dissoc (receipt-of) :receipt/observations)
+               (dissoc (receipt-of) :receipt/case)
+               (assoc (receipt-of) :receipt/observations [42])
+               (assoc (receipt-of) :receipt/sensors {})
+               (assoc (receipt-of) :receipt/sensors [:not-a-sensor-row])
                (assoc-in (receipt-of) [:receipt/report :report/status] :green)
                "not a receipt"]]
     (let [a (receipt/replay {:diagnosis reference-diagnosis} bad {})]
@@ -799,6 +864,73 @@
                 {:authority/persona    :escritorio
                  :authority/capability :perm/WRITE_THING})
       (assoc :workflow/id :wf/svc-pinned)))
+
+(deftest the-workflow-can-pin-a-fixture-readiness-check
+  (let [pin {:fixture/id "service-test"
+             :fixture/fingerprint (str "sha256:" (apply str (repeat 64 "a")))
+             :fixture/services ["api"]}
+        check {:check/obligation :fixture-ready :check/step "create"
+               :check/expect {:expect/ready true} :check/fixture pin}
+        workflow (update-in own-workflow [:workflow/cases 0 :case/steps 0 :checks] conj check)
+        compiled (:ok (plan/generate workflow))
+        case-id (get-in compiled [:plan/cases 0 :case/id])
+        gate (some #(when (= :fixture-ready (:check/obligation %)) %)
+                   (:ok (receipt/checks-of compiled case-id)))]
+    (is (= :infrastructure (:check/layer gate)))
+    (is (= #{:harness} (:check/sources gate)))
+    (is (= pin (:check/fixture gate)))
+    (let [bad (update-in compiled [:plan/cases 0 :case/checks]
+                         #(mapv (fn [row] (if (= :fixture-ready (:check/obligation row))
+                                           (assoc row :check/fixture "unbound")
+                                           row)) %))]
+      (is (= :invalid-fixture-check (answer/outcome (receipt/checks-of bad case-id)))))))
+
+(deftest a-trace-check-requires-a-pinned-route-and-paired-response
+  (let [check {:check/obligation :trace-observed :check/step "create"
+               :check/expect {:expect/trace true}
+               :check/trace {:trace/service "thing-service"
+                             :trace/request {:request/method :post
+                                             :request/origin "https://things.invalid"
+                                             :request/path "/api/things"}}}
+        with-trace (update-in own-workflow [:workflow/cases 0 :case/steps 0 :checks] conj check)
+        plan (:ok (plan/generate with-trace))
+        case-id :case/svc-write
+        trace-check (some #(when (= :trace-observed (:check/obligation %)) %)
+                          (:ok (receipt/checks-of plan case-id)))]
+    (is (= (:check/trace check) (:check/trace trace-check)))
+    (is (= :api (:check/response-source trace-check)))
+    (is (= #{:harness} (:check/sources trace-check)))
+    (is (= 201 (get-in trace-check [:check/response :expect/status])))
+    (let [missing (update-in plan [:plan/cases 0 :case/checks]
+                             #(remove (comp #{:route-answered} :check/obligation) %))]
+      (is (= :invalid-trace-check (answer/outcome (receipt/checks-of missing case-id)))))))
+
+(deftest unbound-log-evidence-cannot-carry-a-verdict
+  (let [row {:evidence/check-id :check/removed
+             :evidence/obligation :log-observed :evidence/observed :ok}
+        verified (log/verify "run" [] [row])]
+    (is (= [(dissoc row :evidence/observed)] verified))
+    (is (empty? (log/usable verified)))))
+
+(deftest a-log-check-pins-the-service-and-paired-response
+  (let [check {:check/obligation :log-observed :check/step "create"
+               :check/expect {:expect/log true}
+               :check/log {:log/service "thing-service"
+                           :log/request {:request/method :post
+                                         :request/origin "https://things.invalid"
+                                         :request/path "/api/things"}}}
+        with-log (update-in own-workflow [:workflow/cases 0 :case/steps 0 :checks] conj check)
+        plan (:ok (plan/generate with-log))
+        case-id :case/svc-write
+        log-check (some #(when (= :log-observed (:check/obligation %)) %)
+                        (:ok (receipt/checks-of plan case-id)))]
+    (is (= (:check/log check) (:check/log log-check)))
+    (is (= :api (:check/response-source log-check)))
+    (is (= #{:log} (:check/sources log-check)))
+    (is (= 201 (get-in log-check [:check/response :expect/status])))
+    (let [missing (update-in plan [:plan/cases 0 :case/checks]
+                             #(remove (comp #{:route-answered} :check/obligation) %))]
+      (is (= :invalid-log-check (answer/outcome (receipt/checks-of missing case-id)))))))
 
 (deftest the-one-wrapper-carries-the-compilers-pins-into-receipt-and-replay
   (let [a (plan/generate (anchored-workflow pinned-wire pinned-authority))]

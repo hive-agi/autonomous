@@ -1,5 +1,6 @@
 #kaocha/v1
 {:tests [{:id :unit
           :test-paths ["test" "test-cljc"]
-          :ns-patterns ["-test$"]
+          ;; The pinned application artifacts are exercised with :planos-artifact-test.
+          :ns-patterns ["^(?!autonomous\\.acceptance\\.plan-(artifact|route)-test$).*-test$"]
           :skip-meta [:integration]}]}

@@ -1,0 +1,12 @@
+#kaocha/v1
+;; The real diagnosis suite runs with the hive-test source on the classpath.
+;; See the :test-real alias in deps.edn for the command.
+;;
+;; Kept in its own config, and out of the default suite, because it needs
+;; `hive-test.evidence` at a coordinate that is not published (absent from the
+;; 0.5.2 and 0.5.3 jars). The default suite must stay runnable with nothing but
+;; this module and the autonomous source tree.
+{:tests [{:id :real-diagnosis
+          :test-paths ["test"]
+          :ns-patterns ["^hive\\.acceptance-replay-preview\\.real-diagnosis-test$"]}]
+ :plugins []}

@@ -10,6 +10,7 @@
             [autonomous.domain.answer :as answer]
             [autonomous.domain.journal :as journal]
             [autonomous.domain.lease :as lease]
+            [autonomous.domain.pending :as pending]
             [autonomous.domain.schema :as s]
             [malli.core :as m]
             [malli.error :as me]
@@ -339,20 +340,19 @@
 ;; Parked (async) results
 ;; =============================================================================
 
-(defn- expire [pending now]
-  (into {} (remove (fn [[_ e]] (< (:at e) (- now pending-ttl-ms)))) pending))
-
 (defn park!
-  "Reserve an id for a result still being computed."
-  []
-  (let [now (now-ms)
-        st  (swap! (state-ref) (fn [st]
-                            (let [n (inc (:next-id st))]
-                              (-> st
-                                  (assoc :next-id n)
-                                  (update :pending expire now)
-                                  (assoc-in [:pending (str "p" n)] {:status :pending :at now})))))]
-    (str "p" (:next-id st))))
+  "Reserve an id for a result still being computed, started by `owner`
+   (autonomous.domain.pending/owner-of; nil: no actor and no session)."
+  ([] (park! nil))
+  ([owner]
+   (let [now (now-ms)
+         st  (swap! (state-ref) (fn [st]
+                             (let [n (inc (:next-id st))]
+                               (-> st
+                                   (assoc :next-id n)
+                                   (update :pending pending/expire now pending-ttl-ms)
+                                   (assoc-in [:pending (str "p" n)] (pending/entry owner now))))))]
+     (str "p" (:next-id st)))))
 
 (defn- settled
   "State `st` with parked `id` settled to Answer `a` (an id that expired or
@@ -388,12 +388,12 @@
     (settle-with! id a (constantly entry))))
 
 (defn take-settled!
-  "Answer for parked `id`: the settled answer (removed once taken), Pending
-   while it runs, or an :unknown-pending refusal."
-  [id]
-  (let [e (get-in @(state-ref) [:pending id])]
-    (case (:status e)
-      nil      (answer/refusal :unknown-pending (str "no pending result " id " (expired or already collected)"))
-      :pending (answer/pending id)
-      (do (swap! (state-ref) update :pending dissoc id)
-          (:answer e)))))
+  "Answer for parked `id` polled by `caller` (a pending owner; nil: no actor and no
+   session), as autonomous.domain.pending/answer-of decides it. A settled answer is
+   removed in the swap that finds its owner asking, so one concurrent taker gets it;
+   another caller's poll removes nothing."
+  ([id] (take-settled! id nil))
+  ([id caller]
+   (let [mine?    #(pending/collectable? (get-in % [:pending id]) caller)
+         [before] (swap-vals! (state-ref) #(cond-> % (mine? %) (update :pending dissoc id)))]
+     (pending/answer-of id (get-in before [:pending id]) caller))))
