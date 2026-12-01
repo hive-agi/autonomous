@@ -17,7 +17,7 @@
                              {:asker (approval/queue-asker verdicts) :timeout-ms timeout-ms}))))
 
 (defn- settle-then [id f]
-  (let [r (a/rpc {:op :poll :id id})]
+  (let [r (a/rpc {:op :poll :id id :actor "agent"})]
     (if (:pending r) (js/setTimeout #(settle-then id f) 5) (f r))))
 
 (defn- call [] (a/rpc {:op :call :tool "pay" :args {:amount 7} :actor "agent" :scopes [:write]}))

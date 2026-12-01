@@ -15,7 +15,10 @@
    - a post-event callback restores the context the event found;
    - re-frame.router/dispatch is wrapped so an event dispatched from a
      callback (a click handler, a fetch continuation) carries the context
-     current at that moment (autonomous.trace.browser sets it);
+     current at that moment (autonomous.trace.browser sets it). The wrapper
+     adds only trace context before delegating. re-frame 1.4.7 then adds and
+     preserves :re-frame/parent-dispatch-id and :re-frame/fx-overrides on
+     cascaded child events;
    - an event that throws ends its span as an error through the event
      error handler, which then defers to the one that was registered.
 
@@ -23,7 +26,9 @@
   (:require [autonomous.re-frame.model :as model]
             [autonomous.runtime.trace :as trace]
             [re-frame.core :as rf]
+            ;; tooling does not export get-handler; trace preserves the installed error handler.
             [re-frame.registrar :as registrar]
+            ;; tooling does not export router/dispatch; wrapping it tags callback dispatches with trace context.
             [re-frame.router :as router]))
 
 (defonce ^:private !orig-dispatch (atom nil))

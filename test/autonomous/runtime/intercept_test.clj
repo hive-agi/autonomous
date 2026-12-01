@@ -31,7 +31,7 @@
    naming the id when it has not within the wait's deadline."
   [id]
   (wait/await-settled! (wait/bound-state) id)
-  (a/rpc {:op :poll :id id}))
+  (a/rpc (merge rw {:op :poll :id id})))
 
 (defn- tracing [log n]
   {:name  (keyword "t" (name n))
