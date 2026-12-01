@@ -141,6 +141,13 @@
   (when (string? s)
     (re-find #"(?s)-----BEGIN PGP SIGNATURE-----.*?-----END PGP SIGNATURE-----\r?\n?" s)))
 
+(defn- root-err
+  "L1 host: the root value of *err*, whatever the thread binds. Read with
+   alter-var-root and identity because Var.getRawRoot is JVM reflection
+   that babashka does not allow."
+  []
+  (alter-var-root #'*err* identity))
+
 (def ^:private stderr-console
   "L1 host: the process's stderr as one PrintWriter built straight over
    System/err, so its checkError reports that PrintStream's error flag
@@ -153,7 +160,7 @@
    a rebound *err* (an nREPL session, a test) as it is."
   []
   (let [err *err*]
-    (if (identical? err (.getRawRoot #'*err*)) @stderr-console err)))
+    (if (identical? err (root-err)) @stderr-console err)))
 
 (defn- dead-console?
   "L1 host: has a write to console `out` failed? A PrintWriter answers by
@@ -165,7 +172,7 @@
    sticky: once set they stay set."
   [out]
   (or (and (instance? java.io.PrintWriter out) (.checkError ^java.io.PrintWriter out))
-      (and (identical? out (.getRawRoot #'*err*)) (.checkError System/err))))
+      (and (identical? out (root-err)) (.checkError System/err))))
 
 (defn console!
   "L1 Boundary: print on the gate's own console `out` the request it is
