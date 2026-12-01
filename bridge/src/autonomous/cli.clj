@@ -243,7 +243,10 @@
                                                   (into-array java.nio.file.CopyOption
                                                               [java.nio.file.StandardCopyOption/REPLACE_EXISTING
                                                                java.nio.file.StandardCopyOption/ATOMIC_MOVE]))
-                        (catch java.nio.file.AtomicMoveNotSupportedException _
+                        ;; AtomicMoveNotSupportedException is an IOException that
+                        ;; babashka does not expose; a second failure of the plain
+                        ;; move still reaches the outer handler.
+                        (catch java.io.IOException _
                           (java.nio.file.Files/move (.toPath temporary) (.toPath target)
                                                     (into-array java.nio.file.CopyOption
                                                                 [java.nio.file.StandardCopyOption/REPLACE_EXISTING]))))

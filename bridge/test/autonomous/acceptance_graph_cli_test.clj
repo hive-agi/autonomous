@@ -54,17 +54,36 @@
       (is (= "" (str stdout)))
       (is (pos? (count (str stderr)))))))
 
+(defn- graphviz-available?
+  "True when a Graphviz `dot` binary starts on this host."
+  []
+  (try
+    (zero? (.waitFor (.start (doto (ProcessBuilder. ^java.util.List ["dot" "-V"])
+                               (.redirectErrorStream true)))))
+    (catch java.io.IOException _ false)))
+
 (deftest graph-cli-renders-a-real-png-without-writing-binary-to-stdout
   (let [f (workflow-file)
         output (File. "target/codex-acceptance-smoke/planos-acceptance.png")
-        out (StringWriter.)]
+        out (StringWriter.)
+        stderr (StringWriter.)]
     (.mkdirs (.getParentFile output))
+    (.delete output)
     (try
-      (let [code (binding [*out* out] (cli/dispatch "graph" [(.getPath f) "--format" "png" "--output" (.getPath output)]))]
-        (is (= 0 code))
+      (let [code (binding [*out* out *err* stderr]
+                   (cli/dispatch "graph" [(.getPath f) "--format" "png" "--output" (.getPath output)]))]
         (is (= "" (str out)))
-        (is (> (.length output) 8))
-        (with-open [in (java.io.FileInputStream. output)]
-          (is (= [137 80 78 71 13 10 26 10]
-                 (mapv #(bit-and 0xff %) (repeatedly 8 #(.read in)))))))
-      (finally (.delete f)))))
+        (if (graphviz-available?)
+          (do
+            (is (= 0 code))
+            (is (> (.length output) 8))
+            (with-open [in (java.io.FileInputStream. output)]
+              (is (= [137 80 78 71 13 10 26 10]
+                     (mapv #(bit-and 0xff %) (repeatedly 8 #(.read in)))))))
+          ;; A host without Graphviz: the CLI refuses with its own exit code,
+          ;; says why, and leaves no file behind.
+          (do
+            (is (= 3 code))
+            (is (str/includes? (str stderr) "Graphviz"))
+            (is (not (.exists output))))))
+      (finally (.delete f) (.delete output)))))
