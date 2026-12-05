@@ -182,17 +182,23 @@
   "Every state reachable from the initial state through the machine's own
    transitions.
 
-   The walk is BOUNDED by the machine's declared state domain. A twin that
-   drops a guard can leave the finite type -- `:over-limit` lets `live`
-   climb, and the walk would follow it forever -- so a step landing outside
-   the declared domain is dropped rather than followed. The correct machine
-   stays inside its domain throughout, so on it the bound changes nothing; on
-   a defective twin it stops the walk where the defect leaves the type."
+   The walk is BOUNDED by the machine's declared state domain, compared on the
+   machine's own fields: a twin is built by changing one option and carries no
+   `:note` (that is the spec's wire fact, not the machine's), and a twin that
+   drops a guard leaves the finite type -- `:over-limit` lets `live` climb and
+   the walk would follow it forever. A step landing outside the domain is
+   dropped rather than followed. The correct machine stays inside its domain
+   throughout, so on it the bound changes nothing; on a twin it stops the walk
+   exactly where the defect leaves the type."
   [spec-value]
   (let [{:keys [transitions state-domain]}
         (get-in spec-value [:machines spec/machine-id])
         initial (get-in spec-value [:machines spec/machine-id :initial])
-        in-domain? (if state-domain (set state-domain) (constantly true))]
+        own (fn [state] (dissoc state :note))
+        in-domain? (if (seq state-domain)
+                     (let [allowed (set (map own state-domain))]
+                       (fn [state] (contains? allowed (own state))))
+                     (constantly true))]
     (loop [seen #{initial} frontier [initial]]
       (if (empty? frontier)
         seen
@@ -239,16 +245,20 @@
 
 (deftest the-defective-twins-are-refused
   (testing "a machine as correct as the spec keeps every invariant"
-    (is (= #{} (set (for [state (reachable (spec/spec))
-                          law (get-in (spec/spec) [:machines spec/machine-id :invariants])
-                          :when (not (hive-domain.expr/evaluate
-                                      (get-in (spec/spec) [:laws law :assert])
-                                      {:state state}))]
-                      law)))))
-  (testing "dropping the limit conjunct lets three todos go live"
-    (let [bad (spec/twin :over-limit)]
-      (is (some #(= 3 (:live %)) (reachable bad)))
-      (is (some #(>= (:live %) 3) (reachable bad)))))
+    ;; `s` is hoisted: `spec/spec` builds a whole DomainSpec per call, and it
+    ;; used to be re-called inside the `for` once per state and per law.
+    (let [s (spec/spec)]
+      (is (= #{}
+             (set (for [state (reachable s)
+                        law (get-in s [:machines spec/machine-id :invariants])
+                        :when (not (hive-domain.expr/evaluate
+                                    (get-in s [:laws law :assert])
+                                    {:state state}))]
+                    law))))))
+  (testing "dropping the limit conjunct lets a third todo go live"
+    (let [reached (reachable (spec/twin :over-limit))]
+      (is (some #(= 3 (:live %)) reached))
+      (is (some #(>= (:live %) 3) reached))))
   (testing "dropping the id conjunct hands out an id twice"
     (is (some #(= 2 (:next %))
               (filter (fn [st] (and (= :open (get st :slot-2)) (= 2 (:next st))))
@@ -257,9 +267,9 @@
     (is (some (fn [st] (= :open (get st :slot-1)))
               (filter #(= :gone (get % :slot-1)) (reachable (spec/twin :resurrect))))))
   (testing "the narrow-type twin hides the over-limit step, so it proves vacuously"
-    (let [steps (count (reachable (spec/twin :narrow-type)))]
-      (is (= 28 steps))
-      (is (not-any? #(= 3 (:live %)) (reachable (spec/twin :narrow-type)))))))
+    (let [reached (reachable (spec/twin :narrow-type))]
+      (is (= 28 (count reached)))
+      (is (not-any? #(= 3 (:live %)) reached)))))
 
 (deftest the-refinement-triples-are-stated-and-complete
   (let [s (spec/spec)
