@@ -180,10 +180,19 @@
 
 (defn- reachable
   "Every state reachable from the initial state through the machine's own
-   transitions, and the moves taken."
+   transitions.
+
+   The walk is BOUNDED by the machine's declared state domain. A twin that
+   drops a guard can leave the finite type -- `:over-limit` lets `live`
+   climb, and the walk would follow it forever -- so a step landing outside
+   the declared domain is dropped rather than followed. The correct machine
+   stays inside its domain throughout, so on it the bound changes nothing; on
+   a defective twin it stops the walk where the defect leaves the type."
   [spec-value]
-  (let [{:keys [transitions]} (get-in spec-value [:machines spec/machine-id])
-        initial (get-in spec-value [:machines spec/machine-id :initial])]
+  (let [{:keys [transitions state-domain]}
+        (get-in spec-value [:machines spec/machine-id])
+        initial (get-in spec-value [:machines spec/machine-id :initial])
+        in-domain? (if state-domain (set state-domain) (constantly true))]
     (loop [seen #{initial} frontier [initial]]
       (if (empty? frontier)
         seen
@@ -191,7 +200,7 @@
                           [_ declaration] transitions
                           :when (backend/enabled? declaration state)]
                       (backend/step declaration state))
-              fresh (distinct (remove seen moves))]
+              fresh (distinct (remove seen (filter in-domain? moves)))]
           (recur (into seen fresh) (vec fresh)))))))
 
 (deftest the-invariant-states-are-exactly-the-reachable-ones
