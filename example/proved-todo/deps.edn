@@ -1,0 +1,58 @@
+{:paths ["src" "resources"]
+
+ ;; SELF-CONTAINED: autonomous's root deps.edn is never touched. Everything this
+ ;; example needs beyond autonomous is declared here.
+ :deps
+ {org.clojure/clojure {:mvn/version "1.12.6"}
+  metosin/malli       {:mvn/version "0.20.3"}
+
+  ;; The runtime under test (tools, journal, answer taxonomy).
+  autonomous/autonomous {:local/root "../.."}
+
+  ;; hive-dsl: `defadt`, `adt-case`, the closed-sum runtime. The released jar
+  ;; ships AOT classes but drops the .cljc sources the generated namespace needs
+  ;; to compile, so the checkout is the dependency.
+  hive-dsl/hive-dsl {:local/root "/home/klein/PP/hive/hive-dsl"}
+
+  ;; hive-domain: the DomainSpec compiler, the proto transpiler, the ADT and
+  ;; TypedClojure emitters, the refutation twins and the refine rules.
+  hive-domain/hive-domain {:local/root "../../../hive-domain/cbc-refine-2"}}
+
+ :mvn/repos
+ {"hive-gitea" {:url "https://gitea.hive-mcp.com/api/packages/hive-agi/maven"}}
+
+ :aliases
+ {;; Two facets live on sibling branches rather than in cbc-refine-2: the
+  ;; information-flow checker (:flow/lattice, :derives) and the behavioural
+  ;; subtype checker (required/provided pre/post). Both are appended AFTER
+  ;; cbc-refine-2's src, so every shared namespace still resolves to cbc-refine-2
+  ;; and only the facet-only namespaces come from the siblings.
+  :facets
+  {:extra-paths ["/home/klein/PP/hive/.worktrees/hive-domain-feat-cbc-flow-1/src"
+                 "/home/klein/PP/hive/.worktrees/hive-domain-feat-cbc-compat/src"
+                 ;; hive-domain's own examples, for the proven todo machine this
+                 ;; spec builds on rather than restating (invariants, step laws,
+                 ;; defective twins, the whole inductive obligation set).
+                 "../../../hive-domain/cbc-refine-2/examples"]}
+
+  ;; Dev-only scratch namespaces (verify, check-ns targets).
+  :dev {:extra-paths ["dev"]}
+
+  :test
+  {:extra-paths ["test" "dev"]
+   :extra-deps {io.github.cognitect-labs/test-runner
+                {:git/tag "v0.5.1" :git/sha "dfb30dd"}}
+   :main-opts ["-m" "cognitect.test-runner"]
+   :exec-fn cognitect.test-runner.api/test}
+
+  ;; TypedClojure: `clojure -M:facets:typed -m clojure.main dev/check_ns.clj`
+  ;; type-checks the generated aliases and the two typed boundaries.
+  :typed
+  {:extra-paths ["dev"]
+   :extra-deps {org.typedclojure/typed.clj.checker {:mvn/version "1.4.0"}
+                org.typedclojure/typed.clj.runtime {:mvn/version "1.4.0"}}}
+
+  ;; Regenerate the three artifacts from the proto. Run after editing the proto;
+  ;; the generated files are committed so a reader needs no protoc.
+  :generate
+  {:main-opts ["-m" "proved-todo.generate"]}}}
