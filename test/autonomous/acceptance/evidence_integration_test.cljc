@@ -285,3 +285,45 @@
       (is (= calls @(:calls svc)))
       (is (= store @(:store svc)))
       (is (true? (:replay/agrees? (:ok a)))))))
+
+;; =============================================================================
+;; The pinned provider carries the released judgement fixes
+;; =============================================================================
+
+(defn- witness
+  "One observation of `check-id` in run \"run-pin\", observed as `observed` at `at`."
+  [check-id observed at]
+  {:evidence/id        ["run-pin" check-id at]
+   :evidence/run       "run-pin"
+   :evidence/check-id  check-id
+   :evidence/operation :svc/create-thing
+   :evidence/revision  "1.28.0"
+   :evidence/source    :api
+   :evidence/observed  observed
+   :evidence/at        at})
+
+(deftest contradictory-positive-witness-fails-an-expected-absence
+  (testing "under :want :absent, an exact :ok witness beside an :absent one is a failure, not a pass"
+    (let [checks [{:check/id :c/no-dup :check/operation :svc/create-thing
+                   :check/revision "1.28.0" :check/layer :persistence
+                   :check/want :absent}]
+          report (real-diagnosis "run-pin" checks
+                                 {:evidence [(witness :c/no-dup :absent 1000)
+                                             (witness :c/no-dup :ok 2000)]})
+          row    (first (:report/checks report))]
+      (is (= :failed (:report/status report)))
+      (is (= :failed (:check/status row)))
+      (is (= :ok (get-in row [:witness :observed]))))))
+
+(deftest malformed-dependencies-are-reported-not-thrown
+  (testing "plan validation reports a scalar :check/depends-on as a structured problem instead of throwing"
+    (let [checks [{:check/id :c/bad :check/operation :svc/create-thing
+                   :check/revision "1.28.0" :check/layer :api
+                   :check/want :present :check/depends-on 5}]
+          problems (try (evidence/plan-problems checks)
+                        (catch #?(:clj Throwable :cljs :default) e
+                          {::thrown (ex-message e)}))]
+      (is (vector? problems) (str "plan-problems threw: " (::thrown problems)))
+      (is (= [{:path [:checks 0 :check/depends-on]
+               :problem "depends-on must be a vector of check ids"}]
+             problems)))))
