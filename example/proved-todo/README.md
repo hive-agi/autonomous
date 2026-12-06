@@ -44,40 +44,55 @@ it is a suite that fails when the claim does.
 | `src/proved_todo/ui_client.cljc` | the portable UI state machine and dispatcher, one affordance per backend tool, exhaustive `adt-case` over `TodoReply` |
 
 Regenerate with `clojure -M:facets:generate`. Run the ladder with
-`clojure -M:facets:test` (or a warm REPL: `(require 'proved-todo.full-proof-test :reload)`
-then `(clojure.test/run-tests 'proved-todo.full-proof-test)`).
+`clojure -J-Xmx2g -M:facets:suite`: it runs the suite, prints a
+`SUITE RESULT:` line with the exact counts, and exits non-zero on any failure
+or error. (`-M:facets:test` prints the same summary but the JVM does not exit
+afterwards.)
+
+## Last observed run
+
+`clojure -J-Xmx2g -M:facets:suite` printed
+`SUITE RESULT: 19 tests, 1081 assertions, 0 failures, 0 errors`, with
+hive-domain staging `fe254f4` and the source of the unmerged flow branch
+(`feat/cbc-flow-1`) ahead of it on the classpath. Without that branch's
+`core` and `schema`, hive-domain staging refuses the spec's `:flow/lattice`,
+`:derives` and `:declassify` (1 failure, 1 error, both in
+`the-requirements-are-tagged-on-real-laws`).
 
 ## The verification ladder
 
 Each rung names what it proves, what carries it, and where the test for it is.
 
-### 1. PROVEN — Ansatz Lean 4 kernel
+### 1. ENUMERATED on a bound (no kernel proof runs here)
 
 The machine is `hive-domain.examples.todo`: three slot lifecycles, a limit of
-two live todos, ids never reused, `:gone` final. Its 27 invariants are proven
-inductive by the kernel (initial state plus every transition, every invariant as
-a hypothesis) and its 96 step laws are `:relation` laws checked on their own
-transition. `live`/`done` are typed `0..3` against a limit of 2 **on purpose**:
+two live todos, ids never reused, `:gone` final. This suite does not run the
+Ansatz kernel. It walks every state reachable from the initial state, bounded
+by the declared state domain (or, for a defective twin, which declares none, by
+the whole finite state type), and evaluates the 27 invariants and the 96 step
+laws on every reached state and step. The kernel obligations for this machine
+are hive-domain's (its `examples.todo` docstring records what the kernel proved
+there); none is discharged by this example. `live`/`done` are typed `0..3` against a limit of 2 **on purpose**:
 the headroom keeps an over-limit add inside the type, so the obligation is real
 rather than vacuously closed — the `:narrow-type` twin proves exactly that
 vacuity by passing everything.
 
-CBOR carries the kernel's terms; no numeral is serialised as a float.
 
 *Test:* `the-invariant-states-are-exactly-the-reachable-ones`,
 `every-step-law-holds-on-every-reachable-step`.
 *Refuted twins:* `the-defective-twins-are-refused` — over-limit, id-reuse and
 resurrect each reach a state that breaks the invariant the good machine keeps.
 
-### 2. MODEL-CHECKED — TLA+ / Recife, liveness
+### 2. REACHABILITY TESTED (no model checker runs here)
 
 `open-eventually-settled-<r>` is a `:leads-to` law under weak fairness of
-`complete-<r>`: every open todo is eventually done or gone. Liveness is never
-`:proven`; it is for the model checker. The reachable state set is computed here
-and must equal the 28 declared invariant states.
+`complete-<r>`: every open todo is eventually done or gone. The law is declared
+for TLC through Recife, but this suite runs neither TLC nor Recife, so the
+liveness law is not checked here. What runs is the bounded walk of rung 1: the
+reachable state set must equal the 28 declared invariant states.
 
-*Test:* the same two tests (they enumerate the real transition relation), plus
-the fairness declaration on every `complete-<r>` transition.
+*Test:* the same two tests (they enumerate the real transition relation), and
+`every-twin-walk-is-bounded-by-its-state-type`.
 
 ### 3. TYPE-CHECKED — TypedClojure, Malli, exhaustive `adt-case`
 

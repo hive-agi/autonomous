@@ -27,9 +27,10 @@
 
  :aliases
  {;; The information-flow checker (:flow/lattice, :derives) is not in the
-  ;; dependency's staging yet: its source is appended AFTER the dependency's,
-  ;; so every shared namespace resolves to the dependency and only the flow
-  ;; namespace comes from the flow branch.
+  ;; dependency's staging yet. Extra paths precede the dependency on the
+  ;; classpath, so every namespace the flow branch has (core, schema, flow,
+  ;; check-machine, ...) is read from it; the rest (compat, refine) come from
+  ;; the pinned dependency.
   :facets
   {:extra-paths ["/home/klein/PP/hive/.worktrees/hive-domain-feat-cbc-flow-1/src"
                  ;; hive-domain's own examples, for the proven todo machine this
