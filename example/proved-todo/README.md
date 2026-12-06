@@ -43,15 +43,26 @@ it is a suite that fails when the claim does.
 | `src/proved_todo/backend.clj` | the runtime: boundary-validated tools, exhaustive `adt-case` dispatch onto the machine, typed refusals, `autonomous` journal |
 | `src/proved_todo/ui_client.cljc` | the portable UI state machine and dispatcher, one affordance per backend tool, exhaustive `adt-case` over `TodoReply` |
 
-Regenerate with `clojure -M:facets:generate`. Run the ladder with
-`clojure -J-Xmx2g -M:facets:suite`: it runs the suite, prints a
-`SUITE RESULT:` line with the exact counts, and exits non-zero on any failure
-or error. (`-M:facets:test` prints the same summary but the JVM does not exit
+Two source trees this example reads are not in a released hive-domain yet: the
+information-flow branch (`feat/cbc-flow-1`) and hive-domain's `examples/`
+directory. Until they ship, name them on the command line:
+
+```
+FLOW=<hive-domain checkout of feat/cbc-flow-1>/src
+EXAMPLES=<hive-domain checkout>/examples
+clojure -J-Xmx2g \
+  -Sdeps "{:aliases {:local {:extra-paths [\"$FLOW\" \"$EXAMPLES\"]}}}" \
+  -M:local:facets:suite
+```
+
+It runs the suite, prints a `SUITE RESULT:` line with the exact counts, and
+exits non-zero on any failure or error. Use `:generate` in place of `:suite` to
+regenerate. (`:test` prints the same summary but the JVM does not exit
 afterwards.)
 
 ## Last observed run
 
-`clojure -J-Xmx2g -M:facets:suite` printed
+The command above printed
 `SUITE RESULT: 19 tests, 1081 assertions, 0 failures, 0 errors`, with
 hive-domain staging `fe254f4` and the source of the unmerged flow branch
 (`feat/cbc-flow-1`) ahead of it on the classpath. Without that branch's

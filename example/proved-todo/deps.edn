@@ -26,17 +26,11 @@
  {"hive-gitea" {:url "https://gitea.hive-mcp.com/api/packages/hive-agi/maven"}}
 
  :aliases
- {;; The information-flow checker (:flow/lattice, :derives) is not in the
-  ;; dependency's staging yet. Extra paths precede the dependency on the
-  ;; classpath, so every namespace the flow branch has (core, schema, flow,
-  ;; check-machine, ...) is read from it; the rest (compat, refine) come from
-  ;; the pinned dependency.
-  :facets
-  {:extra-paths ["/home/klein/PP/hive/.worktrees/hive-domain-feat-cbc-flow-1/src"
-                 ;; hive-domain's own examples, for the proven todo machine this
-                 ;; spec builds on rather than restating (invariants, step laws,
-                 ;; defective twins, the whole inductive obligation set).
-                 "/home/klein/.gitlibs/libs/hive-domain/hive-domain/fe254f458d54412b264cee2b6ff99253524814ba/examples"]}
+ {;; Two source trees this example reads are not in a released hive-domain
+  ;; yet: the information-flow branch (:flow/lattice, :derives) and
+  ;; hive-domain's own examples (the todo machine this spec builds on). Until
+  ;; they ship, name them on the command line; the README gives the command.
+  :facets {:extra-paths []}
 
   ;; Dev-only scratch namespaces (verify, check-ns targets).
   :dev {:extra-paths ["dev"]}
