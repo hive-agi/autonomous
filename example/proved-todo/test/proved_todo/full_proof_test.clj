@@ -178,27 +178,30 @@
 ;; (b) the machine: invariants, step laws, defective twins
 ;; ===========================================================================
 
+(defn- walk-bound
+  "The states a walk of `spec-value` may visit, on the machine's own fields
+   (without `:note`): the machine's declared `:state-domain` when it has one,
+   else every value of its finite state type. The defective twins declare no
+   domain, so they are bounded by their type, which still holds each twin's
+   defect state."
+  [spec-value]
+  (let [{:keys [state state-domain]} (get-in spec-value [:machines spec/machine-id])
+        own (fn [value] (dissoc value :note))]
+    (if (seq state-domain)
+      (set (map own state-domain))
+      (let [{:keys [status values] :as derived} (state-domain/finite-domain spec-value state)]
+        (when-not (= :derived status)
+          (throw (ex-info "the state type has no finite domain to bound the walk" derived)))
+        (set (map own values))))))
+
 (defn- reachable
   "Every state reachable from the initial state through the machine's own
-   transitions.
-
-   The walk is BOUNDED by the machine's declared state domain, compared on the
-   machine's own fields: a twin is built by changing one option and carries no
-   `:note` (that is the spec's wire fact, not the machine's), and a twin that
-   drops a guard leaves the finite type -- `:over-limit` lets `live` climb and
-   the walk would follow it forever. A step landing outside the domain is
-   dropped rather than followed. The correct machine stays inside its domain
-   throughout, so on it the bound changes nothing; on a twin it stops the walk
-   exactly where the defect leaves the type."
+   transitions, inside `walk-bound`. A step landing outside the bound is
+   dropped rather than followed."
   [spec-value]
-  (let [{:keys [transitions state-domain]}
-        (get-in spec-value [:machines spec/machine-id])
-        initial (get-in spec-value [:machines spec/machine-id :initial])
-        own (fn [state] (dissoc state :note))
-        in-domain? (if (seq state-domain)
-                     (let [allowed (set (map own state-domain))]
-                       (fn [state] (contains? allowed (own state))))
-                     (constantly true))]
+  (let [{:keys [transitions initial]} (get-in spec-value [:machines spec/machine-id])
+        allowed (walk-bound spec-value)
+        in-bound? (fn [state] (contains? allowed (dissoc state :note)))]
     (loop [seen #{initial} frontier [initial]]
       (if (empty? frontier)
         seen
@@ -206,8 +209,26 @@
                           [_ declaration] transitions
                           :when (backend/enabled? declaration state)]
                       (backend/step declaration state))
-              fresh (distinct (remove seen (filter in-domain? moves)))]
+              fresh (distinct (remove seen (filter in-bound? moves)))]
           (recur (into seen fresh) (vec fresh)))))))
+
+(deftest every-twin-walk-is-bounded-by-its-state-type
+  (testing "a twin declares no state domain, so its type bounds the walk"
+    (doseq [twin [:over-limit :id-reuse :resurrect :narrow-type]]
+      (is (empty? (get-in (spec/twin twin) [:machines spec/machine-id :state-domain]))
+          (str twin " declares a domain"))))
+  (testing "the bound is the whole finite state type: 4096 values, 2304 when narrowed"
+    (is (= 4096 (count (walk-bound (spec/twin :over-limit)))))
+    (is (= 4096 (count (walk-bound (spec/twin :id-reuse)))))
+    (is (= 4096 (count (walk-bound (spec/twin :resurrect)))))
+    (is (= 2304 (count (walk-bound (spec/twin :narrow-type))))))
+  (testing "the correct machine keeps its declared 28 states as its bound"
+    (is (= 28 (count (walk-bound (spec/spec))))))
+  (testing "every twin walk ends inside its bound"
+    (doseq [twin [:over-limit :id-reuse :resurrect :narrow-type]]
+      (let [s (spec/twin twin)]
+        (is (set/subset? (set (map #(dissoc % :note) (reachable s))) (walk-bound s))
+            (str twin " left its bound"))))))
 
 (deftest the-invariant-states-are-exactly-the-reachable-ones
   (let [s (spec/spec)
@@ -264,8 +285,18 @@
               (filter (fn [st] (and (= :open (get st :slot-2)) (= 2 (:next st))))
                       (reachable (spec/twin :id-reuse))))))
   (testing "reopening a gone slot resurrects it"
-    (is (some (fn [st] (= :open (get st :slot-1)))
-              (filter #(= :gone (get % :slot-1)) (reachable (spec/twin :resurrect))))))
+    (let [twin (spec/twin :resurrect)
+          reached (reachable twin)
+          reopen (get-in twin [:machines spec/machine-id :transitions
+                               (keyword spec/run "reopen-1")])
+          resurrected (for [st reached
+                            :when (and (= :gone (get st :slot-1))
+                                       (backend/enabled? reopen st))
+                            :let [after (backend/step reopen st)]
+                            :when (contains? reached after)]
+                        after)]
+      (is (seq resurrected) "a reachable gone slot 1 reopens to a reached state")
+      (is (every? #(= :open (get % :slot-1)) resurrected))))
   (testing "the narrow-type twin hides the over-limit step, so it proves vacuously"
     (let [reached (reachable (spec/twin :narrow-type))]
       (is (= 28 (count reached)))
@@ -459,7 +490,10 @@
       (is (= 2 (count (:obligations result))))
       (is (= #{:pre :post}
              (set (map :role (vals (:obligations result)))))))
-    (testing "a provider that WEAKENS its precondition breaks the pre obligation"
+    (testing "the provider's precondition is strictly weaker than the UI's"
+      (is (not= (:pre required) (:pre provided)))
+      (is (= [:>= [:var :slot] 1] (:pre provided))))
+    (testing "a provider that STRENGTHENS its precondition breaks the pre obligation"
       (let [weak (assoc provided :pre [:>= [:var :slot] 2])
             broken (compat/check-compatibility {:model {:slot [1 2 3]}}
                                                 required weak)
@@ -489,7 +523,7 @@
                   (vals (get-in s [:machines spec/machine-id :transitions])))))
     (testing "removing the lattice breaks the annotation by name"
       (is (= [{:kind :flow :reason :no-lattice
-               :subject [:domain/id :domain/id]}]
+               :subject [:domain/id (:domain/id s)]}]
              (map #(dissoc % :message)
                   (flow/flow-violations (dissoc s :flow/lattice))))))))
 

@@ -229,9 +229,10 @@
    :post [:in [:var :reply-arm] #{:ok :refusal}]})
 
 (def backend-provided
-  "What the backend supplies. A WEAKER precondition (any int slot at all: the
-   boundary validates, the machine guards) and a STRONGER postcondition (a
-   refusal is only ever typed, never an unlabelled arm).
+  "What the backend supplies. A WEAKER precondition (any slot from 1 up: a
+   slot past the model is answered with a typed `out-of-slots` refusal, not
+   rejected) and the same postcondition (the reply oneof has exactly the two
+   arms the UI accepts).
 
    Both halves are the direction a caller can rely on: every call the UI can
    make is one the backend honours, and everything the backend promises is at
@@ -239,7 +240,7 @@
   {:name :backend-provided
    :params {:slot :proved-todo.v1/slot
             :reply-arm :proved-todo.v1/reply-arm}
-   :pre [:and [:>= [:var :slot] 1] [:<= [:var :slot] 3]]
+   :pre [:>= [:var :slot] 1]
    :post [:in [:var :reply-arm] #{:ok :refusal}]})
 
 (def ui-reply-arms
