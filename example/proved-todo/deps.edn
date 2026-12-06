@@ -12,31 +12,38 @@
   ;; hive-dsl: `defadt`, `adt-case`, the closed-sum runtime. The released jar
   ;; ships AOT classes but drops the .cljc sources the generated namespace needs
   ;; to compile, so the checkout is the dependency.
-  hive-dsl/hive-dsl {:local/root "/home/klein/PP/hive/hive-dsl"}
+  hive-dsl/hive-dsl
+  {:git/url "https://github.com/hive-agi/hive-dsl.git"
+   :git/sha "5d5de6440ddd54f64ba9f1a4da7ee4716c129b49"}
 
   ;; hive-domain: the DomainSpec compiler, the proto transpiler, the ADT and
   ;; TypedClojure emitters, the refutation twins and the refine rules.
-  hive-domain/hive-domain {:local/root "../../../hive-domain/cbc-refine-2"}}
+  hive-domain/hive-domain
+  {:git/url "git@gitea.hive-mcp.com:hive-agi/hive-domain.git"
+   :git/sha "fe254f458d54412b264cee2b6ff99253524814ba"}}
 
  :mvn/repos
  {"hive-gitea" {:url "https://gitea.hive-mcp.com/api/packages/hive-agi/maven"}}
 
  :aliases
- {;; Two facets live on sibling branches rather than in cbc-refine-2: the
-  ;; information-flow checker (:flow/lattice, :derives) and the behavioural
-  ;; subtype checker (required/provided pre/post). Both are appended AFTER
-  ;; cbc-refine-2's src, so every shared namespace still resolves to cbc-refine-2
-  ;; and only the facet-only namespaces come from the siblings.
+ {;; The information-flow checker (:flow/lattice, :derives) is not in the
+  ;; dependency's staging yet: its source is appended AFTER the dependency's,
+  ;; so every shared namespace resolves to the dependency and only the flow
+  ;; namespace comes from the flow branch.
   :facets
   {:extra-paths ["/home/klein/PP/hive/.worktrees/hive-domain-feat-cbc-flow-1/src"
-                 "/home/klein/PP/hive/.worktrees/hive-domain-feat-cbc-compat/src"
                  ;; hive-domain's own examples, for the proven todo machine this
                  ;; spec builds on rather than restating (invariants, step laws,
                  ;; defective twins, the whole inductive obligation set).
-                 "../../../hive-domain/cbc-refine-2/examples"]}
+                 "/home/klein/.gitlibs/libs/hive-domain/hive-domain/fe254f458d54412b264cee2b6ff99253524814ba/examples"]}
 
   ;; Dev-only scratch namespaces (verify, check-ns targets).
   :dev {:extra-paths ["dev"]}
+
+  ;; The whole ladder: prints the SUITE RESULT counts and exits.
+  :suite
+  {:extra-paths ["test" "dev"]
+   :main-opts ["-m" "run-suite"]}
 
   :test
   {:extra-paths ["test" "dev"]
