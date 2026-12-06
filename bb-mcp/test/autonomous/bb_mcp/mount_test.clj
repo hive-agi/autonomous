@@ -193,7 +193,9 @@
     (testing "bb-mcp's own tools and the fleet's, in one list"
       (is (every? names ["bash" "clojure_eval" "todo__todo_add" "orders__refund" "autonomous_apps"])))
     (testing "an owned call is answered by the mount, as the head's agent"
-      (is (false? (get-in rs [3 :result :isError])))
+      ;; MCP: an absent isError means false, and bb-mcp >= 1.4 omits it on
+      ;; success, so only a true isError marks a failed call.
+      (is (not (true? (get-in rs [3 :result :isError]))))
       (is (re-find #"ling-3" (get-in rs [3 :result :content 0 :text]))))))
 
 (deftest a-throwing-actor-fn-answers-an-error-and-forgets-the-call
