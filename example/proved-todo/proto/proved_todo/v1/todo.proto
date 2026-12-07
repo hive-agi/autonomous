@@ -1,0 +1,113 @@
+syntax = "proto3";
+
+package proved_todo.v1;
+
+// The SINGLE contract authority of the proved todo example. Everything the
+// backend, the UI and the proofs speak is named here once; the Clojure side is
+// generated from this file (Malli registry, hive-dsl ADTs, TypedClojure
+// aliases) and never hand-written twice.
+//
+// Shapes:
+//   * `SlotState` is an enum with a wire-only zero sentinel and a closed
+//     business set, so it lifts to a closed nullary ADT (`SlotState`).
+//   * `TodoCommand` is one REAL oneof, so it lifts to a closed ADT with one
+//     payload arm per field (`TodoCommandAdd`, `TodoCommandComplete`, ...).
+//   * `TodoReply` is one REAL oneof, so a caller never guesses whether it got
+//     a state or a refusal (`TodoReplyOk`, `TodoReplyRefusal`).
+//   * `TodoState`, `Slot` and the payload messages are PRODUCTS: closed Malli
+//     maps. A product with no real oneof yields no sum, which is exactly the
+//     "messages stay products" rule.
+
+// The lifecycle of one todo id. `:free` was never allocated, `:open` and
+// `:done` are live, `:gone` is final (an id is never reused).
+enum SlotState {
+  SLOT_STATE_UNSPECIFIED = 0;   // wire-only zero sentinel, never a domain value
+  SLOT_STATE_FREE = 1;
+  SLOT_STATE_OPEN = 2;
+  SLOT_STATE_DONE = 3;
+  SLOT_STATE_GONE = 4;
+
+  reserved 5 to 9;
+  reserved "SLOT_STATE_LEGACY";
+}
+
+// One todo id and its lifecycle. `text` is a wire fact: no guard reads it.
+message Slot {
+  int32 id = 1;
+  SlotState state = 2;
+  string text = 3;
+}
+
+// The whole list: three slots, the next id to allocate, the live and done
+// counts. `live` and `done` are typed 0..3 although the limit is 2: the
+// headroom keeps an add OVER the limit inside the type, so a bound check sees
+// the violation instead of closing vacuously.
+message TodoState {
+  // Public counts: derived from the slots, no personal content.
+  int32 live = 1;
+  int32 done = 2;
+  int32 next = 3;
+
+  // The personal part: what the user typed, plus the free-text note.
+  repeated Slot slot = 4;
+  string note = 5;
+}
+
+// The four commands of the machine. `slot` is the id the command addresses.
+message AddTodo {
+  int32 slot = 1;
+  string text = 2;
+}
+
+message CompleteTodo {
+  int32 slot = 1;
+}
+
+message ReopenTodo {
+  int32 slot = 1;
+}
+
+message RemoveTodo {
+  int32 slot = 1;
+}
+
+// Exactly one command per request: the boundary refuses two arms or none.
+message TodoCommand {
+  oneof command {
+    AddTodo add = 1;
+    CompleteTodo complete = 2;
+    ReopenTodo reopen = 3;
+    RemoveTodo remove = 4;
+  }
+}
+
+// A successful reply carries the resulting state.
+message OkReply {
+  TodoState state = 1;
+  string message = 2;
+}
+
+// Why a command was refused, written for whoever sent it. `type` is an OPEN
+// keyword set (a string on the wire), so an application invents its own.
+message Refusal {
+  string type = 1;
+  string message = 2;
+}
+
+// Exactly one of ok or refusal. The refusal member's JSON key is "error", as
+// in autonomous.v1.Answer, so one codec shape serves both contracts.
+message TodoReply {
+  oneof reply {
+    OkReply ok = 1;
+    Refusal refusal = 2 [json_name = "error"];
+  }
+}
+
+// The service the backend offers. The RPCs are operations, not machine
+// transitions: the machine is the proof artifact, the RPCs are the wire.
+service TodoService {
+  rpc Apply(TodoCommand) returns (TodoReply);
+  rpc State(Empty) returns (TodoReply);
+}
+
+message Empty {}
