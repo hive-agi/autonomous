@@ -45,7 +45,8 @@
             ;; tooling exports kind->id->handler but not registrar/get-handler used by registered?.
             [re-frame.registrar :as registrar]
             [re-frame.tooling :as tooling]
-            [reagent.ratom :as ratom]))
+            [reagent.ratom :as ratom]
+            [autonomous.specified-machine :as machine]))
 
 (defn- registered? [kind id]
   (some? (registrar/get-handler kind id)))
@@ -235,6 +236,32 @@
    :args->query (fn [args] query-vector), default [id] / [id args]."
   [query-id spec]
   (kernel/reg-sub-tool host :re-frame/sub query-id spec))
+
+(defn reg-machine!
+  "Register the provider's typed events through reg-event-tool, their guard
+   refusals as tool errors and their evidence as a read-only resource.
+   The host installs pure event handlers/coeffects/interceptors and effect
+   handlers first; this preserves its normal re-frame dispatch path."
+  [provider]
+  (let [{:keys [id operations]} (machine/-description provider)
+        uri (str "machine://" (namespace id) "/" (name id) "/evidence")]
+    (doseq [[event-id spec] operations]
+      (reg-event-tool event-id
+                      (merge spec
+                             {:result (fn [db _args]
+                                        (let [result (get-in db [:machine/results event-id])]
+                                          (if (:error result)
+                                            (throw (ex-info (get-in result [:error :message])
+                                                            (merge (get-in result [:error :data])
+                                                                   {:autonomous/error (get-in result [:error :type])})))
+                                            result)))})))
+    (core/reg-resource uri
+                       {:name "machine evidence"
+                        :scopes [:read]
+                        :read (fn [_grant]
+                                (let [data (machine/-evidence provider)]
+                                  (if (= :current (:currency data)) data
+                                      {:currency (or (:currency data) :stale)})))})))
 
 (defn install-declared-tools!
   "Register as tools the events and subscriptions declared with an
