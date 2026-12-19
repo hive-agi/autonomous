@@ -20,16 +20,15 @@
   ;; TypedClojure emitters, the refutation twins and the refine rules.
   hive-domain/hive-domain
   {:git/url "git@gitea.hive-mcp.com:hive-agi/hive-domain.git"
-   :git/sha "fe254f458d54412b264cee2b6ff99253524814ba"}}
+   :git/sha "b804f054d71c94902995be9420fc961bc4d61066"}}
 
  :mvn/repos
  {"hive-gitea" {:url "https://gitea.hive-mcp.com/api/packages/hive-agi/maven"}}
 
  :aliases
- {;; Two source trees this example reads are not in a released hive-domain
-  ;; yet: the information-flow branch (:flow/lattice, :derives) and
-  ;; hive-domain's own examples (the todo machine this spec builds on). Until
-  ;; they ship, name them on the command line; the README gives the command.
+ {;; hive-domain's examples/ directory (the todo machine this spec builds on)
+  ;; is not on the :paths of the hive-domain git dependency, so name it on the
+  ;; command line; the README gives the command.
   :facets {:extra-paths []}
 
   ;; Dev-only scratch namespaces (verify, check-ns targets).
