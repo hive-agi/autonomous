@@ -69,13 +69,11 @@ afterwards.)
 
 ## Last observed run
 
-The command above printed
+The command above, run in a fresh clone with an empty `GITLIBS`, printed
 `SUITE RESULT: 19 tests, 1081 assertions, 0 failures, 0 errors`, with
-hive-domain staging `fe254f4` and the source of the unmerged flow branch
-(`feat/cbc-flow-1`) ahead of it on the classpath. Without that branch's
-`core` and `schema`, hive-domain staging refuses the spec's `:flow/lattice`,
-`:derives` and `:declassify` (1 failure, 1 error, both in
-`the-requirements-are-tagged-on-real-laws`).
+hive-domain at staging `b804f05` and no other hive-domain source on the
+classpath. The Clojure CLI warns that a path outside the project is deprecated
+(the `EXAMPLES` path); the warning does not change the run.
 
 ## The verification ladder
 
