@@ -43,17 +43,24 @@ it is a suite that fails when the claim does.
 | `src/proved_todo/backend.clj` | the runtime: boundary-validated tools, exhaustive `adt-case` dispatch onto the machine, typed refusals, `autonomous` journal |
 | `src/proved_todo/ui_client.cljc` | the portable UI state machine and dispatcher, one affordance per backend tool, exhaustive `adt-case` over `TodoReply` |
 
-Two source trees this example reads are not in a released hive-domain yet: the
-information-flow branch (`feat/cbc-flow-1`) and hive-domain's `examples/`
-directory. Until they ship, name them on the command line:
+`deps.edn` pins hive-domain to staging commit `b804f05`, the merge of the
+information-flow work (`:flow/lattice`, `:derives`, `:declassify`). The todo
+machine this spec builds on lives in hive-domain's `examples/` directory, which
+is not on the git dependency's `:paths`, so name it on the command line. The
+git dependency's own checkout carries it; fetch the dependencies once, then
+point at it:
 
 ```
-FLOW=<hive-domain checkout of feat/cbc-flow-1>/src
-EXAMPLES=<hive-domain checkout>/examples
+cd example/proved-todo
+clojure -P -M:facets:suite
+EXAMPLES=${GITLIBS:-$HOME/.gitlibs}/libs/hive-domain/hive-domain/b804f054d71c94902995be9420fc961bc4d61066/examples
 clojure -J-Xmx2g \
-  -Sdeps "{:aliases {:local {:extra-paths [\"$FLOW\" \"$EXAMPLES\"]}}}" \
+  -Sdeps "{:aliases {:local {:extra-paths [\"$EXAMPLES\"]}}}" \
   -M:local:facets:suite
 ```
+
+Any hive-domain checkout at that commit serves as well
+(`EXAMPLES=<checkout>/examples`).
 
 It runs the suite, prints a `SUITE RESULT:` line with the exact counts, and
 exits non-zero on any failure or error. Use `:generate` in place of `:suite` to
