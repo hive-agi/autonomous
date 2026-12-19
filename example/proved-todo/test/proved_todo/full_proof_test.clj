@@ -168,11 +168,11 @@
   (testing "a qualified VARIANT keyword is not a wire arm key"
     (is (nil? (codec/wire->command
                {:proved_todo.v1.todo-command.command/add {:slot 1}}))))
-  (testing "the boundary refuses what the codec rejects, with a typed refusal"
-    (let [rt (fresh-runtime)
-          r (call-ok rt :todos/add {:command {}})]
-      (is (= {:error {:type "unknown-command"
-                      :message "a command carries exactly one arm"}} r)))))
+  (testing "past the boundary, execute still refuses what the codec rejects, typed"
+    (fresh-runtime)
+    (is (= {:error {:type "unknown-command"
+                    :message "a command carries exactly one arm"}}
+           (backend/execute {:command {}})))))
 
 ;; ===========================================================================
 ;; (b) the machine: invariants, step laws, defective twins

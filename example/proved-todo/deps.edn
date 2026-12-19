@@ -20,7 +20,7 @@
   ;; TypedClojure emitters, the refutation twins and the refine rules.
   hive-domain/hive-domain
   {:git/url "git@gitea.hive-mcp.com:hive-agi/hive-domain.git"
-   :git/sha "b804f054d71c94902995be9420fc961bc4d61066"}}
+   :git/sha "85c21292ee8b27cdd549fb746fb37d929bdeaa62"}}
 
  :mvn/repos
  {"hive-gitea" {:url "https://gitea.hive-mcp.com/api/packages/hive-agi/maven"}}
@@ -52,6 +52,21 @@
   {:extra-paths ["dev"]
    :extra-deps {org.typedclojure/typed.clj.checker {:mvn/version "1.4.0"}
                 org.typedclojure/typed.clj.runtime {:mvn/version "1.4.0"}}}
+
+  ;; The evidence run: the Ansatz kernel and TLC (recife through hive-recife)
+  ;; behind hive-domain's checker port, and the bundle hive-domain.evidence
+  ;; writes. `classes/` must exist before the JVM starts: recife AOT-loads the
+  ;; lowered machine from there. Versions are the ones hive-domain's own
+  ;; :test-kernel and :recife-test aliases measure on. The README gives the
+  ;; command; `-m proved-todo.evidence mutant` is the mutated-guard run.
+  :evidence
+  {:extra-paths ["classes"]
+   :extra-deps {io.github.hive-agi/hive-ansatz {:mvn/version "0.1.7"}
+                org.replikativ/ansatz {:mvn/version "0.2.715"}
+                io.github.hive-agi/recife {:mvn/version "0.23.1"}
+                io.github.hive-agi/hive-recife {:mvn/version "0.2.1"
+                                               :exclusions [pfeodrippe/recife]}}
+   :main-opts ["-m" "proved-todo.evidence"]}
 
   ;; Regenerate the three artifacts from the proto. Run after editing the proto;
   ;; the generated files are committed so a reader needs no protoc.

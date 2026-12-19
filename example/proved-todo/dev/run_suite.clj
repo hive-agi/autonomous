@@ -7,10 +7,12 @@
    This runs the same `clojure.test/run-tests`, reports the summary and the
    exact counts, shuts down, and exits non-zero on any failure or error."
   (:require [clojure.test :as t]
-            [proved-todo.full-proof-test]))
+            [proved-todo.full-proof-test]
+            [proved-todo.boundary-test]))
 
 (defn -main [& _]
-  (let [{:keys [pass fail error test]} (t/run-tests 'proved-todo.full-proof-test)]
+  (let [{:keys [pass fail error test]} (t/run-tests 'proved-todo.full-proof-test
+                                                    'proved-todo.boundary-test)]
     (println (format "SUITE RESULT: %d tests, %d assertions, %d failures, %d errors"
                      test (+ pass fail error) fail error))
     (shutdown-agents)
