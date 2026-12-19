@@ -43,21 +43,39 @@ it is a suite that fails when the claim does.
 | `src/proved_todo/backend.clj` | the runtime: boundary-validated tools, exhaustive `adt-case` dispatch onto the machine, typed refusals, `autonomous` journal |
 | `src/proved_todo/ui_client.cljc` | the portable UI state machine and dispatcher, one affordance per backend tool, exhaustive `adt-case` over `TodoReply` |
 
-`deps.edn` pins hive-domain to staging commit `b804f05`, the merge of the
-information-flow work (`:flow/lattice`, `:derives`, `:declassify`). The todo
+`deps.edn` pins hive-domain to staging commit `85c2129`. The checker port and
+the evidence API are already in `b804f05`; `85c2129` is the newest staging
+commit and adds what this run relies on: `:ansatz` asks the kernel only for the
+requested obligations (`checker.ansatz/wanted?`), a kernel that runs out of
+budget is `:solver-budget` (an open obligation, never a refusal), and the
+evidence stamp checks (`:expected`, `MutantRefusal`, `stamp-below?`). The todo
 machine this spec builds on lives in hive-domain's `examples/` directory, which
 is not on the git dependency's `:paths`, so name it on the command line. The
 git dependency's own checkout carries it; fetch the dependencies once, then
 point at it:
 
 ```
+example/proved-todo/bin/evidence.sh            # rung 0: kernel + TLC, writes evidence/proved-todo.evidence.edn
+example/proved-todo/bin/evidence.sh mutant     # add-3's limit conjunct dropped: must exit 1
+example/proved-todo/bin/evidence.sh smoke      # rung 0 with a kernel sample, bundle in target/
+example/proved-todo/bin/evidence.sh suite      # the test ladder (rungs 1-8)
+```
+
+The script fetches the dependencies, takes `examples/` from the git
+dependency's own checkout and runs one JVM (`HEAP`, default `-Xmx3g`). By hand,
+the suite is:
+
+```
 cd example/proved-todo
 clojure -P -M:facets:suite
-EXAMPLES=${GITLIBS:-$HOME/.gitlibs}/libs/hive-domain/hive-domain/b804f054d71c94902995be9420fc961bc4d61066/examples
-clojure -J-Xmx2g \
+EXAMPLES=${GITLIBS:-$HOME/.gitlibs}/libs/hive-domain/hive-domain/85c21292ee8b27cdd549fb746fb37d929bdeaa62/examples
+clojure -J-Xmx3g \
   -Sdeps "{:aliases {:local {:extra-paths [\"$EXAMPLES\"]}}}" \
   -M:local:facets:suite
 ```
+
+and the evidence run the same with `-M:local:facets:evidence [mode]` after
+`mkdir -p classes`.
 
 Any hive-domain checkout at that commit serves as well
 (`EXAMPLES=<checkout>/examples`).
@@ -69,11 +87,30 @@ afterwards.)
 
 ## Last observed run
 
-The command above, run in a fresh clone with an empty `GITLIBS`, printed
-`SUITE RESULT: 19 tests, 1081 assertions, 0 failures, 0 errors`, with
-hive-domain at staging `b804f05` and no other hive-domain source on the
-classpath. The Clojure CLI warns that a path outside the project is deprecated
-(the `EXAMPLES` path); the warning does not change the run.
+Against hive-domain `85c2129`, one JVM each (`-Xmx3g`), 2026-12-19:
+
+- `bin/evidence.sh suite`: `SUITE RESULT: 21 tests, 1109 assertions, 0
+  failures, 0 errors`, exit 0.
+- `bin/evidence.sh` (bundle, committed at `evidence/proved-todo.evidence.edn`,
+  spec hash `sha256:65c01cec...dec6b`): kernel asked 555 obligations in 27 min,
+  403 `:holds` (403 certificates in the bundle, the same set), 152 not proven
+  (126 `:solver-budget`, 26 `:kernel-refused`; none `:violated`). TLC: 30 of 30
+  laws `:holds`, 28 distinct states, unbounded. Stamps: 96 step laws `:proven`;
+  invariants `:proven` 7 (live-bounded, live-le-allocated, next-in-range,
+  unallocated-is-free-1..3, free-is-unallocated-3), `:model-checked` 20 (the
+  16 counting invariants, done-le-live, free-is-unallocated-1/2,
+  id-3-follows-a-removal); liveness `:model-checked` 3. Guard mutants: 16, none
+  unjustified. `evidence/audit` `[]`, run verdict `:verified`, exit 0.
+- `bin/evidence.sh mutant`: TLC refutes `live-bounded` after 4 states
+  (add-1, add-2, add-3: three live), and the recheck refutes
+  `id-3-follows-a-removal`; both entries `:failed`, run verdict `:failures`,
+  `EVIDENCE RESULT: mutant FAIL`, exit 1. The kernel leaves live-bounded's
+  add-3 step open (`:solver-budget`), never `:holds`.
+
+The certificates the bundle names are content-addressed artifacts under
+`target/certificates/bundle/` and are not committed; `evidence/verify` needs
+them (or a rerun). The Clojure CLI warns that a path outside the project is
+deprecated (the `EXAMPLES` path); the warning does not change the run.
 
 ## The verification ladder
 
