@@ -120,8 +120,7 @@ spec:
       containers:
         - name: bridge
           # Pinned by digest; smoke-reconnect.sh must pass before a new pin (README, Build and publish).
-          # The old todo digest ignores *_TOKEN_FILE and would serve humans only.
-          image: ghcr.io/buddhilw/autonomous-bridge@sha256:114f83146dc212638b236e9b4995a653824a2948baa7a088e1fee5797a652f62
+          image: ghcr.io/buddhilw/autonomous-bridge@sha256:1f901c124b8385821c76bafeada7d83a7bcb252e6f552da068afeeca9d7abdb6
           imagePullPolicy: IfNotPresent
           ports:
             - {name: ws, containerPort: 7890}
@@ -203,7 +202,6 @@ spec:
       containers:
         - name: todo
           # Pinned by digest; smoke-reconnect.sh must pass before a new pin (README, Build and publish).
-          # The old todo digest ignores *_TOKEN_FILE and would serve humans only.
           image: ghcr.io/buddhilw/autonomous-todo@sha256:9ea8785d5c828a95cd0bb7f6df52c76239fe8f135cdb6b163672338f36c480a7
           imagePullPolicy: IfNotPresent
           ports:

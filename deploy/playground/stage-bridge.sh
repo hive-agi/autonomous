@@ -21,9 +21,11 @@ rm "$out/bb.tgz"
 # bb-mcp carries the nREPL client autonomous.bridge.channel loads on
 # babashka; the playground config never uses it (one websocket target).
 m2=$(cd "$out/m2" && pwd)
+# The versions come from the repo's bb.edn, so the image runs what the suites test.
+deps=$(bb -e '(select-keys (:deps (clojure.edn/read-string (slurp "bb.edn")))
+                (quote [metosin/malli io.github.hive-agi/bb-mcp io.github.hive-agi/propolis]))')
 cat > "$out/bb.edn" <<EOF
-{:paths [] :deps {metosin/malli {:mvn/version "0.20.3"}
-                  io.github.hive-agi/bb-mcp {:mvn/version "1.3.7"}}
+{:paths [] :deps $deps
  :mvn/local-repo "$m2"}
 EOF
 (cd "$out" && ./bb -e '(println (babashka.classpath/get-classpath))') | sed "s#$m2#/opt/m2#g; s#^#/app/src:#" > "$out/classpath"
