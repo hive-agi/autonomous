@@ -1,6 +1,6 @@
 ;; The bridge root's own babashka config: the bridge sources over this
 ;; checkout's runtime. The full task set lives in the repo root bb.edn.
-{:paths ["src" "test" "../src"]
+{:paths ["src" "test" "../src" "../resources"]
  :deps  {metosin/malli {:mvn/version "0.20.3"}}
 
  :tasks

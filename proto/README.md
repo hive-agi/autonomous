@@ -35,6 +35,11 @@ fields) are listed per fixture. `autonomous.contracts.v1.drift-test` loads the
 Answer twin and checks it against the hand malli schema; its generator half is
 `^:integration` until the transform lands.
 
+The messages between an app and the bridge (requests, frames, the manifest) are
+not here: they are JSON with a JSON Schema
+(`resources/autonomous/protocol/v1/schema.json`, [doc/protocol.md](../doc/protocol.md)).
+`MAPPING.md` says why.
+
 The source of truth is the **existing code**. `MAPPING.md` lists, one row per
 proto field, the Clojure key it mirrors and whether it is mirrored, renamed,
 new or omitted, plus the two wires and the admitted JSON subset.

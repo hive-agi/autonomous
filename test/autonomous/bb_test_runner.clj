@@ -18,6 +18,11 @@
     autonomous.domain.decision-trifecta-test
     autonomous.domain.primitives-trifecta-test
     autonomous.domain.naming-test
+    autonomous.domain.message-test
+    autonomous.conformance-test
+    autonomous.protocol-schema-test
+    autonomous.bridge.protocol-test
+    autonomous.bridge.ws-json-test
     autonomous.domain.fleet-trifecta-test
     autonomous.bridge.bridge-trifecta-test
     autonomous.bridge.sources-strata-test

@@ -177,10 +177,16 @@ release. The proto is the shared vocabulary; the wire is the encoding.
   verbatim. The proto `Answer` describes that inner value's *vocabulary*; the
   bridge reads it back with `read-edn` (`autonomous.bridge.ws/as-answer`,
   which enforces `answer-shape?` = exactly one arm).
-- **Release note:** the websocket wire is **EDN v1** and stays v1. A runtime
-  and a bridge must agree on the codec; a JSON frame on this socket fails
-  `read-frame` (it is not a map with a keyword `:ws/type`) and is refused as
-  `:ws/bad-frame`.
+- **Release note:** the EDN wire is **v1** and stays v1, byte for byte. A runtime
+  may instead speak **JSON** ([doc/protocol.md](../doc/protocol.md)): its first
+  frame chooses, and the bridge answers in that codec. In a JSON frame the keys
+  are the same names as strings (`"ws/type"`), and `request` and `answer` are
+  objects of the frame, not text inside it.
+- **The JSON messages have a JSON Schema and no `.proto`
+  (`resources/autonomous/protocol/v1/schema.json`).** Proto3 JSON writes an
+  `int64` as a string, so a codec generated from a `.proto` would write
+  `"until": "1782000030000"` where the protocol has a number, and a `oneof`
+  cannot be selected by the value of a field (`op`, `ws/type`).
 
 ### Which peer, which codec
 

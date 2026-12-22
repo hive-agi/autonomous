@@ -23,7 +23,11 @@ re-frame adapter; the bridge runs on the JVM, babashka and ClojureWasm.
 
 The app does not have to be Clojure, and it does not have to open a port:
 
-- **Any language.** `libautonomous` is the runtime as a C library. A Rust,
+- **Any language, any framework.** One small protocol connects an app to the
+  bridge: a JSON request in, a JSON answer out, over HTTP or a websocket.
+  There is an SDK file for JavaScript and one for Python, and a conformance
+  suite for every other language ([doc/protocol.md](doc/protocol.md)).
+- **Or a C library.** `libautonomous` is the runtime as a C library. A Rust,
   C, Go or Zig app declares its tools and keeps validation, scopes and the
   journal in process ([doc/cabi.md](doc/cabi.md)).
 - **Production without a REPL.** The app dials the bridge over a websocket
@@ -192,7 +196,9 @@ run, and declared tools are described for both generations in
 | [fleet](doc/fleet.md) | one bridge over many apps: UI builds and microservices, each with its own tools and nREPL |
 | [fleet demo](doc/fleet-demo.md) | one bridge drives the todo UI, a JVM orders service and a bb inventory service |
 | [websocket](doc/websocket.md) | production: the app dials the bridge with a runtime token, no nREPL, no inbound port |
-| [any language](doc/cabi.md) | `libautonomous`, the runtime as a C library: apps in Rust, C, Go, Zig dial the bridge and keep validation, scopes and the journal |
+| [protocol](doc/protocol.md) | the standard between an app and the bridge, for any language: messages, HTTP and websocket transports, JSON Schema, conformance |
+| [SDKs](sdk/README.md) | the protocol in one file for [JavaScript](sdk/js/README.md) and [Python](sdk/python/README.md) |
+| [C library](doc/cabi.md) | `libautonomous`, the runtime as a C library: apps in Rust, C, Go, Zig dial the bridge and keep validation, scopes and the journal |
 | [OpenAPI](doc/openapi.md) | an OpenAPI 3 service's operations as agent tools, with no change to the service |
 | [telemetry](doc/telemetry.md) | OpenTelemetry spans of a run: clicks, re-frame events, requests, server spans, agent calls and errors, one trace per cause; findings, metrics, OTLP export |
 | [middleware](doc/middleware.md) | `autonomous.ring`: MCP from the app's own Ring/reitit stack, routes opted in by route data |
@@ -231,6 +237,7 @@ bb e2e                                                   # live swarm story from
 bb cabi && bb cabi-rust && bb cabi-e2e                   # libautonomous, C smoke, Rust app live (needs jolt)
 bb test-cljs                                             # ClojureScript suite on re-frame 1 (node)
 bb test-rf2                                              # autonomous.re-frame2 against real re-frame2 (node)
+bb test-sdk                                              # JavaScript and Python SDKs, with conformance (node 22, pip install websockets)
 ```
 
 `bb test-cljs` and `bb test-rf2` are the ClojureScript gate; both run

@@ -1,0 +1,95 @@
+{
+  "protocol": 1,
+  "about": "The conformance kit: the app a runtime under test registers. The cases in conformance.json call it. A handler must do what `does` says, nothing more.",
+  "app": {
+    "name": "autonomous-kit",
+    "description": "The autonomous protocol conformance kit",
+    "version": "1"
+  },
+  "tools": [
+    {
+      "name": "kit_echo",
+      "description": "Answer the text it is given",
+      "scopes": ["read"],
+      "input-schema": {
+        "type": "object",
+        "properties": {
+          "text": {"type": "string", "minLength": 1},
+          "mood": {"type": "string", "enum": ["calm", "loud"]}
+        },
+        "required": ["text"]
+      },
+      "does": "Answers {\"text\": text}."
+    },
+    {
+      "name": "kit_add",
+      "description": "Add two integers",
+      "scopes": ["read"],
+      "input-schema": {
+        "type": "object",
+        "properties": {
+          "a": {"type": "integer"},
+          "b": {"type": "integer"}
+        },
+        "required": ["a", "b"]
+      },
+      "does": "Answers {\"sum\": a + b}."
+    },
+    {
+      "name": "kit_whoami",
+      "description": "Say who is calling",
+      "scopes": ["read"],
+      "input-schema": {"type": "object", "properties": {}},
+      "does": "Answers {\"actor\": the actor of the grant the handler is given}."
+    },
+    {
+      "name": "kit_set",
+      "description": "Replace the note",
+      "scopes": ["write"],
+      "input-schema": {
+        "type": "object",
+        "properties": {"value": {"type": "string"}},
+        "required": ["value"]
+      },
+      "does": "Stores value as the note, then answers {\"value\": value}. The note starts as an empty string."
+    },
+    {
+      "name": "kit_refuse",
+      "description": "Refuse with a reason of the app's own",
+      "scopes": ["read"],
+      "input-schema": {"type": "object", "properties": {}},
+      "does": "Refuses with type \"kit/closed\", message \"the shop is closed\" and data {\"opens\": 9}."
+    },
+    {
+      "name": "kit_fail",
+      "description": "Break",
+      "scopes": ["read"],
+      "input-schema": {"type": "object", "properties": {}},
+      "does": "Throws (or panics, or fails) with the message \"kit failure\". It does not build a refusal itself."
+    },
+    {
+      "name": "kit_slow",
+      "description": "Finish a moment later",
+      "scopes": ["read"],
+      "input-schema": {"type": "object", "properties": {}},
+      "does": "Finishes asynchronously about 200 ms after the call with {\"done\": true}."
+    },
+    {
+      "name": "kit_admin",
+      "description": "Needs a scope of the app's own",
+      "scopes": ["kit/danger"],
+      "input-schema": {"type": "object", "properties": {}},
+      "does": "Answers {\"did\": true}."
+    }
+  ],
+  "resources": [
+    {
+      "uri": "kit://note",
+      "name": "note",
+      "description": "The note kit_set writes",
+      "mime": "application/json",
+      "scopes": ["read"],
+      "does": "Reads as {\"value\": the note}."
+    }
+  ]
+}

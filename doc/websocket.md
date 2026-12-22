@@ -52,12 +52,16 @@ refused at once (`:channel/runtime-left`). It does not wait for the timeout.
 
 ## Protocol
 
+A runtime in another language speaks JSON over the same socket: see the
+[protocol](protocol.md). The bridge answers in the encoding of the first frame
+it reads. This is the EDN form, which `autonomous.ws` uses.
+
 One EDN map per text frame. Reading EDN evaluates nothing.
 
 ```
 runtime -> bridge  {:ws/type :hello :token "aut_.." :runtime/id "tab-1" :runtime/kind :browser :runtime/label ".."}
 bridge  -> runtime {:ws/type :welcome :target "todo" :runtime/id "tab-1"}
-                   {:ws/type :refused :error {:type :auth/unauthorized ..}}   then close (4401/4404/4400/4408)
+                   {:ws/type :refused :error {:type :auth/unauthorized ..}}   then close
 bridge  -> runtime {:ws/type :request :id 7 :request "<EDN Request>"}
 runtime -> bridge  {:ws/type :response :id 7 :answer "<EDN Answer>"}
 ```
@@ -77,4 +81,6 @@ The runtime answers a `:request` by handing the text to
   tokens, and their identity is stamped on every request by the bridge,
   never by the runtime.
 - A runtime that has not said `:hello` within 10 s is closed. A reconnect
-  under the same runtime id replaces the old socket (close code 4409).
+  under the same runtime id replaces the old socket, which is told so
+  (`:ws/replaced`, close code 4409) and does not dial again: two instances
+  must not share an id.

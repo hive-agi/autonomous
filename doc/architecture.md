@@ -53,11 +53,13 @@ MCP server: CallToolResult {content, structuredContent}
 
 | stratum | namespaces | role |
 |---|---|---|
-| domain (pure, cljc) | `autonomous.domain.schema`, `naming`, `scope`, `lease`, `journal`, `wire`, `answer`, `affordance`, `decision`, `manifest` | the ubiquitous language as malli schemas; tool names; scope algebra; lease rules; the journal ring; values that cross a bridge; the Ok / Pending / Refusal answer; compiling author specs into tools; planning a call; projecting a manifest for a grant |
+| domain (pure, cljc) | `autonomous.domain.schema`, `naming`, `scope`, `lease`, `journal`, `wire`, `message`, `answer`, `affordance`, `decision`, `manifest` | the ubiquitous language as malli schemas; tool names; scope algebra; lease rules; the journal ring; values that cross a bridge; the JSON form of requests, answers and frames; the Ok / Pending / Refusal answer; compiling author specs into tools; planning a call; projecting a manifest for a grant |
 | runtime (cljc) | `autonomous.runtime.registry`, `invoke`, `rpc`; facade `autonomous.core` | the only state (one atom); the invocation pipeline with its open `invoke-kind` multimethod; `rpc` / `rpc-str`, the one entry every bridge evaluates, which never throws |
 | adapter (cljs + cljc) | `autonomous.re-frame`, `autonomous.re-frame.model` | events and subscriptions as tools, app-db as a resource, event origin in the journal; the pure half is `.model` |
-| bridge | `autonomous.bridge.port`, `schema`, `session`, `auth`, `client`, `endpoint`, `eval-source`, `channel`, `nrepl`, `nrepl-wire`, `local`, `ledger`, `ledger.memory`, `ledger.datahike` | ports; value objects of the bridge; sessions; bearer tokens; the client pipeline; nREPL port discovery; request source text and its parsing; channel adapters; ledger adapters |
+| bridge | `autonomous.bridge.port`, `schema`, `session`, `auth`, `client`, `endpoint`, `eval-source`, `channel`, `nrepl`, `nrepl-wire`, `local`, `ws`, `http`, `protocol`, `ledger`, `ledger.memory`, `ledger.datahike` | ports; value objects of the bridge; sessions; bearer tokens; the client pipeline; nREPL port discovery; request source text and its parsing; channel adapters; ledger adapters |
 | MCP | `autonomous.mcp.protocol`, `json`, `builtins`, `server`, `stdio`, `http`, `http.start`, `http.jdk`, `http.kit` | JSON-RPC mapping as pure functions; JSON codec; the session tools as data; the server pipeline; stdio and HTTP transports with JDK and http-kit socket adapters |
+| app endpoints (Ring) | `autonomous.ws.ring`, `autonomous.ring`, `autonomous.ring.protocol` | where runtimes dial in; MCP from the app's own stack; the [protocol](protocol.md) over HTTP |
+| conformance | `autonomous.conformance`, `.http`, `.kit`, `.cli` | the protocol's cases as data, run against any runtime through any channel |
 | entry | `autonomous.config`, `autonomous.cli` | collect (file, env, args) and promote (merge, derive the target, validate) the configuration; `serve` and `token` |
 | hive (separate module, `hive/`) | `autonomous.hive.addon`, `autonomous.hive.apps` | the `autonomous` IAddon for hive-mcp |
 
@@ -77,14 +79,15 @@ exception.
 
 | port | method | adapters |
 |---|---|---|
-| `IRuntimeChannel` | `-send request runtime-id` | `NreplChannel` (JVM, `nrepl.core`), `WireChannel` (babashka and ClojureWasm, bb-mcp's bencode client), `LocalChannel` (in process) |
-| `IRuntimeDirectory` | `-runtimes` | the same three |
+| `IRuntimeChannel` | `-send request runtime-id` | `NreplChannel` (JVM, `nrepl.core`), `WireChannel` (babashka and ClojureWasm, bb-mcp's bencode client), `LocalChannel` (in process), `WsChannel` (the runtime dialed in), `ProtocolChannel` (the app behind a URL) |
+| `IRuntimeDirectory` | `-runtimes` | the same |
 | `ILedger` | `-append! entries`, `-query q` | memory, datahike |
 
 `autonomous.bridge.channel/make` picks the channel by `:target/kind`, and
-reader conditionals pick the nREPL adapter per runtime. Requests travel as
-printed EDN even in process, so the local path exercises the same wire as a
-remote one.
+reader conditionals pick the nREPL adapter per runtime. The wire is one
+[protocol](protocol.md) with two encodings. Between Clojure and Clojure it is
+printed EDN, even in process, so the local path exercises the same wire as a
+remote one. Everything else speaks JSON.
 
 ## Runtimes the bridge runs on
 
@@ -124,6 +127,7 @@ so it carries no hive runtime libraries.
 | JVM unit (bridge) | `clojure -M:dev/local:test unit` in `bridge/` | the bridge suites but `^:integration` |
 | babashka | `bb test` | the decision, rpc and re-frame model suites |
 | ClojureScript | `clojure -M:cljs -m shadow.cljs.devtools.cli compile test && node target/cljs-test/test.js` | the re-frame adapter |
+| SDKs | `bb test-sdk` | each SDK's unit tests, then `autonomous conformance` over every transport it speaks |
 | integration | `clojure -M:dev/local:test integration` in `bridge/` | the live swarm test (see [swarms.md](swarms.md)) |
 
 `:dev/local` comes from the `-Sdeps` in the README's Develop and test section.
