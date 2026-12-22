@@ -1,0 +1,72 @@
+syntax = "proto3";
+
+package acme.widgets.v1;
+
+import "autonomous/v1/options.proto";
+import "google/protobuf/timestamp.proto";
+
+// Widget is one thing the shop sells.
+message Widget {
+  string id = 1;
+  // The widget's display name.
+  string name = 2;
+  // When the widget was created.
+  google.protobuf.Timestamp created_at = 3;
+  repeated string tags = 4;
+  map<string, int64> stock = 5;
+  Widget parent = 6;
+  oneof price {
+    int64 cents = 7;
+    string label = 8;
+  }
+}
+
+// GetWidgetRequest asks for one widget by id.
+message GetWidgetRequest {
+  // The widget id.
+  string id = 1;
+}
+
+// GetWidgetResponse carries the widget.
+message GetWidgetResponse {
+  Widget widget = 1;
+}
+
+// RenameWidgetRequest renames one widget.
+message RenameWidgetRequest {
+  string id = 1;
+  string name = 2;
+}
+
+// RenameWidgetResponse carries the renamed widget.
+message RenameWidgetResponse {
+  Widget widget = 1;
+}
+
+// StreamWidgetsRequest asks for a stream of widgets.
+message StreamWidgetsRequest {
+  string id = 1;
+}
+
+// StreamWidgetsResponse is one streamed widget.
+message StreamWidgetsResponse {
+  Widget widget = 1;
+}
+
+service WidgetsService {
+  // Fetch one widget by id.
+  rpc GetWidget(GetWidgetRequest) returns (GetWidgetResponse) {
+    option (autonomous.v1.tool) = {
+      expose: true
+      description: "Fetch one widget by id"
+      read_only: true
+      idempotent: true
+    };
+  }
+
+  // Not annotated: never a tool unless opts :expose names it.
+  rpc RenameWidget(RenameWidgetRequest) returns (RenameWidgetResponse);
+
+  // Client-streaming: refused by name when asked for (unannotated).
+  rpc StreamWidgets(stream StreamWidgetsRequest) returns (StreamWidgetsResponse);
+}

@@ -1,0 +1,37 @@
+syntax = "proto3";
+
+package autonomous.v1;
+
+import "google/protobuf/descriptor.proto";
+
+// ToolOptions marks a unary method as an agent tool and carries what the
+// derived tool advertises to the agent.
+message ToolOptions {
+  // Expose the method as a tool. A method is never a tool unless exposed.
+  bool expose = 1;
+
+  // Override the MCP tool name; defaults to the method's full name.
+  string name = 2;
+
+  // Human-facing title advertised beside the tool.
+  string title = 3;
+
+  // Description advertised to the agent; defaults to the leading comment.
+  string description = 4;
+
+  // Required scopes; defaults to [:read] when read_only, else [:write].
+  repeated string scopes = 5;
+
+  // Whether the method changes nothing.
+  optional bool read_only = 6 [json_name = "read-only?"];
+
+  // Whether the method may destroy data.
+  optional bool destructive = 7 [json_name = "destructive?"];
+
+  // Whether repeating the call has no further effect.
+  optional bool idempotent = 8 [json_name = "idempotent?"];
+}
+
+extend google.protobuf.MethodOptions {
+  ToolOptions tool = 50871;
+}

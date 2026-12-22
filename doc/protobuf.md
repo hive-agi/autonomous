@@ -1,0 +1,107 @@
+# Protobuf services as agent tools
+
+`autonomous.protobuf` turns a protobuf service into agent tools with no
+change to the service. Annotate a unary method with the `autonomous.v1.tool`
+option, build a buf image, and its methods become tools. Only the methods you
+annotate (or name in `:expose`) become tools.
+
+```clojure
+(require '[autonomous.protobuf :as protobuf]
+         '[autonomous.protobuf.invoke :as pinv]
+         '[clojure.data.json :as json])
+
+;; buf build -o image.json: a FileDescriptorSet as JSON data, string keys
+(def image (json/read-str (slurp "image.json")))
+
+(protobuf/install! image
+  {:prefix    "widgets"                            ; tool ids widgets/<name>
+   :base-url  "https://widgets.example"            ; required unless :handlers
+   :principal (pinv/bearer (fn [grant] (token-for (:actor grant))))})
+;; => {:ok ["acme_widgets_v1_WidgetsService_GetWidget"]}
+```
+
+The annotation lives in `proto/autonomous/v1/options.proto`:
+
+```proto
+import "autonomous/v1/options.proto";
+
+service WidgetsService {
+  // Fetch one widget by id.
+  rpc GetWidget(GetWidgetRequest) returns (GetWidgetResponse) {
+    option (autonomous.v1.tool) = {
+      expose: true
+      description: "Fetch one widget by id"
+      scopes: ["widgets/read"]
+      read_only: true
+      idempotent: true
+    };
+  }
+}
+```
+
+## How it works
+
+| Step | Namespace | Pure? |
+|------|-----------|-------|
+| Read a FileDescriptorSet as JSON data into an index | `autonomous.protobuf.descriptor` | yes |
+| Convert a message descriptor to JSON Schema and malli | `autonomous.protobuf.schema` | yes |
+| Turn the methods you opt into into tool specs | `autonomous.protobuf.derive` | yes |
+| encode args, call the handler or Connect over HTTP, decode the Answer | `autonomous.protobuf.invoke` | HTTP only |
+| Facade: `derive-tools`, `surface`, `install!`, `register!` | `autonomous.protobuf` | yes |
+
+- **Input is a FileDescriptorSet as JSON data**, string keys, exactly as
+  `buf build -o image.json` writes it. The method option arrives as the
+  extension key `"[autonomous.v1.tool]"`.
+- **Opt-in only.** A method is a tool when its option says `expose: true`, or
+  when `opts :expose` names it (`"pkg.Service/Method"`). Nothing else is
+  exposed. An `:expose` name the image does not declare is refused
+  (`:protobuf/unknown-method`).
+- **Streaming methods are refused by name**, never dropped silently:
+  `:protobuf/streaming-method`, carrying `:streaming :client-streaming` or
+  `:server-streaming`.
+- **Colliding tool names are refused** (`:protobuf/name-clash`).
+- **Description:** the option's `description`, else `opts :description`, else
+  the method's leading comment from `sourceCodeInfo`. None of the three is
+  `:protobuf/no-description`.
+- **Scopes:** the option's `scopes` win; otherwise `read_only` gives
+  `[:read]`, anything else `[:write]`, and `opts :scopes`/`:scope` overrides.
+- **Input schema:** the request message as JSON Schema (`type object`,
+  `properties` by `jsonName`, `additionalProperties false`) and as the malli
+  form that validates the same arguments. No property is required: proto3 has
+  no required field and an absent scalar reads as its default.
+  - Scalars follow proto3 JSON: 64-bit ints accept an integer or a decimal
+    string, `bytes` is a base64 string, enums are their value names.
+  - Nested messages, `repeated` fields and `map` fields are supported; a
+    `oneof` admits at most one arm; `proto3 optional` is optional.
+  - Well-known types keep their JSON form: `Timestamp` and `Duration` strings,
+    `Struct`/`Value`/`ListValue` any JSON value, the wrappers their scalar,
+    `Empty`, `FieldMask`.
+  - A recursive message terminates through `$defs` and `$ref` (malli: a
+    `:schema` registry of `autonomous.protobuf/<name>` and `:ref`).
+  - Field comments become the property descriptions.
+- **Invocation**, chosen by the tool's client options:
+  - *in process*: `:handlers {"pkg.Service/Method" (fn [request-map grant] response-map)}`;
+  - *Connect unary over HTTP*: `POST {base-url}/{pkg.Service}/{Method}`,
+    `content-type application/json`, `connect-protocol-version: 1`, the body
+    keyed by `jsonName`. An error body `{code message details}` becomes a
+    refusal typed `:protobuf/<code>`; a 2xx with malformed JSON is
+    `:protobuf/bad-response`; a transport failure is `:protobuf/unreachable`.
+- **Identity port:** `:principal (fn [grant request] request)`. Two helpers
+  ship with it: `pinv/bearer` and `pinv/persona-headers`.
+- **HTTP port:** `:http (fn [request] response)`, default
+  `autonomous.openapi.http/request!`. Pass a stub in tests or a client with
+  mTLS or a proxy in a cluster. A transport failure returns `{:error e}`
+  instead of throwing.
+- **SPI registration:** `register!` (also run when the namespace loads)
+  installs the Source under `:protobuf/descriptor-set` and the Codec under
+  `:protobuf/method` through `autonomous.spi/register-adapter!`, so
+  `derive-surface` answers a Surface for a descriptor image and `invoke-kind`
+  runs a derived tool.
+
+## Fixtures
+
+`bridge/test/fixtures/protobuf/` holds a small annotated `.proto` tree and
+the `image.json` `buf build -o image.json` wrote from it (the tree carries a
+copy of `proto/autonomous/v1/options.proto` so it builds standalone).
+`autonomous.protobuf-test` runs against that real image, plus one end-to-end
+call over a real local http-kit server speaking Connect JSON.
