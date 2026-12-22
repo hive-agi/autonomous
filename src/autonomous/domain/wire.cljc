@@ -12,23 +12,61 @@
 (defn- wire-key [k]
   (if (or (keyword? k) (string? k)) k (str k)))
 
+(defn- regex? [x]
+  (instance? #?(:clj java.util.regex.Pattern :cljs js/RegExp) x))
+
+(defn- regex-source
+  "The pattern text of regex `x`: a printed regex literal is not EDN, and
+   JSON Schema's \"pattern\" is this text."
+  [x]
+  #?(:clj (str x) :cljs (.-source x)))
+
 (defn ->wire
   "`x` as data every bridge can print and read back.
 
    Keeps nil, strings, numbers, booleans, keywords, symbols, uuids, insts and
    collections of them. Records become maps, seqs become vectors of at most
-   `max-items`, JavaScript arrays and objects become ClojureScript data, and
-   anything else becomes its `str`."
+   `max-items`, a regex becomes its pattern text, JavaScript arrays and
+   objects become ClojureScript data, and anything else becomes its `str`."
   [x]
   (cond
     (or (nil? x) (string? x) (number? x) (boolean? x) (keyword? x)
         (symbol? x) (uuid? x) (inst? x)) x
+    (regex? x)      (regex-source x)
     (map? x)        (into {} (map (fn [[k v]] [(wire-key k) (->wire v)])) x)
     (set? x)        (into #{} (map ->wire) x)
     (sequential? x) (into [] (comp (take max-items) (map ->wire)) x)
     #?@(:cljs [(array? x) (->wire (vec x))
                (object? x) (->wire (js->clj x))])
     :else           (str x)))
+
+(defn- key-text [k]
+  (if (keyword? k) (subs (str k) 1) (str k)))
+
+(defn- non-finite?
+  "True for NaN and the infinities. `==` compares the numbers: `=` answers
+   true for one boxed NaN and itself."
+  [x]
+  (and (double? x) (or (not (== x x)) (== x ##Inf) (== x ##-Inf))))
+
+(defn ->json-data
+  "`x` as data any JSON writer accepts unchanged: keywords keep their
+   namespace (:todo/add is \"todo/add\"), sets and seqs become vectors,
+   uuids and insts become strings, a regex its pattern text, non-finite
+   numbers become strings (JSON has none). All shaping happens here, so the
+   codec runs with no options: ClojureWasm's write-str takes none and
+   refuses lists and sets."
+  [x]
+  (cond
+    (nil? x)                   nil
+    (keyword? x)               (key-text x)
+    (or (symbol? x) (uuid? x)) (str x)
+    (inst? x)                  (let [s (pr-str x)] (subs s 7 (dec (count s))))   ; #inst "..." -> ISO-8601
+    (regex? x)                 (regex-source x)
+    (non-finite? x)            (str x)
+    (map? x)                   (into {} (map (fn [[k v]] [(key-text k) (->json-data v)])) x)
+    (coll? x)                  (mapv ->json-data x)
+    :else                      x))
 
 (defn read-edn
   "One EDN value read from string `s`."

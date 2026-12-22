@@ -8,6 +8,7 @@
             [autonomous.domain.naming :as naming]
             [autonomous.domain.schema :as s]
             [autonomous.domain.scope :as scope]
+            [autonomous.domain.wire :as wire]
             [malli.core :as m]
             [malli.error :as me]
             [malli.json-schema :as mjs]
@@ -28,7 +29,7 @@
     (if-not (m/schema? schema)
       (answer/refusal :invalid-tool (str "tool " id " :input is not a malli schema")
                       {:cause (ex-message schema)})
-      (let [json (or json-override (mjs/transform schema))]
+      (let [json (wire/->wire (or json-override (mjs/transform schema)))]
         (if-not (= "object" (:type json))
           (answer/refusal :invalid-tool
                           (str "tool " id " :input must describe a map (an MCP tool takes an object)"))
@@ -63,7 +64,7 @@
                                             (scope/default-for read-only?))
                              :read-only?  read-only?
                              :annotations (merge {:readOnlyHint read-only?} (:annotations spec))})
-               (:output spec) (assoc :output-schema (mjs/transform (:output spec)))))))))))
+               (:output spec) (assoc :output-schema (wire/->wire (mjs/transform (:output spec))))))))))))
 
 (defn ->resource
   "Validate author `spec` for resource `uri`. Answers {:ok Resource} or a

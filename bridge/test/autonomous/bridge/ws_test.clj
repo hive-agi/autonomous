@@ -314,6 +314,18 @@
         (let [conn (rt/connect! {:url url :token "aut_wrong" :backoff {:base-ms 50 :max-ms 100}})]
           (is (wait-until 5000 #(= :refused ((:status conn)))))
           (rt/disconnect! conn)))
+      (testing "two instances under one id do not take the link from each other forever"
+        (let [connect #(rt/connect! {:url url :token runtime-token :runtime-id "twin" :label % :backoff {:base-ms 20 :max-ms 50}})
+              labels  #(map :runtime/label (:ok (port/-runtimes ch)))
+              a       (connect "a")
+              _       (is (wait-until 5000 #(= ["a"] (labels))))
+              b       (connect "b")]
+          (try
+            (is (wait-until 5000 #(= :refused ((:status a)))) "the first learns it was replaced, and stops")
+            (Thread/sleep 200)
+            (is (= [:refused :open] [((:status a)) ((:status b))]))
+            (is (= ["b"] (labels)))
+            (finally (rt/disconnect! a) (rt/disconnect! b)))))
       (testing "the endpoint refuses a plain HTTP request"
         (is (= 426 (:status ((ws-ring/handler {:tokens entries}) {:uri ws-ring/default-path :headers {}})))))
       (finally ((:stop! h))))))

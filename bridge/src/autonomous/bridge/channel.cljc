@@ -27,6 +27,11 @@
 (defmethod make :http [target]
   ((requiring-resolve 'autonomous.bridge.http.channel/channel) target))
 
+;; An app that serves the autonomous protocol at one URL, in any language
+;; (doc/protocol.md). Loaded on demand, for java.net.http as above.
+(defmethod make :protocol [target]
+  ((requiring-resolve 'autonomous.bridge.protocol/channel) target))
+
 (defmethod make :default [target]
   (throw (ex-info (str "no channel for target kind " (:target/kind target))
                   {:target/kind (:target/kind target)})))

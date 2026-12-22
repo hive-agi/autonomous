@@ -3,7 +3,7 @@
    dials OUT to the bridge, so a deployed app needs no nREPL and opens no
    port of its own.
 
-   Protocol: one EDN map per text frame (doc/websocket.md).
+   Protocol: one map per text frame (doc/protocol.md, doc/websocket.md).
 
      runtime -> bridge  {:ws/type :hello :token \"aut_..\" :runtime/id .. :runtime/kind .. :runtime/label ..}
                         {:ws/type :response :id n :answer \"<EDN Answer>\"}
@@ -11,7 +11,12 @@
                         {:ws/type :refused :error {:type .. :message ..}}, then close
                         {:ws/type :request :id n :request \"<EDN Request>\"}
 
-   A runtime answers a :request by handing its text to
+   A frame is EDN or JSON. The runtime chooses with its :hello, and the
+   bridge writes to it in that codec from then on. In JSON the same keys
+   are strings (\"ws/type\"), and a request or an answer travels as an
+   object inside the frame, not as text (autonomous.domain.message).
+
+   A Clojure runtime answers a :request by handing its text to
    autonomous.core/rpc-str and to nothing else: the socket carries the
    app's declared tools, never code to evaluate. The nREPL stays on the box.
 
@@ -27,7 +32,11 @@
             [autonomous.bridge.failure :as failure]
             [autonomous.bridge.port :as port]
             [autonomous.domain.answer :as answer]
-            [autonomous.domain.wire :as wire]))
+            [autonomous.domain.manifest :as manifest]
+            [autonomous.domain.message :as message]
+            [autonomous.domain.wire :as wire]
+            [autonomous.mcp.json :as json]
+            [clojure.string :as str]))
 
 (def default-timeout-ms 30000)
 
@@ -46,16 +55,31 @@
 (def close-codes
   "Websocket close codes the bridge uses (4000-4999 belong to the application)."
   {:normal 1000 :bad-frame 4400 :unauthorized 4401 :unknown-target 4404
-   :hello-timeout 4408 :replaced 4409})
+   :unsupported-protocol 4406 :hello-timeout 4408 :replaced 4409})
 
 ;; =============================================================================
 ;; Protocol (pure)
 ;; =============================================================================
 
+(def ^:private codec-peek-chars
+  "How much of a frame `codec-of` looks at."
+  64)
+
+(defn codec-of
+  "Promote: the codec frame text `text` is written in: :json when its first
+   key is a JSON string, else :edn (an EDN frame's keys are keywords)."
+  [text]
+  (let [head (str/triml (subs text 0 (min codec-peek-chars (count text))))]
+    (if (and (str/starts-with? head "{")
+             (str/starts-with? (str/triml (subs head 1)) "\""))
+      :json
+      :edn)))
+
 (defn frame-text
-  "Promote: the text of frame map `frame`."
-  [frame]
-  (wire/print-edn frame))
+  "Promote: the text of frame map `frame` in `codec` (default :edn)."
+  ([frame] (frame-text :edn frame))
+  ([codec frame]
+   (if (= :json codec) (json/write frame) (wire/print-edn frame))))
 
 (defn- read-edn-safely
   "Collect: Ok of the EDN value in `text`, or a :ws/not-edn refusal when it
@@ -75,7 +99,14 @@
   (and (map? a) (= 1 (count (select-keys a [:ok :pending :error])))))
 
 (def ^:private bad-frame
-  (answer/refusal :ws/bad-frame "a frame is one EDN map with a keyword :ws/type"))
+  (answer/refusal :ws/bad-frame "a frame is one EDN map or JSON object naming its ws/type"))
+
+(defn- read-json-safely
+  "Collect: Ok of the JSON data in `text` (string keys), or a :ws/not-json
+   refusal when it does not read."
+  [text]
+  (try (answer/ok (json/read-data text))
+       (catch Exception _not-json (answer/refusal :ws/not-json "not JSON"))))
 
 (defn- bounded-text
   "Promote: Ok of `text` when it is a string of at most max-frame-chars,
@@ -84,12 +115,15 @@
   (if (and (string? text) (<= (count text) max-frame-chars)) (answer/ok text) bad-frame))
 
 (defn read-frame
-  "Promote: Ok of the frame in `text` (an EDN map with a keyword :ws/type),
-   or a :ws/bad-frame refusal. Reading EDN evaluates nothing."
+  "Promote: Ok of the frame in `text` (an EDN or a JSON map naming its
+   :ws/type), or a :ws/bad-frame refusal. Reading evaluates nothing. The
+   answer inside a JSON frame stays JSON data until its request is known."
   [text]
   (answer/let-answer [t (bounded-text text)]
-    (let [f (read-edn-safely t)]
-      (if (frame? (:ok f)) f bad-frame))))
+    (let [f (case (codec-of t)
+              :json (message/read-frame (:ok (read-json-safely t)))
+              :edn  (:ok (read-edn-safely t)))]
+      (if (frame? f) (answer/ok f) bad-frame))))
 
 (defn valid-runtime-id?
   "Promote: true for 1..64 characters of [A-Za-z0-9._-]."
@@ -132,6 +166,18 @@
      :runtime/kind  (if (keyword? (:runtime/kind frame)) (:runtime/kind frame) :unknown)
      :runtime/label (label-of frame)}))
 
+(defn- spoken-protocol
+  "Promote: Ok of the protocol version `frame` speaks (none named: the
+   first), or a :ws/unsupported-protocol refusal naming the one this bridge
+   speaks."
+  [frame]
+  (let [v (or (:protocol frame) manifest/protocol-version)]
+    (if (= manifest/protocol-version v)
+      (answer/ok v)
+      (answer/refusal :ws/unsupported-protocol
+                      (str "this bridge speaks protocol " manifest/protocol-version)
+                      {:supported [manifest/protocol-version]}))))
+
 (defn hello-grant
   "Promote: Ok {:target :runtime {:runtime/id :runtime/kind :runtime/label}}
    for `frame`, the first frame a runtime sends, checked by `authenticate`
@@ -141,8 +187,9 @@
    `fresh-id` (fn [] id) names a runtime that proposes no valid id."
   [authenticate frame fresh-id]
   (if (not= :hello (:ws/type frame))
-    (answer/refusal :ws/bad-frame "the first frame must be :hello")
-    (answer/let-answer [g (authenticated (authenticate (:token frame)))
+    (answer/refusal :ws/bad-frame "the first frame must be hello")
+    (answer/let-answer [_ (spoken-protocol frame)
+                        g (authenticated (authenticate (:token frame)))
                         g (runtime-grant g)]
       (answer/ok {:target  (:actor g)
                   :runtime (runtime-of frame fresh-id)}))))
@@ -224,16 +271,29 @@
 (defn- left [rid why]
   (answer/refusal :channel/runtime-left (str "runtime " rid " disconnected: " why)))
 
+(defn- refuse!
+  "Boundary: tell the peer why, then close with the code `kind` names. The
+   frame is what a runtime acts on: not every server can close with a code
+   of its own (http-kit on babashka closes with 1000)."
+  [{:keys [send! close! codec]} kind error]
+  (try (send! (frame-text codec {:ws/type :refused :error error}))
+       (catch Exception _peer-gone nil))
+  (close! (close-codes kind 4400) (:message error "refused")))
+
 (defn- register!
   "Boundary: add `conn` to `hub`; a connection already holding its runtime id (a
-   reconnect the bridge has not noticed is closed yet) is replaced."
+   reconnect the bridge has not noticed is closed yet, or another instance
+   using the same id) is replaced, and told so."
   [hub conn]
   (let [rid      (:runtime/id conn)
         [old _]  (swap-vals! (:conns hub) assoc rid conn)
         previous (get old rid)]
     (when previous
       (fail-pending! hub (:link previous) (left rid "replaced by a new connection"))
-      (try ((:close! previous) (:replaced close-codes) "replaced by a new connection")
+      (try (refuse! previous :replaced
+                    {:type :ws/replaced
+                     :message (str "another connection took the runtime id " rid
+                                   ": give each instance an id of its own")})
            (catch Exception _already-closed nil)))))
 
 (defn- unregister!
@@ -244,9 +304,12 @@
   (fail-pending! hub link (left rid "socket closed")))
 
 (defn- request-frame
-  "Promote: the :request frame carrying `request` under request `id`."
-  [id request]
-  {:ws/type :request :id id :request (wire/print-edn request)})
+  "Promote: the :request frame carrying `request` under request `id`: as
+   EDN text, or in the :json codec as an object of the frame."
+  ([id request] (request-frame :edn id request))
+  ([codec id request]
+   {:ws/type :request :id id
+    :request (if (= :json codec) request (wire/print-edn request))}))
 
 (defn- settled-answer
   "Promote: what promise value `a` settles as: the runtime's Answer, or a
@@ -262,10 +325,11 @@
    frame, and wait within `timeout-ms`. Cleans the pending entry whatever
    happens; a failed send or wait is a refusal, never a throw."
   [hub conn id request timeout-ms]
-  (let [p (promise)]
-    (swap! (:pending hub) assoc id {:link (:link conn) :promise p})
+  (let [p     (promise)
+        codec (:codec conn :edn)]
+    (swap! (:pending hub) assoc id {:link (:link conn) :promise p :op (:op request)})
     (try
-      ((:send! conn) (frame-text (request-frame id request)))
+      ((:send! conn) (frame-text codec (request-frame codec id request)))
       (settled-answer (deref p timeout-ms ::timeout) conn timeout-ms)
       (catch Exception e
         (answer/refusal :channel/transport-failed (failure/message e)))
@@ -286,13 +350,6 @@
 (defn- now-ms [] (System/currentTimeMillis))
 
 (defn- fresh-id [] (str "ws-" (subs (str (random-uuid)) 0 8)))
-
-(defn- refuse!
-  "Boundary: tell the peer why, then close with the code `kind` names."
-  [{:keys [send! close!]} kind error]
-  (try (send! (frame-text {:ws/type :refused :error error}))
-       (catch Exception _peer-gone nil))
-  (close! (close-codes kind 4400) (:message error "refused")))
 
 (defn- hello-watchdog!
   "Boundary: close `link` when it has not said :hello within `wait` ms."
@@ -319,12 +376,16 @@
   "Promote: the directory connection of granted runtime `rt` on `link`,
    with the socket's io fns, stamped at `since`."
   [rt link io since]
-  (merge rt {:since since :link link :send! (:send! io) :close! (:close! io)}))
+  (merge rt {:since since :link link :send! (:send! io) :close! (:close! io)}
+         (select-keys io [:codec])))
 
 (defn- welcome-frame
-  "Promote: the :welcome frame naming the hub's target and runtime."
-  [h rt]
-  {:ws/type :welcome :target (:target-id h) :runtime/id (:runtime/id rt)})
+  "Promote: the :welcome frame naming the hub's target and runtime, and in
+   the :json codec the protocol version the bridge speaks."
+  ([h rt] (welcome-frame :edn h rt))
+  ([codec h rt]
+   (cond-> {:ws/type :welcome :target (:target-id h) :runtime/id (:runtime/id rt)}
+     (= :json codec) (assoc :protocol manifest/protocol-version))))
 
 (defn- hub-of-grant
   "Boundary: Ok of the hub the granted target names, or a
@@ -339,9 +400,12 @@
 
 (defn- grant-close-kind
   "Promote: the close-code kind a hello-grant refusal `error` names:
-   :unauthorized for :auth/unauthorized, else :bad-frame."
+   :unauthorized for :auth/unauthorized, :unsupported-protocol for
+   :ws/unsupported-protocol, else :bad-frame."
   [error]
-  (if (= :auth/unauthorized (:type error)) :unauthorized :bad-frame))
+  (get {:auth/unauthorized       :unauthorized
+        :ws/unsupported-protocol :unsupported-protocol}
+       (:type error) :bad-frame))
 
 (defn- closing
   "Promote: Answer `a` with its refusal tagged by the close-code kind
@@ -363,7 +427,7 @@
   (let [io (:io @link)]
     (swap! link assoc :state :open :hub h :runtime/id (:runtime/id rt))
     (register! h (welcome-conn rt link io (now-ms)))
-    ((:send! io) (frame-text (welcome-frame h rt)))
+    ((:send! io) (let [codec (:codec io :edn)] (frame-text codec (welcome-frame codec h rt))))
     (answer/ok nil)))
 
 (defn- hello!
@@ -378,27 +442,38 @@
     nil))
 
 (defn- response-answer
-  "Promote: the Answer a :response frame carries — its EDN text read, or
-   a :channel/bad-answer refusal when it carries none."
-  [answer-text]
-  (if (string? answer-text)
-    (as-answer answer-text)
-    (answer/refusal :channel/bad-answer "a response carries its Answer as EDN text")))
+  "Promote: the Answer a :response frame carries: its EDN text read, or in
+   the :json codec the JSON object `carried` read as an Answer to `op`; a
+   :channel/bad-answer refusal when it carries none."
+  ([carried] (response-answer :edn nil carried))
+  ([codec op carried]
+   (cond
+     (= :json codec)   (message/read-answer op carried)
+     (string? carried) (as-answer carried)
+     :else (answer/refusal :channel/bad-answer "a response carries its Answer as EDN text"))))
 
 (defn- settle!
   "Boundary: deliver the :response frame's Answer to the promise of
    request `id`, when `link` itself still owes it."
   [hub link {:keys [id answer]}]
-  (let [{l :link p :promise} (get @(:pending hub) id)]
+  (let [{l :link p :promise op :op} (get @(:pending hub) id)]
     (when (and p (identical? l link))
-      (deliver p (response-answer answer)))))
+      (deliver p (response-answer (get-in @link [:io :codec]) op answer)))))
+
+(defn- spoken!
+  "Boundary: the state of `link` with the codec of its first frame `text`
+   as the one the bridge writes to it."
+  [link text]
+  (if (or (get-in @link [:io :codec]) (not (string? text)))
+    @link
+    (swap! link assoc-in [:io :codec] (codec-of text))))
 
 (defn on-text!
   "Boundary: handle text frame `text` arriving on `link`. Before :hello
    only :hello is accepted; after it, :response frames settle requests and
    unknown frame types are ignored (room for :ping and friends)."
   [opts link text]
-  (let [{:keys [state io hub]} @link
+  (let [{:keys [state io hub]} (spoken! link text)
         f (read-frame text)]
     (cond
       (= :closed state)   nil

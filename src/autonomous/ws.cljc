@@ -104,10 +104,13 @@
                (wire/print-edn {:error {:type :bad-request :message "a request is EDN text"}}))}))
 
 (defn fatal?
-  "True for a :refused frame a redial would only repeat."
+  "True for a :refused frame a redial would only repeat. :ws/replaced is one:
+   told to the current connection, it means another instance uses the same
+   :runtime-id, and each redial would take the id back from the other."
   [frame]
   (and (= :refused (:ws/type frame))
-       (contains? #{:auth/unauthorized :ws/unknown-target} (get-in frame [:error :type]))))
+       (contains? #{:auth/unauthorized :ws/unknown-target :ws/unsupported-protocol :ws/replaced}
+                  (get-in frame [:error :type]))))
 
 (defn read-frame
   "The frame map in `text`, or nil."
@@ -256,7 +259,7 @@
                            :welcome (do (swap! state assoc :attempt 0)
                                         (status! state opts :open (select-keys f [:target :runtime/id])))
                            :request (answer! (:send! @sock) f)
-                           :refused (when (fatal? f)
+                           :refused (when (and (mine) (fatal? f))
                                       (swap! state assoc :stopped? true)
                                       (status! state opts :refused (:error f)))
                            nil)))

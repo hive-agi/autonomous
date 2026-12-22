@@ -66,16 +66,17 @@
    "--port-file" :port-file "--http" :http "--ledger" :ledger "--datahike-path" :datahike-path
    "--actor" :actor "--scopes" :scopes "--target-id" :target-id "--timeout-ms" :timeout-ms "--probe-ms" :probe-ms
    "--ws" :ws "--trace-otlp" :trace-otlp "--trace-dir" :trace-dir "--trace-format" :trace-format
-   "--trace-poll-ms" :trace-poll-ms})
+   "--trace-poll-ms" :trace-poll-ms "--url" :url "--token-env" :token-env})
 
 (def ^:private switches {"--clj" :clj? "--fleet" :fleet?})
 
 (def target-keys
   "Options that describe one target. Repeating an anchor (--dir, --port,
-   --port-file) starts the next target: `--dir a --dir b --clj` is two."
-  #{:dir :build :port :host :port-file :clj? :target-id})
+   --port-file, --url) starts the next target: `--dir a --dir b --clj` is
+   two."
+  #{:dir :build :port :host :port-file :clj? :target-id :url :token-env})
 
-(def ^:private anchor-keys #{:dir :port :port-file})
+(def ^:private anchor-keys #{:dir :port :port-file :url})
 
 (defn- add-target-opt
   "`groups` (a vector of target option maps) with option `k` = `v`; an
@@ -131,8 +132,8 @@
         {:bind (subs s 0 i) :port (parse-long* (subs s (inc i)))}
         {:bind "127.0.0.1" :port (parse-long* s)}))))
 
-(defn derive-target
-  "The Target for command-line `opts` and the facts of their app dir."
+(defn- nrepl-target
+  "The nREPL Target for command-line `opts` and the facts of their app dir."
   [opts app-dir]
   (let [shadow? (and (:shadow? app-dir) (not (:clj? opts)))
         build   (some-> (or (:build opts) (first (:builds app-dir))) name keyword)]
@@ -145,6 +146,27 @@
                             (str (io/file (:dir app-dir) (if shadow? ".shadow-cljs/nrepl.port" ".nrepl-port")))))
      :nrepl/mode      (if shadow? :shadow :clj)
      :shadow/build    (when shadow? (or build :app))}))
+
+(defn protocol-target
+  "Promote target options naming a :url to the Target of an app that serves
+   the autonomous protocol there. :token and :credentials are carried so
+   validation refuses a literal token and checks the policy."
+  [opts]
+  {:target/kind :protocol
+   :target/id   (str (or (:target-id opts) (:app opts) "app"))
+   :url         (some-> (:url opts) str)
+   :token-env   (some-> (:token-env opts) str)
+   :token       (:token opts)
+   :credentials (:credentials opts)
+   :timeout-ms  (:timeout-ms opts)})
+
+(defn derive-target
+  "The Target for command-line `opts` and the facts of their app dir: the
+   app at :url, else an nREPL endpoint."
+  [opts app-dir]
+  (if (:url opts)
+    (protocol-target (dissoc opts :timeout-ms))
+    (nrepl-target opts app-dir)))
 
 (defn ws-target
   "The websocket Target `opts` name: runtimes dial the bridge's --ws
@@ -195,12 +217,13 @@
 
 (defn- file-target
   "The Target of one autonomous.edn :targets entry: a Target as written, an
-   :http app entry, or target options such as {:dir \"../api\" :clj? true}
-   derived from their directory."
+   :http or :protocol app entry, or target options such as
+   {:dir \"../api\" :clj? true} derived from their directory."
   [entry derive]
   (cond
     (:target/kind entry) entry
     (= :http (:channel entry)) (clean-target (http-target entry))
+    (= :protocol (:channel entry)) (clean-target (protocol-target entry))
     :else (derive entry)))
 
 (defn- fleet-targets
@@ -227,11 +250,12 @@
   ([file env opts app-dir dir-facts]
    (let [http    (parse-http (:http opts))
          ws      (parse-http (:ws opts))
-         ws-only (and ws (not (or (:dir opts) (:port opts) (:port-file opts))))
+         named?  (some opts anchor-keys)
+         ws-only (and ws (not named?))
          ledger  (ledger-config opts)
          targets (fleet-targets file opts dir-facts)
          single? (and (nil? targets)
-                      (or (:dir opts) (:port opts) (:port-file opts) (not (:target file))))
+                      (or named? (not (:target file))))
          cfg     (cond-> (merge {:transport :stdio
                                  :ledger {:ledger/kind :memory}
                                  :stdio/actor "local"
