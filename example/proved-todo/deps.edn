@@ -20,16 +20,15 @@
   ;; TypedClojure emitters, the refutation twins and the refine rules.
   hive-domain/hive-domain
   {:git/url "git@gitea.hive-mcp.com:hive-agi/hive-domain.git"
-   :git/sha "fe254f458d54412b264cee2b6ff99253524814ba"}}
+   :git/sha "85c21292ee8b27cdd549fb746fb37d929bdeaa62"}}
 
  :mvn/repos
  {"hive-gitea" {:url "https://gitea.hive-mcp.com/api/packages/hive-agi/maven"}}
 
  :aliases
- {;; Two source trees this example reads are not in a released hive-domain
-  ;; yet: the information-flow branch (:flow/lattice, :derives) and
-  ;; hive-domain's own examples (the todo machine this spec builds on). Until
-  ;; they ship, name them on the command line; the README gives the command.
+ {;; hive-domain's examples/ directory (the todo machine this spec builds on)
+  ;; is not on the :paths of the hive-domain git dependency, so name it on the
+  ;; command line; the README gives the command.
   :facets {:extra-paths []}
 
   ;; Dev-only scratch namespaces (verify, check-ns targets).
@@ -53,6 +52,21 @@
   {:extra-paths ["dev"]
    :extra-deps {org.typedclojure/typed.clj.checker {:mvn/version "1.4.0"}
                 org.typedclojure/typed.clj.runtime {:mvn/version "1.4.0"}}}
+
+  ;; The evidence run: the Ansatz kernel and TLC (recife through hive-recife)
+  ;; behind hive-domain's checker port, and the bundle hive-domain.evidence
+  ;; writes. `classes/` must exist before the JVM starts: recife AOT-loads the
+  ;; lowered machine from there. Versions are the ones hive-domain's own
+  ;; :test-kernel and :recife-test aliases measure on. The README gives the
+  ;; command; `-m proved-todo.evidence mutant` is the mutated-guard run.
+  :evidence
+  {:extra-paths ["classes"]
+   :extra-deps {io.github.hive-agi/hive-ansatz {:mvn/version "0.1.7"}
+                org.replikativ/ansatz {:mvn/version "0.2.715"}
+                io.github.hive-agi/recife {:mvn/version "0.23.1"}
+                io.github.hive-agi/hive-recife {:mvn/version "0.2.1"
+                                               :exclusions [pfeodrippe/recife]}}
+   :main-opts ["-m" "proved-todo.evidence"]}
 
   ;; Regenerate the three artifacts from the proto. Run after editing the proto;
   ;; the generated files are committed so a reader needs no protoc.

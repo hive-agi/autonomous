@@ -40,9 +40,14 @@ deploy/playground/stage-bridge.sh                    # target/playground-bridge 
 
 docker build -f deploy/playground/bridge/Dockerfile --build-arg BRIDGE_CLASSPATH="$(cat target/playground-bridge/classpath)" -t ghcr.io/buddhilw/autonomous-bridge:TAG target/playground-bridge
 docker build -f deploy/playground/backend/Dockerfile -t ghcr.io/buddhilw/autonomous-todo:TAG target/playground
+deploy/playground/smoke-reconnect.sh ghcr.io/buddhilw/autonomous-todo:TAG ghcr.io/buddhilw/autonomous-bridge:TAG   # must pass before a push
 docker push ghcr.io/buddhilw/autonomous-bridge:TAG
 docker push ghcr.io/buddhilw/autonomous-todo:TAG
 ```
+
+`smoke-reconnect.sh` replaces the bridge behind a half-open socket and passes
+only when the backend redials it and `backend__todos_add` works over MCP again.
+The image that ran from 2026-11-25 fails it: it never noticed the lost link.
 
 Both images are `FROM scratch`: no `/bin/sh`, so `kubectl exec ... -- sh`
 fails by design. The backend serves only the five page files in

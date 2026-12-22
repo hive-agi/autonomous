@@ -16,7 +16,9 @@
             [hive-dsl.adt :as h]
             [proved-todo.generated.adt :as adt]
             [proved-todo.generated.codec :as codec]
-            [proved-todo.spec :as spec]))
+            [proved-todo.spec :as spec]
+            [clojure.walk]
+            [proved-todo.generated.domain :as contract]))
 
 ;; SPDX-License-Identifier: LicenseRef-Proprietary
 
@@ -188,8 +190,46 @@
      [true :any]
      [false :any]]]])
 
+(defn- inline
+  "`schema` with every type id of the generated contract replaced by that
+   type's own schema, recursively, so a tool's input schema stands alone (the
+   runtime compiles it without the contract's registry)."
+  [schema]
+  (let [types (:types contract/spec)]
+    (clojure.walk/prewalk
+     (fn [x] (if (and (qualified-keyword? x) (contains? types x))
+               (inline (get-in types [x :schema]))
+               x))
+     schema)))
+
+(defn command-input
+  "The boundary input schema of the tool for `arm` of `TodoCommand`: exactly
+   `{:command {arm payload}}`, the payload the proto's own message schema,
+   with the slot narrowed to the backend's declared precondition (`slot >= 1`,
+   `spec/backend-provided`) and an add's text non-empty. Closed at every
+   level, so a second arm, no arm or an unknown key is refused by the runtime
+   before the handler runs."
+  [arm]
+  (let [payload (inline (get-in contract/spec [:types :proved_todo.v1/todo-command :schema]))
+        arm-schema (some (fn [entry] (when (and (vector? entry) (= arm (first entry)))
+                                       (last entry)))
+                         payload)
+        narrowed (mapv (fn [entry]
+                         (if (vector? entry)
+                           (case (first entry)
+                             :slot [:slot [:int {:min 1}]]
+                             :text [:text [:string {:min 1}]]
+                             entry)
+                           entry))
+                       arm-schema)]
+    [:map {:closed true}
+     [:command [:map {:closed true} [arm narrowed]]]]))
+
 (defn register!
-  "Install the tool surface and the app description on the bound runtime."
+  "Install the tool surface and the app description on the bound runtime.
+   Every tool declares its `:input` (`command-input`), so the runtime refuses
+   a malformed call as `:invalid-args` at the boundary and the handler only
+   ever sees one arm of the proto's own command."
   []
   (a/set-app-info!
    {:name "proved-todo"
@@ -199,14 +239,15 @@
   (a/reg-tool :todos/state
     {:description "The current list: counts, the next id, the note and the allocated slots."
      :read-only? true
+     :input [:map {:closed true}]
      :handler (fn [_ _] {:reply (codec/reply->wire (ok @store ""))})})
-  (doseq [[id description] [[:todos/add "Add a todo at the next free slot (its text)."]
-                            [:todos/complete "Mark the todo at `slot` done."]
-                            [:todos/reopen "Reopen the done todo at `slot`."]
-                            [:todos/remove "Remove the live todo at `slot` for good."]]]
+  (doseq [[id arm description] [[:todos/add :add "Add a todo at the next free slot (its text)."]
+                                [:todos/complete :complete "Mark the todo at `slot` done."]
+                                [:todos/reopen :reopen "Reopen the done todo at `slot`."]
+                                [:todos/remove :remove "Remove the live todo at `slot` for good."]]]
     (a/reg-tool id
       {:description description
-       :input [:map {:closed true} [:command [:map]]]
+       :input (command-input arm)
        ;; A refusal is a normal answer, not an exception: the agent reads it and
        ;; corrects. Same ADT value the UI matches on. The whole args map is
        ;; handed on — `execute` reads its `:command` — so the tool path and the

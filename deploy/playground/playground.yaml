@@ -119,7 +119,7 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: bridge
-          # PIN the shell-free build's digest here before applying (README, Build and publish).
+          # Pinned by digest; smoke-reconnect.sh must pass before a new pin (README, Build and publish).
           # The old todo digest ignores *_TOKEN_FILE and would serve humans only.
           image: ghcr.io/buddhilw/autonomous-bridge@sha256:114f83146dc212638b236e9b4995a653824a2948baa7a088e1fee5797a652f62
           imagePullPolicy: IfNotPresent
@@ -202,9 +202,9 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: todo
-          # PIN the shell-free build's digest here before applying (README, Build and publish).
+          # Pinned by digest; smoke-reconnect.sh must pass before a new pin (README, Build and publish).
           # The old todo digest ignores *_TOKEN_FILE and would serve humans only.
-          image: ghcr.io/buddhilw/autonomous-todo@sha256:87593cf9071dc5c230b2f90ec1d481b956320c2fc15cab8afe211226618e1df5
+          image: ghcr.io/buddhilw/autonomous-todo@sha256:9ea8785d5c828a95cd0bb7f6df52c76239fe8f135cdb6b163672338f36c480a7
           imagePullPolicy: IfNotPresent
           ports:
             - {name: http, containerPort: 8090}
