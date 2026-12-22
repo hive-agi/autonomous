@@ -18,6 +18,11 @@ the same runtime id, so agents attached to the runtime stay attached. A
 refusal that a retry cannot fix (bad token, unknown target) stops it.
 `(aws/disconnect! handle)` stops it on purpose.
 
+Code that runs again on every hot reload calls `aws/keep-connected!` with the
+same options instead. The process then holds one connection: the same options
+keep it, other options replace it, and `nil` ends it. The `:bridge` option of
+`autonomous.re-frame/start!` ([re-frame](re-frame.md)) does this.
+
 ## The bridge side
 
 A runtime token is an ordinary token (`autonomous.bridge.auth`) that grants

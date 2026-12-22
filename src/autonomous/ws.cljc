@@ -288,3 +288,30 @@
   "Stop the connection `handle` (from `connect!`); it is not redialed."
   [handle]
   ((:stop! handle)))
+
+(defonce ^{:private true
+           :doc "The one connection `keep-connected!` holds: {:opts :handle}, or nil."}
+  kept
+  (atom nil))
+
+(defn- same-link?
+  "True when `held` ({:opts :handle}) still dials what `opts` asks for: equal
+   options, fns aside (a reload makes new ones), and not stopped or refused."
+  [held opts]
+  (let [data (fn [o] (into {} (remove (comp fn? val)) o))]
+    (and (some? held)
+         (= (data opts) (data (:opts held)))
+         (not (contains? #{:stopped :refused} ((:status (:handle held))))))))
+
+(defn keep-connected!
+  "`connect!` for code that runs again on every hot reload: this process
+   holds one connection. Called with the options the held connection was
+   made with, it answers that connection's handle and agents stay attached;
+   with other options, or after a refusal, it stops the old connection and
+   dials anew. nil stops it. Answers the handle, or nil."
+  [opts]
+  (let [held @kept]
+    (if (and opts (same-link? held opts))
+      (:handle held)
+      (do (some-> held :handle disconnect!)
+          (:handle (reset! kept (when opts {:opts opts :handle (connect! opts)})))))))

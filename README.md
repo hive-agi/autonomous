@@ -118,34 +118,37 @@ comes along; re-frame and datahike stay your choice):
 io.github.hive-agi/autonomous {:mvn/version "0.2.0"}
 ```
 
-Second, a namespace that registers its surface, called from your init. With
-the explicit style, every tool an agent may use is listed in that one file:
+Second, one call from your init, once the namespaces that register handlers
+are loaded. Your registrations stay as they are, and every tool an agent may
+use is listed in that one file:
 
 ```clojure no-run
 (ns todo.agentic
-  (:require [autonomous.core :as a]
-            [autonomous.re-frame :as arf]))
+  (:require [autonomous.re-frame :as arf]))   ; autonomous.re-frame2 on re-frame2
 
-(defn install! [dev?]
-  (a/set-app-info! {:name "todo"
-                    :description "A todo list. Add with todo_add, read todos_visible."})
-  (arf/reg-event-tool :todo/add
-    {:description "Add a todo item. Answers the visible todos."
-     :input [:map [:text [:string {:min 1 :max 200}]]]
-     :args->event (fn [{:keys [text]}] [:todo/add text])
-     :result-sub [:todos/visible]})
-  (arf/reg-sub-tool :todos/visible
-    {:description "The todos currently visible under the active filter."})
-  (arf/expose-db! {:paths [[:todos] [:filter]]})
-  (arf/observe-events! {:payloads? true})
-  (when dev? (arf/install-dev-tools!)))
+(defn install! []
+  (arf/start!
+    {:app   {:name "todo" :description "A todo list. Add with todo_add, read todos_visible."}
+     :tools {:events {:todo/add {:description "Add a todo item. Answers the visible todos."
+                                 :input [:map [:text [:string {:min 1 :max 200}]]]
+                                 :event-args [:text]              ; {:text "milk"} -> [:todo/add "milk"]
+                                 :result-sub [:todos/visible]}}
+             :subs   {:todos/visible {:description "The todos currently visible under the active filter."}}}
+     :db    {:paths [[:todos] [:filter]]}                       ; the part of app-db an agent may read
+     :dev?  goog.DEBUG}))
 ```
 
+The bridge reaches a development build through shadow-cljs's nREPL. A
+deployed app adds `:bridge {:url "wss://..." :token "aut_..."}` and dials it
+([doc/websocket.md](doc/websocket.md)). A misspelled option, an event nobody
+handles or a bad schema throws at once, with nothing installed. A hot reload
+calls it again safely.
+
 Or declare each tool where its event or subscription is registered. Swap
-`re-frame.core` for the mirror `autonomous.re-frame.core`, put the spec under
-`:autonomous/tool` in the registration's metadata map, and call
-`(arf/install-declared-tools!)` once from your init. The example app does it
-this way ([example/src/todo/model.cljs](example/src/todo/model.cljs)):
+`re-frame.core` for the mirror `autonomous.re-frame.core` and put the spec
+under `:autonomous/tool` in the registration's metadata map; `start!` then
+needs no `:tools`. The example app does it this way
+([example/src/todo/model.cljs](example/src/todo/model.cljs)):
 
 ```clojure no-run
 (ns todo.model
