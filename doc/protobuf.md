@@ -1,9 +1,9 @@
 # Protobuf services as agent tools
 
-`autonomous.protobuf` turns a protobuf service into agent tools with no
-change to the service. Annotate a unary method with the `autonomous.v1.tool`
-option, build a buf image, and its methods become tools. Only the methods you
-annotate (or name in `:expose`) become tools.
+`autonomous.protobuf` turns the unary methods of a protobuf service into agent
+tools. Build a buf image, then either annotate a method with the
+`autonomous.v1.tool` option or name it in `:expose`, which leaves the `.proto`
+file as it is. No other method becomes a tool.
 
 ```clojure
 (require '[autonomous.protobuf :as protobuf]
@@ -20,7 +20,9 @@ annotate (or name in `:expose`) become tools.
 ;; => {:ok ["acme_widgets_v1_WidgetsService_GetWidget"]}
 ```
 
-The annotation lives in `proto/autonomous/v1/options.proto`:
+The annotation is declared in
+[`proto/autonomous/v1/options.proto`](../proto/autonomous/v1/options.proto).
+Copy that file into your proto tree under the same path, and import it:
 
 ```proto
 import "autonomous/v1/options.proto";
@@ -60,11 +62,12 @@ service WidgetsService {
   `:protobuf/streaming-method`, carrying `:streaming :client-streaming` or
   `:server-streaming`.
 - **Colliding tool names are refused** (`:protobuf/name-clash`).
-- **Description:** the option's `description`, else `opts :description`, else
-  the method's leading comment from `sourceCodeInfo`. None of the three is
-  `:protobuf/no-description`.
-- **Scopes:** the option's `scopes` win; otherwise `read_only` gives
-  `[:read]`, anything else `[:write]`, and `opts :scopes`/`:scope` overrides.
+- **Description:** the option's `description`, else `:description` of the
+  method's `:expose` entry, else the method's leading comment. None of the three
+  is `:protobuf/no-description`.
+- **Scopes:** the option's `scopes`, else `:scopes` (or `:scope`) of the method's
+  `:expose` entry, else `[:read]` for a `read_only` method and `[:write]` for any
+  other.
 - **Input schema:** the request message as JSON Schema (`type object`,
   `properties` by `jsonName`, `additionalProperties false`) and as the malli
   form that validates the same arguments. No property is required: proto3 has
@@ -75,16 +78,23 @@ service WidgetsService {
     `oneof` admits at most one arm; `proto3 optional` is optional.
   - Well-known types keep their JSON form: `Timestamp` and `Duration` strings,
     `Struct`/`Value`/`ListValue` any JSON value, the wrappers their scalar,
-    `Empty`, `FieldMask`.
+    `Empty`, `FieldMask`, `Any` with its `@type`.
+  - The request itself must be a JSON object. A method that takes a wrapper such
+    as `StringValue` is refused (`:protobuf/request-not-an-object`).
+  - Several model APIs refuse `allOf`, `anyOf` and `oneOf` at the root of a
+    tool's schema, so a `oneof` of the request message is said in the schema's
+    description. The runtime still refuses a second arm.
   - A recursive message terminates through `$defs` and `$ref` (malli: a
     `:schema` registry of `autonomous.protobuf/<name>` and `:ref`).
   - Field comments become the property descriptions.
 - **Invocation**, chosen by the tool's client options:
-  - *in process*: `:handlers {"pkg.Service/Method" (fn [request-map grant] response-map)}`;
+  - *in process*: `:handlers {"pkg.Service/Method" (fn [request-map grant] response-map)}`. What it
+    throws becomes a refusal as for any other tool; `:autonomous/error` in the
+    ex-data names the type;
   - *Connect unary over HTTP*: `POST {base-url}/{pkg.Service}/{Method}`,
     `content-type application/json`, `connect-protocol-version: 1`, the body
     keyed by `jsonName`. An error body `{code message details}` becomes a
-    refusal typed `:protobuf/<code>`; a 2xx with malformed JSON is
+    refusal typed `:protobuf/<code>`; a 2xx that is not JSON is
     `:protobuf/bad-response`; a transport failure is `:protobuf/unreachable`.
 - **Identity port:** `:principal (fn [grant request] request)`. Two helpers
   ship with it: `pinv/bearer` and `pinv/persona-headers`.

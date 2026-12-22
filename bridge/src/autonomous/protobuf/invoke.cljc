@@ -13,48 +13,34 @@
 
    An error body {code message details} becomes a refusal typed
    :protobuf/<code>; a transport failure or a non-JSON error is
-   :protobuf/unreachable or :protobuf/http-error.
+   :protobuf/unreachable or :protobuf/http-error. What a handler throws
+   becomes the refusal any other tool's exception becomes
+   (answer/from-exception), and a handler may answer an Answer of its own
+   marked with answer/complete.
 
-   Both ports are total: encode, host and decode never throw. The default
-   HTTP fn is autonomous.openapi.http/request!, the ring-style exchange
-   helper the OpenAPI source already uses, shared rather than copied."
+   Both ports are total: encode, host and decode never throw. The identity
+   ports and the default HTTP fn are the OpenAPI source's, shared rather
+   than copied."
   (:require [autonomous.domain.answer :as answer]
             [autonomous.mcp.json :as json]
-            [autonomous.protobuf.derive :as derive]
-            [autonomous.spi :as spi]
+            [autonomous.openapi.invoke :as openapi]
             [clojure.string :as str]))
 
 ;; -----------------------------------------------------------------------------
 ;; Identity ports
 
-(defn bearer
-  "L1 Promote: an identity port that sends `token-fn`'s token for the grant
-   as a bearer: (bearer (fn [grant] token)). No token, request unchanged."
-  [token-fn]
-  (fn [grant req]
-    (if-let [t (token-fn grant)]
-      (assoc-in req [:headers "authorization"] (str "Bearer " t))
-      req)))
+(def bearer
+  "The identity port of a bearer token: (bearer (fn [grant] token)). See
+   autonomous.openapi.invoke/bearer."
+  openapi/bearer)
 
-(defn persona-headers
-  "L1 Promote: an identity port that adds `headers-fn`'s headers for the
-   grant (an Envoy-trusted persona header, for instance)."
-  [headers-fn]
-  (fn [grant req] (update req :headers merge (headers-fn grant))))
+(def persona-headers
+  "The identity port of trusted headers: (persona-headers (fn [grant]
+   {header value})). See autonomous.openapi.invoke/persona-headers."
+  openapi/persona-headers)
 
 ;; -----------------------------------------------------------------------------
 ;; Connect over HTTP
-
-(defn default-http
-  "L3 Boundary: the HTTP fn used when a tool names none:
-   autonomous.openapi.http/request!, resolved lazily so pure users never
-   load it. A value that is not a ring-style response becomes {:error e}."
-  [req]
-  (let [f (try (requiring-resolve 'autonomous.openapi.http/request!)
-               (catch #?(:cljs :default :default Exception) _ nil))]
-    (if f
-      (f req)
-      {:error (ex-info "no HTTP fn available; pass :http" {})})))
 
 (defn connect-url
   "L1 Promote: the Connect unary URL of method info `m` at `base-url`:
@@ -84,18 +70,18 @@
     (or (str/includes? ct "application/json") (str/includes? ct "+json"))))
 
 (defn- parsed-body
-  "L1 Promote: {:kind :value :value v} of response body `body` when it is
-   JSON, {:kind :bad-json :cause c} when the content type says JSON and it
-   is not. Keys stay strings, as Connect writes them."
+  "L1 Promote: {:value v} of response body `body` when it is JSON or empty,
+   {:value body :cause c} when it is not: malformed, or of another content
+   type (a proxy's login page). Keys stay strings, as Connect writes them."
   [{:keys [headers body]}]
-  (cond
-    (not (string? body)) {:kind :value :value body}
-    (str/blank? body)    {:kind :value :value nil}
-    (json-type? (header headers "content-type"))
-    (try {:kind :value :value (json/read-data body)}
-         (catch #?(:cljs :default :default Exception) e
-           {:kind :bad-json :cause (ex-message e)}))
-    :else {:kind :value :value body}))
+  (let [ct (header headers "content-type")]
+    (cond
+      (not (string? body)) {:value body}
+      (str/blank? body)    {:value nil}
+      (json-type? ct)      (try {:value (json/read-data body)}
+                                (catch #?(:cljs :default :default Exception) e
+                                  {:value body :cause (ex-message e)}))
+      :else                {:value body :cause (str "content type " (or ct "missing"))})))
 
 (defn- keyword-keys
   "L1 Promote: JSON data `v` as keyword-keyed args, object keys keywords at
@@ -127,7 +113,7 @@
   "L1 Promote: the message of Connect error body `v` or of HTTP `status`."
   [v status]
   (or (when (map? v) (some-> (get v "message") str not-empty))
-      (when (string? v) (some-> v str/blank? not (subs v 0 (min 300 (count v)))))
+      (when (and (string? v) (not (str/blank? v))) (subs v 0 (min 300 (count v))))
       (str "HTTP " status)))
 
 (defn- error-data
@@ -156,9 +142,9 @@
           parsed (parsed-body response)
           v      (:value parsed)]
       (if (<= 200 status 299)
-        (if (= :bad-json (:kind parsed))
+        (if (:cause parsed)
           (answer/refusal :protobuf/bad-response
-                          (str (:name m) " answered " status " with malformed JSON")
+                          (str (:name m) " answered " status " with a body that is not JSON")
                           {:status status :cause (:cause parsed)})
           (answer/ok (keyword-keys v)))
         (let [code (when (map? v) (get v "code"))]
@@ -187,22 +173,24 @@
    handler when there is one, else the HTTP fn. Answers the raw result
    `decode` reads, never throws."
   [tool args grant]
-  (let [client (:protobuf/client tool)]
+  (let [client  (:protobuf/client tool)
+        handler (handler-of tool)]
     (try
-      (if-let [h (handler-of tool)]
-        {:source :handler :value (h args grant)}
+      (if handler
+        {:source :handler :value (handler args grant)}
         (if-let [req (request-of tool client args grant)]
-          {:source :http :response ((or (:http client) default-http) req)}
+          {:source :http :response ((or (:http client) openapi/default-http) req)}
           {:source :unaddressable}))
       (catch #?(:cljs :default :default Throwable) e
-        {:source :error :error e}))))
+        {:source (if handler :threw :error) :error e}))))
 
 (defn decode
   "L2 Pipeline: the Answer of raw host result `raw` for tool `tool`."
   [tool raw]
   (let [m (:protobuf/method tool)]
     (case (:source raw)
-      :handler       (answer/ok (:value raw))
+      :handler       (if (answer/complete? (:value raw)) (:value raw) (answer/ok (:value raw)))
+      :threw         (answer/from-exception (:error raw))
       :http          (http-answer m (:response raw))
       :error         (answer/refusal :protobuf/unreachable
                                      (str (:name m) ": " (or (some-> (:error raw) ex-message)

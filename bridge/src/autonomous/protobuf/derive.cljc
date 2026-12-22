@@ -92,13 +92,6 @@
                          "; only unary methods can be tools")
                     {:method (:name m) :streaming how})))
 
-(defn- option-or
-  "The method option field `k` when it is present, else cfg's keyword `ck`,
-   else nil."
-  [method-entry cfg k ck]
-  (let [v (get-in method-entry [:options k])]
-    (if (some? v) v (get cfg ck))))
-
 (defn- scopes-of
   "Scopes `x` names as a set, nil when it names none."
   [x]
@@ -131,8 +124,8 @@
                 (:name cfg))]
     (when (and raw (not (naming/valid-tool-name? raw)))
       (answer/refusal :protobuf/bad-name
-                      (str "method " (:name method-entry) " names tool " (pr-str raw)
-                           " is not a valid tool name (1..64 of [A-Za-z0-9_-])")
+                      (str "method " (:name method-entry) " names its tool " (pr-str raw)
+                           ", which is not a valid tool name (1..64 of [A-Za-z0-9_-])")
                       {:method (:name method-entry) :name raw}))))
 
 (defn- no-description
@@ -152,19 +145,19 @@
          (:description cfg)
          (:comment method-entry)]))
 
+(defn- title
+  "The human-facing title: the option's, else cfg's, else nil."
+  [method-entry cfg]
+  (or (not-empty (get-in method-entry [:options "title"])) (:title cfg)))
+
 (defn- method-info
   "What the codec and the journal keep of the method."
-  [method-entry cfg]
-  (let [opts (:options method-entry)]
-    (cond-> {:name (:name method-entry)
-             :service (:service method-entry)
-             :method (:method method-entry)
-             :input-type (d/strip-dot (get-in method-entry [:descriptor "inputType"]))
-             :output-type (d/strip-dot (get-in method-entry [:descriptor "outputType"]))}
-      (:title opts)    (assoc :title (:title opts))
-      (:title cfg)     (assoc :title (:title cfg))
-      (some? (:destructive? opts)) (assoc :destructive? (:destructive? opts))
-      (some? (:idempotent? opts))  (assoc :idempotent? (:idempotent? opts)))))
+  [method-entry]
+  {:name (:name method-entry)
+   :service (:service method-entry)
+   :method (:method method-entry)
+   :input-type (d/strip-dot (get-in method-entry [:descriptor "inputType"]))
+   :output-type (d/strip-dot (get-in method-entry [:descriptor "outputType"]))})
 
 (defn- annotations-of
   "MCP annotations from the option's optional flags, nil when none is set."
@@ -183,9 +176,9 @@
         read-only? (boolean
                     (let [v (get-in method-entry [:options "read-only?"])]
                       (if (some? v) v (:read-only? cfg))))
-        name  (tool-name method-entry cfg)
+        tname (tool-name method-entry cfg)
         desc  (description method-entry cfg)
-        id    (if (:prefix opts) (keyword (:prefix opts) name) (keyword name))]
+        id    (keyword (some-> (:prefix opts) name) tname)]
     (cond
       (streaming? method-entry) (streaming-refusal [method-entry cfg])
       (bad-name-refusal method-entry cfg) (bad-name-refusal method-entry cfg)
@@ -195,6 +188,11 @@
                            (get-in method-entry [:descriptor "inputType"])
                            ", which the image does not describe")
                       {:method orig :type (get-in method-entry [:descriptor "inputType"])})
+      (not (schema/object-message? entry))
+      (answer/refusal :protobuf/request-not-an-object
+                      (str "method " orig " takes " (:name entry)
+                           ", whose JSON form is not an object; a tool takes an object")
+                      {:method orig :type (:name entry)})
       (nil? desc) (no-description method-entry)
       :else
       (answer/ok
@@ -202,13 +200,14 @@
         (let [{:keys [input json-schema]} (schema/message-schema index entry)]
           (cond-> {:description desc
                    :kind kind
-                   :name name
+                   :name tname
                    :input input
                    :json-schema json-schema
                    :read-only? read-only?
                    :scopes (tool-scopes method-entry cfg read-only?)
-                   :protobuf/method (method-info method-entry cfg)
+                   :protobuf/method (method-info method-entry)
                    :protobuf/client (select-keys opts [:base-url :http :principal :handlers])}
+            (title method-entry cfg)      (assoc :title (title method-entry cfg))
             (annotations-of method-entry) (assoc :annotations (annotations-of method-entry))))]))))
 
 (defn- duplicate-names
@@ -218,6 +217,33 @@
        (keep (fn [[n c]] (when (> c 1) n)))
        vec))
 
+(defn- distinct-names
+  "Ok of `specs` when every tool name is its own, else a refusal naming the
+   shared names and the methods that share them."
+  [specs]
+  (let [dups (duplicate-names specs)]
+    (if (empty? dups)
+      (answer/ok specs)
+      (answer/refusal :protobuf/name-clash
+                      (str "tool name " (str/join ", " dups) " is derived twice")
+                      {:names dups
+                       :methods (into []
+                                      (comp (map second)
+                                            (filter #(contains? (set dups) (:name %)))
+                                            (map #(get-in % [:protobuf/method :name])))
+                                      specs)}))))
+
+(defn index-of
+  "Ok of the descriptor index of `image`: a FileDescriptorSet as JSON data, or
+   an index already made from one. Anything else is :protobuf/not-an-image."
+  [image]
+  (cond
+    (d/file? image) (answer/ok (d/index image))
+    (and (map? image) (contains? image :methods)) (answer/ok image)
+    :else
+    (answer/refusal :protobuf/not-an-image
+                    "not a FileDescriptorSet: expected a map with a \"file\" array (buf build -o image.json)")))
+
 (defn derive-tools
   "L2 Pipeline: tool specs of the methods of descriptor image `image` (a
    FileDescriptorSet as JSON data, or an index) that are opted in.
@@ -226,10 +252,9 @@
      :expose      {method-name {:description str :name str :scopes [kw]
                                 :scope kw :read-only? bool :title str}}
                   or a collection of method names   [optional]
-     :prefix      namespace of the tool ids (\"widgets\" gives
-                  :widgets/GetWidget, the tool name stays the MCP name)
+     :prefix      namespace of the tool ids; the tool name does not change
      :base-url    where Connect requests go, e.g. \"http://host:8080\"
-     :http        (fn [request] response), default autonomous.protobuf.http
+     :http        (fn [request] response), default autonomous.openapi.http
      :principal   (fn [grant request] request): adds the caller's identity
      :handlers    {\"pkg.Service/Method\" (fn [request-map grant] response-map)}
      :app         {:name :description :version} of the surface
@@ -237,27 +262,20 @@
    Answers {:ok [[id spec] ...]} in image order, or a refusal:
    :protobuf/not-an-image, :protobuf/nothing-exposed,
    :protobuf/unknown-method, :protobuf/streaming-method,
-   :protobuf/unknown-type, :protobuf/no-description, :protobuf/name-clash."
+   :protobuf/unknown-type, :protobuf/request-not-an-object,
+   :protobuf/no-description, :protobuf/bad-name, :protobuf/name-clash."
   [image opts]
-  (let [index (if (d/file? image) (d/index image) image)]
-    (answer/let-answer [expose (expose-cfg opts)
-                        expose (checked-expose index expose)]
-      (let [selected (select-methods index expose)]
-        (if (empty? selected)
-          (answer/refusal :protobuf/nothing-exposed
-                          "no method is exposed; set the tool option's expose or name one in opts :expose")
-          (answer/bind
-           (answer/reduce-answer
-            (fn [specs [m cfg]]
-              (answer/bind (tool-spec index m cfg opts)
-                           #(answer/ok (conj specs %))))
-            [] selected)
-           (fn [specs]
-             (let [dups (duplicate-names specs)]
-               (if (seq dups)
-                 (answer/refusal :protobuf/name-clash
-                                 (str "tool name " (str/join ", " dups) " is derived twice")
-                                 {:names dups
-                                  :methods (mapv (fn [[_ spec]] (get-in spec [:protobuf/method :name]))
-                                                 (filter #(contains? (set dups) (second %)) specs))})
-                 (answer/ok specs))))))))))
+  (answer/let-answer [index  (index-of image)
+                      expose (expose-cfg opts)
+                      expose (checked-expose index expose)]
+    (let [selected (select-methods index expose)]
+      (if (empty? selected)
+        (answer/refusal :protobuf/nothing-exposed
+                        "no method is exposed; set the tool option's expose or name one in opts :expose")
+        (answer/bind
+         (answer/reduce-answer
+          (fn [specs [m cfg]]
+            (answer/bind (tool-spec index m cfg opts)
+                         #(answer/ok (conj specs %))))
+          [] selected)
+         distinct-names)))))

@@ -33,7 +33,8 @@ The app does not have to be Clojure, and it does not have to open a port:
 - **Production without a REPL.** The app dials the bridge over a websocket
   with a runtime token ([doc/websocket.md](doc/websocket.md)).
 - **No code change at all.** An OpenAPI 3 service becomes agent tools from
-  its spec ([doc/openapi.md](doc/openapi.md)), and a Ring/reitit app opts
+  its spec ([doc/openapi.md](doc/openapi.md)), a protobuf service from its
+  descriptors ([doc/protobuf.md](doc/protobuf.md)), and a Ring/reitit app opts
   routes in with route data, like a logging middleware
   ([doc/middleware.md](doc/middleware.md)).
 - **Many apps, one bridge.** A fleet serves UI builds and services side by
@@ -203,6 +204,7 @@ run, and declared tools are described for both generations in
 | [SDKs](sdk/README.md) | the protocol in one file for [JavaScript](sdk/js/README.md) and [Python](sdk/python/README.md) |
 | [C library](doc/cabi.md) | `libautonomous`, the runtime as a C library: apps in Rust, C, Go, Zig dial the bridge and keep validation, scopes and the journal |
 | [OpenAPI](doc/openapi.md) | an OpenAPI 3 service's operations as agent tools, with no change to the service |
+| [Protobuf](doc/protobuf.md) | a protobuf service's unary methods as agent tools: annotate a method, or name it |
 | [telemetry](doc/telemetry.md) | OpenTelemetry spans of a run: clicks, re-frame events, requests, server spans, agent calls and errors, one trace per cause; findings, metrics, OTLP export |
 | [middleware](doc/middleware.md) | `autonomous.ring`: MCP from the app's own Ring/reitit stack, routes opted in by route data |
 | [sim](doc/sim.md) | provider allowlist on money-moving tools; agents pay a simulated bank over a port-forward |

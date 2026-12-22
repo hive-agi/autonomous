@@ -499,6 +499,19 @@ Mirrors `autonomous.domain.schema/ChatPoint` (S7) and the chat-point type
 
 ---
 
+## `options.proto`
+
+`ToolOptions` and the method option `autonomous.v1.tool` (extension field 50871)
+mirror no existing map: they are what an author writes on an rpc to make it an
+agent tool. Every field is **new**. The names are those of a tool spec
+(`expose`, `name`, `title`, `description`, `scopes`, `read_only`, `destructive`,
+`idempotent`), and the three predicates keep the question mark in `json_name`
+(`read-only?`, `destructive?`, `idempotent?`), so a buf image in JSON reads with
+the keys the Clojure code uses. The number 50871 is in the range protobuf
+reserves for use inside one organization (50000 to 99999); an application that
+already uses it for a method option of its own must not import this file, and
+names its methods in `:expose` instead.
+
 ## Open design questions
 
 1. **Value encoding of open maps (`ok`, `data`, `args`, `answer`, `payload`).**

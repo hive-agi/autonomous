@@ -25,6 +25,12 @@ brief `20261127161621-4586b84e` and the precedent recipe
 | `autonomous/v1/call_detail.proto` | `CallDetail` | `autonomous.domain.schema/CallDetail` |
 | `autonomous/v1/caller.proto` | `Caller` (flat, S7), `ChatPoint` | `autonomous.domain.schema/Caller` + `ChatPoint` (S7, card `20261127155655-4ebda860`) |
 
+`autonomous/v1/options.proto` is not a message contract and mirrors nothing. It
+declares the method option `autonomous.v1.tool` (field 50871), with which an
+author marks an rpc as an agent tool. `autonomous.protobuf` reads it
+([doc/protobuf.md](../doc/protobuf.md)). Applications copy the file, so its
+field numbers and `json_name`s are frozen like the others.
+
 ## Fixtures
 
 `fixtures/v1/` holds a redacted good/bad twin (EDN and JSON) per message, plus

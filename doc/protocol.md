@@ -21,7 +21,7 @@ asks people for approval and joins many applications into one fleet.
 | Python (WSGI, ASGI, a script, a worker) | [`sdk/python`](../sdk/python/README.md) |
 | Clojure, ClojureScript, babashka | `autonomous.core`, which speaks it already; [re-frame](re-frame.md) apps call one function |
 | Rust, C, Go, Zig | [`libautonomous`](cabi.md), or this page |
-| a service with an OpenAPI or a protobuf description | nothing to write: [OpenAPI](openapi.md) |
+| a service with an OpenAPI or a protobuf description | nothing to write: [OpenAPI](openapi.md), [Protobuf](protobuf.md) |
 | any other language | this page: about 200 lines, and a suite that says when you are done |
 
 The words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119.

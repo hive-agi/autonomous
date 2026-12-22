@@ -7,8 +7,8 @@
 
      (autonomous.protobuf/install! image
        {:prefix   \"widgets\"
-        :base-url \"https://widgets.example\"}
-       ) ; => {:ok [\"GetWidget\"]}
+        :base-url \"https://widgets.example\"})
+     ;; => {:ok [\"acme_widgets_v1_WidgetsService_GetWidget\"]}
 
    The `image` is a FileDescriptorSet as JSON data (string keys), exactly as
    `buf build -o image.json` writes it. The method option arrives there as
@@ -22,7 +22,6 @@
             [autonomous.domain.affordance :as affordance]
             [autonomous.domain.answer :as answer]
             [autonomous.protobuf.derive :as derive]
-            [autonomous.protobuf.descriptor :as descriptor]
             [autonomous.protobuf.invoke :as invoke]
             [autonomous.surface :as surface]
             [autonomous.spi :as spi]))
@@ -68,19 +67,17 @@
 
 (defn install!
   "L3 Boundary: register the exposed methods in this runtime. Answers Ok of
-   the tool names, or the derivation refusal without registering anything."
+   the tool names. Every tool is derived and compiled first, so a refusal
+   registers nothing."
   [image opts]
-  (answer/bind (derive-tools image opts)
-               #(answer/ok (mapv (fn [[id spec]] (core/reg-tool id spec)) %))))
+  (answer/let-answer [tools    (derive-tools image opts)
+                      _surface (answer/reduce-answer add-tool-spec (empty-surface opts) tools)]
+    (answer/ok (mapv (fn [[id spec]] (core/reg-tool id spec)) tools))))
 
-(defn image
-  "L3 Boundary: Ok of the descriptor index of `image` (a FileDescriptorSet
-   as JSON data), or a :protobuf/not-an-image refusal."
-  [image]
-  (if (descriptor/file? image)
-    (answer/ok (descriptor/index image))
-    (answer/refusal :protobuf/not-an-image
-                    "not a FileDescriptorSet: expected a map with a \"file\" array (buf build -o image.json)")))
+(def image
+  "Ok of the descriptor index of a FileDescriptorSet as JSON data, or a
+   :protobuf/not-an-image refusal. See autonomous.protobuf.derive/index-of."
+  derive/index-of)
 
 (defn- derive-surface
   "L3 Source: the :protobuf/descriptor-set method body (autonomous.spi calls
@@ -100,9 +97,5 @@
                           :kind kind
                           :codec invoke/codec
                           :invoke invoke/host}))
-
-(def registered?
-  "Whether loading this namespace installed the Source and Codec."
-  (delay (register!)))
 
 (register!)

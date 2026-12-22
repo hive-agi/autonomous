@@ -350,3 +350,129 @@
         tool (update spec :protobuf/client assoc :http (fn [_] {:error (ex-info "connection refused" {})}))]
     (is (= :protobuf/unreachable
            (get-in (pinv/call tool {:id "w"} {:actor "x" :scopes #{:read}}) [:error :type])))))
+
+;; -----------------------------------------------------------------------------
+;; shapes the fixture image does not carry
+
+(defn- field [n type & [more]]
+  (merge {"name" n "jsonName" n "type" type "label" "LABEL_OPTIONAL"} more))
+
+(defn- wkt
+  "A google.protobuf file declaring message `n` with `fields`, as an image
+   that imports it carries."
+  [n fields]
+  {"package" "google.protobuf" "messageType" [{"name" n "field" fields}]})
+
+(defn- small-image
+  "An image of service p.v1.S with one exposed method per map in `methods`
+   ({:name :request :option}), over message p.v1.Req of `fields`."
+  [fields methods & files]
+  {"file" (into [{"package" "p.v1"
+                  "messageType" [{"name" "Req" "field" fields "oneofDecl" [{"name" "one"}]}
+                                 {"name" "Res"}]
+                  "service" [{"name" "S"
+                              "method" (mapv (fn [{:keys [name request option]}]
+                                               {"name" name
+                                                "inputType" (or request ".p.v1.Req")
+                                                "outputType" ".p.v1.Res"
+                                                "options" {d/tool-option-key
+                                                           (merge {"expose" true "description" "Do it."} option)}})
+                                             methods)}]}]
+                files)})
+
+(defn- one-tool
+  "The compiled tool of a one-method image, or the refusal."
+  [image & [opts]]
+  (let [s (pb/surface image (merge {:base-url base-placeholder} opts))]
+    (if (answer/ok? s) (-> s :ok :tools vals first) s)))
+
+(deftest the-options-title-and-hints-reach-the-tool
+  (let [tool (one-tool (small-image [] [{:name "Do" :option {"title" "Do the thing"
+                                                             "destructive?" true
+                                                             "idempotent?" false}}]))]
+    (is (= "Do the thing" (:title tool)))
+    (is (= {:readOnlyHint false :destructiveHint true :idempotentHint false}
+           (:annotations tool)))))
+
+(deftest a-oneof-at-the-root-is-said-in-words
+  (let [tool (one-tool (small-image [(field "cents" "TYPE_INT64" {"oneofIndex" 0})
+                                     (field "label" "TYPE_STRING" {"oneofIndex" 0})]
+                                    [{:name "Do"}]))]
+    (testing "model APIs refuse allOf, anyOf and oneOf at the root of a tool's schema"
+      (is (not-any? (:json-schema tool) [:allOf :anyOf :oneOf :not]))
+      (is (= "At most one of cents, label may be set." (get-in tool [:json-schema :description]))))
+    (testing "and the runtime still refuses the second arm"
+      (is (answer/ok? (affordance/conform-args tool {:cents "12"})))
+      (is (answer/refused? (affordance/conform-args tool {:cents "12" :label "x"}))))))
+
+(deftest a-number-field-takes-an-integer
+  (let [tool (one-tool (small-image [(field "price" "TYPE_DOUBLE")] [{:name "Do"}]))]
+    (is (= {:ok {:price 3.0}} (affordance/conform-args tool {:price 3})))))
+
+(deftest an-any-keeps-its-type-url-and-its-own-fields
+  (let [tool (one-tool (small-image [(field "payload" "TYPE_MESSAGE" {"typeName" ".google.protobuf.Any"})]
+                                    [{:name "Do"}]
+                                    (wkt "Any" [(field "typeUrl" "TYPE_STRING") (field "value" "TYPE_BYTES")])))
+        type-key (keyword "@type")]
+    (is (= ["@type"] (get-in tool [:json-schema :properties :payload :required])))
+    (is (answer/ok? (affordance/conform-args tool {:payload {type-key "t/p.v1.Req" :id "w"}})))
+    (is (answer/refused? (affordance/conform-args tool {:payload {:id "w"}})))))
+
+(deftest a-request-is-a-json-object
+  (testing "Empty takes no argument, Struct takes any"
+    (let [tool (one-tool (small-image [] [{:name "Do" :request ".google.protobuf.Empty"}] (wkt "Empty" [])))]
+      (is (answer/ok? (affordance/conform-args tool {})))
+      (is (answer/refused? (affordance/conform-args tool {:x 1}))))
+    (let [tool (one-tool (small-image [] [{:name "Do" :request ".google.protobuf.Struct"}]
+                                      (wkt "Struct" [(field "fields" "TYPE_MESSAGE")])))]
+      (is (= {:ok {:x 1}} (affordance/conform-args tool {:x 1})))))
+  (testing "a wrapper is a bare scalar in JSON, which no tool can take"
+    (is (= :protobuf/request-not-an-object
+           (get-in (one-tool (small-image [] [{:name "Do" :request ".google.protobuf.StringValue"}]
+                                          (wkt "StringValue" [(field "value" "TYPE_STRING")])))
+                   [:error :type])))))
+
+(deftest what-is-no-image-is-refused-as-such
+  (doseq [x [nil "image.json" {} {"nope" 1}]]
+    (is (= :protobuf/not-an-image (get-in (pb/derive-tools x {}) [:error :type])) (pr-str x)))
+  (is (= (tools-of) (pb/derive-tools (:ok (pb/image image)) {:prefix prefix :base-url base-placeholder}))
+      "an index already made from an image serves as well"))
+
+(deftest a-name-clash-names-its-methods
+  (is (= {:names ["same"] :methods ["p.v1.S/A" "p.v1.S/B"]}
+         (get-in (pb/derive-tools (small-image [] [{:name "A" :option {"name" "same"}}
+                                                   {:name "B" :option {"name" "same"}}
+                                                   {:name "C"}])
+                                  {})
+                 [:error :data]))))
+
+(deftest a-prefix-may-be-a-keyword
+  (is (= :shop/p_v1_S_Do (:id (one-tool (small-image [] [{:name "Do"}]) {:prefix :shop})))))
+
+(deftest a-refused-install-registers-nothing
+  (core/reset-registry!)
+  (let [image (small-image [] [{:name "A"} {:name "B"}])]
+    (is (answer/refused? (pb/install! image {:base-url base-placeholder
+                                             :expose {"p.v1.S/B" {:title 5}}})))
+    (is (= {:tools []} (select-keys (:ok (core/rpc {:op :manifest :actor "x" :scopes [:admin]})) [:tools]))))
+  (core/reset-registry!))
+
+(deftest a-handler-throws-or-answers-as-any-tool-does
+  (let [call (fn [handler]
+               (pinv/call (one-tool (small-image [] [{:name "Do"}]) {:handlers {"p.v1.S/Do" handler}})
+                          {} {:actor "x" :scopes #{:write}}))]
+    (is (= {:type :shop/closed :message "come back at nine" :data {:opens 9}}
+           (:error (call (fn [_ _] (throw (ex-info "come back at nine" {:autonomous/error :shop/closed :opens 9})))))))
+    (is (= :tool-threw (get-in (call (fn [_ _] (throw (ex-info "boom" {})))) [:error :type])))
+    (is (= :shop/sold-out
+           (get-in (call (fn [_ _] (answer/complete (answer/refusal :shop/sold-out "none left")))) [:error :type])))
+    (is (= {:ok {:error "a field of the response"}} (call (fn [_ _] {:error "a field of the response"}))))))
+
+(deftest a-page-that-is-not-json-is-no-answer
+  (let [m {:name "p.v1.S/Do"}
+        type-of (fn [status ct body]
+                  (get-in (pinv/http-answer m {:status status :headers {"content-type" ct} :body body}) [:error :type]))]
+    (is (= :protobuf/bad-response (type-of 200 "text/html" "<html>log in</html>")))
+    (is (= :protobuf/bad-response (type-of 200 "application/json" "{oops")))
+    (is (= :protobuf/server-error (type-of 502 "text/html" "<html>bad gateway</html>")))
+    (is (= {:ok {}} (pinv/http-answer m {:status 200 :headers {"content-type" "application/json"} :body "{}"})))))

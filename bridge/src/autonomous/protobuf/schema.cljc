@@ -69,7 +69,11 @@
    "google.protobuf.ListValue"   [{:type "array"} [:vector :any]]
    "google.protobuf.Empty"       [{:type "object" :additionalProperties false}
                                   [:map {:closed true}]]
-   "google.protobuf.FieldMask"   [{:type "string"} :string]})
+   "google.protobuf.FieldMask"   [{:type "string"} :string]
+   "google.protobuf.Any"         [{:type "object"
+                                   :properties {(keyword "@type") {:type "string"}}
+                                   :required ["@type"]}
+                                  [:map [(keyword "@type") :string]]]})
 
 (defn- message-fields [entry] (get-in entry [:message "field"]))
 
@@ -324,11 +328,32 @@
        body]
       body)))
 
+(defn object-message?
+  "True when the JSON form of message `entry` is an object, which is what a
+   tool takes. A wrapper, a Timestamp or a ListValue is not."
+  [entry]
+  (let [[json] (get well-known (:name entry))]
+    (or (nil? json) (= "object" (:type json)))))
+
+(defn- advertised
+  "JSON Schema `json` of a request with oneofs `groups`, as model APIs accept
+   it for a tool: several refuse allOf, anyOf or oneOf at the root of an input
+   schema, so the root says its oneofs in words. The malli form still refuses
+   a second arm."
+  [json groups]
+  (cond-> (dissoc json :allOf)
+    (seq groups)
+    (assoc :description
+           (str/join " " (map #(str "At most one of " (str/join ", " %) " may be set.")
+                              groups)))))
+
 (defn message-schema
-  "The schema of message `entry` as a tool spec takes it: :input is the
-   malli form the runtime validates arguments with, :json-schema is the
+  "The schema of request message `entry` as a tool spec takes it: :input is
+   the malli form the runtime validates arguments with, :json-schema is the
    JSON Schema an agent is advertised (proto3 JSON's shapes, which malli's
    own output would not keep)."
   [index entry]
-  {:input (->malli index entry)
-   :json-schema (->json-schema index entry)})
+  (if-let [[json malli] (get well-known (:name entry))]
+    {:input malli :json-schema json}
+    {:input (->malli index entry)
+     :json-schema (advertised (->json-schema index entry) (oneof-groups entry))}))
