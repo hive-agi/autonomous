@@ -1,0 +1,18 @@
+{
+  "name": "@hive-agi/autonomous",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The autonomous protocol for JavaScript: let agents operate your app through the tools it declares",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./autonomous.d.ts",
+      "default": "./autonomous.js"
+    }
+  },
+  "types": "./autonomous.d.ts",
+  "files": ["autonomous.js", "autonomous.d.ts"],
+  "engines": {"node": ">=20"},
+  "scripts": {"test": "node --test"}
+}

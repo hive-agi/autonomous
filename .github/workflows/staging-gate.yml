@@ -178,3 +178,25 @@ jobs:
         run: clojure -M:cljs-rf2 -m shadow.cljs.devtools.cli compile rf2-test
       - name: Test
         run: node target/cljs-rf2-test/test.js
+
+  # sdk/: each SDK's unit tests, then its conformance kit judged by
+  # `autonomous conformance` over every transport it speaks.
+  sdk:
+    name: SDKs (JavaScript, Python)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: DeLaGuardo/setup-clojure@13.0
+        with:
+          bb: latest
+      - name: Install the websocket client
+        run: pip install 'websockets>=13'
+      - name: Test
+        run: bb test-sdk
