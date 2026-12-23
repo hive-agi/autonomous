@@ -35,11 +35,25 @@
   [owner now]
   {:status :pending :at now :owner owner})
 
+(defn settle
+  "`entry` holding its final Answer `a` since `now`."
+  [entry a now]
+  (assoc entry :status :settled :answer a :at now))
+
 (defn expire
-  "`pending` (id -> entry) without the entries parked more than `ttl-ms`
-   before `now`."
+  "`pending` (id -> entry) without the answers nobody collected for more
+   than `ttl-ms` before `now`. A call still running is kept, however long
+   it takes."
   [pending now ttl-ms]
-  (into {} (remove (fn [[_ e]] (< (:at e) (- now ttl-ms)))) pending))
+  (into {} (remove (fn [[_ e]] (and (= :settled (:status e)) (< (:at e) (- now ttl-ms))))) pending))
+
+(defn bounded
+  "`pending` with at most `cap` entries, the oldest left out: a call that
+   never settles must not hold memory for ever."
+  [pending cap]
+  (if (<= (count pending) cap)
+    pending
+    (into {} (take-last cap (sort-by (comp :at val) pending)))))
 
 (defn collectable?
   "True when `caller` taking parked `entry` removes it: it is settled and

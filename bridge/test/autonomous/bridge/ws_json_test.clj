@@ -82,12 +82,16 @@
 
 (deftest a-refusal-is-written-in-the-codec-it-answers
   (doseq [[text type code] [[(hello "token" "aut_wrong") "auth/unauthorized" 4401]
+                            [(hello "token" 7) "auth/unauthorized" 4401]
+                            [(hello "token" {"a" 1}) "auth/unauthorized" 4401]
                             [(hello "protocol" 2) "ws/unsupported-protocol" 4406]
+                            [(str "{\"a\":" (apply str (repeat 1000000 "["))) "ws/bad-frame" 4400]
+                            [(str (hello) (hello)) "ws/bad-frame" 4400]
                             [(hello "protocol" "1") "ws/unsupported-protocol" 4406]
                             ["{\"ws/type\":\"response\",\"id\":1}" "ws/bad-frame" 4400]
                             ["{\"ws/type\":" "ws/bad-frame" 4400]
                             ["{\"hello\":1}" "ws/bad-frame" 4400]]]
-    (testing text
+    (testing (subs text 0 (min 200 (count text)))
       (let [hubs (atom {})
             _    (channel! hubs)
             p    (peer! hubs identity)]
@@ -97,10 +101,18 @@
                                  (json/read-data (first @(:sent p))))))))))
 
 (deftest a-runtime-may-name-the-protocol-this-bridge-speaks
+  (doseq [named [1 1.0]]
+    (let [hubs (atom {})
+          ch   (channel! hubs)]
+      ((:say! (peer! hubs identity)) (hello "protocol" named))
+      (is (= 1 (count (:ok (port/-runtimes ch)))) (str named " is one, however it is written")))))
+
+(deftest a-hostile-edn-frame-is-refused-too
   (let [hubs (atom {})
-        ch   (channel! hubs)]
-    ((:say! (peer! hubs identity)) (hello "protocol" 1))
-    (is (= 1 (count (:ok (port/-runtimes ch)))))))
+        _    (channel! hubs)
+        p    (peer! hubs identity)]
+    ((:say! p) (apply str "{:a " (repeat 1000000 "[")))
+    (is (= 4400 (first @(:closed p))))))
 
 (deftest an-answer-that-is-none-is-refused-at-once
   (let [hubs (atom {})

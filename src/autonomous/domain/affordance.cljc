@@ -42,10 +42,12 @@
 
 (defn ->tool
   "Validate and compile author `spec` for tool `id`. Answers {:ok Tool} or a
-   refusal of type :invalid-tool naming the problems."
+   refusal of type :invalid-tool naming the problems. The Tool's :read-only?,
+   which a lease goes by, is the readOnlyHint its annotations tell agents."
   [id spec]
-  (let [read-only? (boolean (:read-only? spec))
-        kind       (or (:kind spec) :fn)]
+  (let [read-only?  (boolean (:read-only? spec))
+        annotations (merge {:readOnlyHint read-only?} (:annotations spec))
+        kind        (or (:kind spec) :fn)]
     (if-let [problems (spec-problems s/ToolSpec spec)]
       (answer/refusal :invalid-tool (str "tool " id " spec is invalid") problems)
       (if (and (= :fn kind) (not (fn? (:handler spec))))
@@ -62,8 +64,8 @@
                              :scopes      (if (contains? spec :scopes)
                                             (scope/normalize (:scopes spec))
                                             (scope/default-for read-only?))
-                             :read-only?  read-only?
-                             :annotations (merge {:readOnlyHint read-only?} (:annotations spec))})
+                             :read-only?  (true? (:readOnlyHint annotations))
+                             :annotations annotations})
                (:output spec) (assoc :output-schema (wire/->wire (mjs/transform (:output spec))))))))))))
 
 (defn ->resource

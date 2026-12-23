@@ -83,10 +83,11 @@
 
 (defn- read-edn-safely
   "Collect: Ok of the EDN value in `text`, or a :ws/not-edn refusal when it
-   does not read. Reading evaluates nothing."
+   does not read, or nests too deep to. Reading evaluates nothing."
   [text]
   (try (answer/ok (wire/read-edn text))
-       (catch Exception _not-edn (answer/refusal :ws/not-edn "not EDN"))))
+       (catch Exception _not-edn (answer/refusal :ws/not-edn "not EDN"))
+       (catch StackOverflowError _too-deep (answer/refusal :ws/not-edn "nested too deep"))))
 
 (defn- frame?
   "Promote: a frame is one EDN map with a keyword :ws/type."
@@ -101,13 +102,6 @@
 (def ^:private bad-frame
   (answer/refusal :ws/bad-frame "a frame is one EDN map or JSON object naming its ws/type"))
 
-(defn- read-json-safely
-  "Collect: Ok of the JSON data in `text` (string keys), or a :ws/not-json
-   refusal when it does not read."
-  [text]
-  (try (answer/ok (json/read-data text))
-       (catch Exception _not-json (answer/refusal :ws/not-json "not JSON"))))
-
 (defn- bounded-text
   "Promote: Ok of `text` when it is a string of at most max-frame-chars,
    else the :ws/bad-frame refusal."
@@ -121,7 +115,7 @@
   [text]
   (answer/let-answer [t (bounded-text text)]
     (let [f (case (codec-of t)
-              :json (message/read-frame (:ok (read-json-safely t)))
+              :json (message/read-frame (:ok (json/read-one t)))
               :edn  (:ok (read-edn-safely t)))]
       (if (frame? f) (answer/ok f) bad-frame))))
 
@@ -172,7 +166,7 @@
    speaks."
   [frame]
   (let [v (or (:protocol frame) manifest/protocol-version)]
-    (if (= manifest/protocol-version v)
+    (if (and (number? v) (== manifest/protocol-version v))
       (answer/ok v)
       (answer/refusal :ws/unsupported-protocol
                       (str "this bridge speaks protocol " manifest/protocol-version)

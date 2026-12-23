@@ -9,7 +9,7 @@
             [autonomous.bridge.ledger :as ledger]
             [autonomous.bridge.port :as port]
             [autonomous.bridge.session :as s]
-            [autonomous.domain.fleet]
+            [autonomous.domain.fleet :as fleet]
             [autonomous.mcp.server :as server]
             [clojure.test :refer [deftest is testing]]
             [autonomous.mcp.stdio :as stdio]))
@@ -166,7 +166,13 @@
     (is (contains? names "todo_add"))
     (is (not (contains? names "autonomous_apps")))
     (is (= {:ok {:app "todo" :tool "todo_add" :runtime nil}} (:answer (call srv rw "todo_add" {}))))
-    (is (= [1 ["todo_add"]] (server/tools-fingerprint srv rw)))))
+    (is (= [1 ["todo_add"]] (subvec (server/tools-fingerprint srv rw) 0 2)))))
+
+(deftest a-redeploy-that-kept-its-version-and-names-moves-the-fingerprint
+  (let [described (fn [text] [{:target "todo" :status :up
+                               :manifest {:version 3 :tools [{:name "todo_add" :description text}]}}])]
+    (is (= (fleet/fingerprint (described "Add")) (fleet/fingerprint (described "Add"))))
+    (is (not= (fleet/fingerprint (described "Add")) (fleet/fingerprint (described "Add a todo"))))))
 
 (deftest single-mode-never-lists-an-invalid-name
   (let [l   (ledger/open {:ledger/kind :memory})

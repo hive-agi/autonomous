@@ -131,6 +131,8 @@
              [(post bearer "{\"op\":\"nope\"}") 200]
              [(post bearer "not json") 400]
              [(post bearer "") 400]
+             [(post bearer (str ping ping)) 400]
+             [(post bearer (apply str (repeat 1000000 "["))) 400]
              [(post json-headers ping) 401]
              [(post (assoc json-headers "authorization" "Bearer s3cres") ping) 401]
              [(post (assoc json-headers "authorization" "Bearer ") ping) 401]
@@ -146,21 +148,29 @@
         (is (= "application/json" (get-in reply [:headers "Content-Type"])))))
     (testing "the async arity answers the same"
       (is (= 200 (:status (let [p (promise)] (handle (post bearer ping) #(deliver p %) #(deliver p %)) @p)))))
+    (testing "a body past the limit is not read to its end"
+      (let [read-bytes (atom 0)
+            endless    (proxy [java.io.InputStream] []
+                         (close [] nil)
+                         (read ([] (swap! read-bytes inc) 32)
+                           ([_bytes _from length] (swap! read-bytes + length) length)))]
+        (is (= 413 (:status (handle (assoc (post bearer "") :body endless)))))
+        (is (< @read-bytes (* 3 endpoint/max-body-bytes)))))
     (testing "middleware may have parsed the body already"
       (is (= 200 (:status (handle (assoc (post bearer "") :body-params {:op "ping"}))))))))
 
-(deftest without-a-token-only-this-host-is-served
-  (let [handle (endpoint/handler {:instance (kit-instance)})]
+(deftest an-endpoint-asked-to-serves-its-own-host-without-a-token
+  (let [handle (endpoint/handler {:loopback? true :instance (kit-instance)})]
     (doseq [[addr headers status] [["127.0.0.1" {} 200] ["203.0.113.9" {} 403] [nil {} 403]
                                    ["127.0.0.1" {"x-forwarded-for" "203.0.113.9"} 403]
                                    ["127.0.0.1" {"Forwarded" "for=203.0.113.9"} 403]]]
       (is (= status (:status (handle (assoc (post (merge json-headers headers) "{\"op\":\"ping\"}") :remote-addr addr))))
           (pr-str addr headers)))))
 
-(deftest a-blank-token-never-opens-the-endpoint
-  (doseq [token [nil "" "  "]]
-    (is (thrown? clojure.lang.ExceptionInfo (endpoint/handler {:token token})) (pr-str token))
-    (is (thrown? clojure.lang.ExceptionInfo (endpoint/wrap-protocol identity {:token token})) (pr-str token))))
+(deftest a-missing-token-never-opens-the-endpoint
+  (doseq [opts [nil {} {:loopback? false} {:token nil} {:token ""} {:token "  "} {:token nil :loopback? true}]]
+    (is (thrown? clojure.lang.ExceptionInfo (endpoint/handler opts)) (pr-str opts))
+    (is (thrown? clojure.lang.ExceptionInfo (endpoint/wrap-protocol identity opts)) (pr-str opts))))
 
 (deftest the-middleware-takes-its-path-and-no-other
   (let [app (endpoint/wrap-protocol (constantly {:status 404 :body "app"}) {:token "s3cret" :instance (kit-instance)})]

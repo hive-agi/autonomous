@@ -18,7 +18,13 @@
             [autonomous.runtime.chain :as chain]
             [autonomous.domain.naming :as naming]))
 
-(def pending-ttl-ms (* 10 60 1000))
+(def pending-ttl-ms
+  "How long an answer waits to be collected once its call has ended."
+  (* 10 60 1000))
+
+(def max-pending
+  "Most pending results kept at once; past it the oldest is dropped."
+  1000)
 
 (def trace-default-cap
   "Spans the trace ring keeps when the app sets no :cap. Spans are many
@@ -350,7 +356,8 @@
                              (let [n (inc (:next-id st))]
                                (-> st
                                    (assoc :next-id n)
-                                   (update :pending pending/expire now pending-ttl-ms)
+                                   (update :pending #(-> (pending/expire % now pending-ttl-ms)
+                                                         (pending/bounded (dec max-pending))))
                                    (assoc-in [:pending (str "p" n)] (pending/entry owner now))))))]
      (str "p" (:next-id st)))))
 
@@ -360,7 +367,7 @@
    appended to the journal at `now`. Pure."
   [st id a entry-of now]
   (-> st
-      (update :pending (fn [p] (if (contains? p id) (update p id assoc :status :settled :answer a) p)))
+      (update :pending (fn [p] (if (contains? p id) (update p id pending/settle a now) p)))
       (update :journal journal/append (entry-of st) now journal/default-cap)))
 
 (defn- settle-with!

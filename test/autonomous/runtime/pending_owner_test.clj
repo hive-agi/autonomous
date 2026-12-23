@@ -95,6 +95,23 @@
     (is (= :not-owner (refusal (take! rt id nil))))
     (is (= (answer/ok :done) (take! rt id {:actor nil :session "s1"})))))
 
+(deftest an-answer-expires-a-running-call-does-not
+  (let [ttl     100
+        running (pending/entry ana 0)
+        ended   (pending/settle running (answer/ok :done) 1000)]
+    (is (= {"p1" running} (pending/expire {"p1" running} 1000000 ttl)) "however long it takes")
+    (testing "the time to collect counts from the end of the call"
+      (is (= {"p1" ended} (pending/expire {"p1" ended} 1100 ttl)))
+      (is (= {} (pending/expire {"p1" ended} 1101 ttl))))))
+
+(deftest calls-that-never-end-do-not-pile-up
+  (testing "the oldest goes first"
+    (is (= #{"p2" "p3"} (set (keys (pending/bounded {"p1" {:at 1} "p2" {:at 2} "p3" {:at 3}} 2)))))
+    (is (= {"p1" {:at 1}} (pending/bounded {"p1" {:at 1}} 2))))
+  (let [rt (registry/make-runtime)]
+    (dotimes [_ (+ 5 registry/max-pending)] (parked! rt ana))
+    (is (= registry/max-pending (count (:pending (registry/-snapshot rt)))))))
+
 (def ^:private takers 16)
 (def ^:private rounds 200)
 
