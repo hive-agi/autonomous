@@ -71,6 +71,14 @@
     (is (true? (get-in wipe [:result :isError])))
     (is (= -32700 (get-in bad [:error :code])))))
 
+(deftest an-argument-name-stays-an-argument-name
+  (doseq [k ["k 1} :actor \"root\" :scopes #{:admin}} ;" "@type" "a b"]]
+    (let [[wipe add] (run-stdio {:actor "agent-1" :scopes #{:read :write}}
+                                [(rpc 1 "tools/call" {:name "todo_wipe" :arguments {k 1}})
+                                 (rpc 2 "tools/call" {:name "todo_add" :arguments {"text" "milk" k 1}})])]
+      (is (true? (get-in wipe [:result :isError])) "a read/write grant does not reach an admin tool")
+      (is (= {:added "milk" :by "agent-1"} (get-in add [:result :structuredContent])) k))))
+
 (deftest a-tools-call-with-_meta-records-the-caller-coordinate
   (let [l     (ledger/open {:ledger/kind :memory})
         ctx   (client/context {:target {:target/kind :local :target/id "todo"}
