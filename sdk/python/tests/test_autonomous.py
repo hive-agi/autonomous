@@ -11,6 +11,7 @@ from typing import Annotated, Any, Literal, Optional
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE.parent), str(HERE.parent / "conformance")]
 
+import autonomous  # noqa: E402
 from autonomous import MAX_BODY_BYTES, Autonomous, Context, Refusal, validator  # noqa: E402
 from kit import create_kit  # noqa: E402
 
@@ -59,13 +60,24 @@ class ValidatorTest(unittest.TestCase):
         self.assertIsNotNone(validator({"const": 1})(True))
         self.assertIsNotNone(validator({"enum": [0]})(False))
 
+    def test_a_multiple_is_exact(self):
+        rows = [(0.1, 0.3, True), (0.01, 19.99, True), (0.1, 0.35, False), (2, 2 ** 53 - 1, False),
+                (2, 10 ** 30, True), (3, -9, True), (1.5, 3, True), (1e-300, 0, True)]
+        for n, v, ok in rows:
+            with self.subTest(n=n, v=v):
+                self.assertEqual(validator({"multipleOf": n})(v) is None, ok)
+
+    def test_a_number_beyond_the_doubles_is_none(self):
+        self.assertIsNotNone(validator({"type": "number"})(json.loads("1e400")))
+        self.assertIsNone(validator({"type": "integer"})(10 ** 400))
+
     def test_a_recursive_schema_is_checked_to_the_bottom(self):
         check = validator({"type": "object", "properties": {"next": {"$ref": "#"}, "n": {"type": "integer"}}})
         self.assertIsNone(check({"n": 1, "next": {"n": 2, "next": {}}}))
         self.assertEqual(list(check({"next": {"next": {"n": "x"}}})), ["next.next.n"])
 
     def test_an_assertion_it_cannot_check_is_refused(self):
-        for s in ({"if": {}}, {"type": "text"}, {"$ref": "https://x.example/s"}, {"$ref": "#/$defs/none"},
+        for s in ({"if": {}}, {"multipleOf": 0}, {"type": "text"}, {"$ref": "https://x.example/s"}, {"$ref": "#/$defs/none"},
                   {"patternProperties": {}, "additionalProperties": False}, {"properties": {"a": {"contains": {}}}}):
             with self.subTest(schema=s), self.assertRaises(TypeError):
                 validator(s)
@@ -155,6 +167,110 @@ class AnswerTest(unittest.TestCase):
             raise Refusal("shop/closed", "closed", object())
 
         self.assertEqual(call(app, "t"), {"error": {"type": "shop/closed", "message": "closed"}})
+
+    def test_a_refusal_names_only_what_its_caller_may_see(self):
+        app = create_kit()
+
+        def known(scopes, **request):
+            return app.answer({**request, "scopes": scopes})["error"]["data"]["known"]
+        self.assertEqual(known(["kit/danger"], op="call", tool="x"), ["kit_admin"])
+        self.assertNotIn("kit_set", known(["read"], op="call", tool="x"))
+        self.assertEqual(known(["read"], op="read", uri="x"), ["kit://note"])
+
+    def test_a_lease_goes_by_what_agents_are_told_of_a_tool(self):
+        app = Autonomous("x")
+        app.tool(lambda: 1, name="peek", description="d", annotations={"readOnlyHint": True})
+        app.tool(lambda: 1, name="poke", description="d", read_only=True, annotations={"readOnlyHint": False})
+        app.answer({"op": "lease", **AGENT})
+        eve = {"actor": "eve", "scopes": ["read", "write"]}
+        self.assertEqual(call(app, "peek", **eve), {"ok": 1})
+        self.assertEqual(call(app, "poke", **eve)["error"]["type"], "leased")
+
+    def test_a_cancelled_handler_is_a_refusal_and_a_cancelled_caller_is_not(self):
+        app = Autonomous("x")
+        ended = []
+
+        @app.tool
+        async def gives_up():
+            "d"
+            raise asyncio.CancelledError
+
+        @app.tool
+        async def waits():
+            "d"
+            try:
+                await asyncio.sleep(60)
+            finally:
+                ended.append(True)
+
+        @app.resource("x://gives-up")
+        async def gives_up_too():
+            raise asyncio.CancelledError
+        cancelled = {"error": {"type": "tool-threw", "message": "cancelled"}}
+
+        async def scenario():
+            self.assertEqual(await app.answer_async({"op": "call", "tool": "gives_up", **AGENT}), cancelled)
+            self.assertEqual(await app.answer_async({"op": "read", "uri": "x://gives-up", **AGENT}), cancelled)
+            app._pending_after = 60
+            asking = asyncio.ensure_future(app.answer_async({"op": "call", "tool": "waits", **AGENT}))
+            await asyncio.sleep(0.05)
+            asking.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await asking
+            await asyncio.sleep(0.05)
+            self.assertEqual(ended, [True], "the handler ends with the request it served")
+        asyncio.run(scenario())
+        self.assertEqual(call(app, "gives_up"), cancelled)
+
+    def test_the_time_to_collect_counts_from_the_end_of_the_call(self):
+        app = Autonomous("x", pending_after_ms=0)
+        now = [autonomous._now_ms()]
+        real, autonomous._now_ms = autonomous._now_ms, lambda: now[0]
+        self.addCleanup(setattr, autonomous, "_now_ms", real)
+
+        async def scenario():
+            finish = asyncio.Event()
+
+            @app.tool
+            async def slow():
+                "d"
+                await finish.wait()
+                return "done"
+
+            async def ask(**request):
+                return await app.answer_async({**request, **AGENT})
+            first = (await ask(op="call", tool="slow"))["pending"]
+            now[0] += 3_600_000
+            second = (await ask(op="call", tool="slow"))["pending"]  # sweeps what expired
+            self.assertEqual(await ask(op="poll", id=first), {"pending": first}, "an hour long and still running")
+            finish.set()
+            await asyncio.sleep(0.05)
+            now[0] += 9 * 60_000
+            self.assertEqual(await ask(op="poll", id=first), {"ok": "done"})
+            now[0] += 60_001
+            self.assertEqual((await ask(op="poll", id=second))["error"]["type"], "unknown-pending")
+        asyncio.run(scenario())
+
+    def test_calls_that_never_end_do_not_pile_up(self):
+        app = Autonomous("x", pending_after_ms=0)
+
+        @app.tool
+        async def stuck():
+            "d"
+            await asyncio.sleep(60)
+
+        async def scenario():
+            ids = [(await app.answer_async({"op": "call", "tool": "stuck", **AGENT}))["pending"]
+                   for _ in range(autonomous.MAX_PENDING + 1)]
+            polled = [await app.answer_async({"op": "poll", "id": id, **AGENT}) for id in (ids[0], ids[-1])]
+            self.assertEqual(polled[0]["error"]["type"], "unknown-pending")
+            self.assertEqual(polled[1], {"pending": ids[-1]})
+        asyncio.run(scenario())
+
+    def test_an_answer_no_frame_can_hold_is_refused(self):
+        text = autonomous._response_frame(7, {"ok": "x" * autonomous.MAX_FRAME_CHARS})
+        self.assertEqual((json.loads(text)["id"], json.loads(text)["answer"]["error"]["type"]), (7, "tool-threw"))
+        self.assertEqual(json.loads(autonomous._response_frame(7, {"ok": "\ud800"}))["answer"], {"ok": "\ud800"})
 
     def test_scopes_that_are_not_a_list_of_names_are_never_a_grant(self):
         app = create_kit()
@@ -285,20 +401,28 @@ class EndpointTest(unittest.TestCase):
                     self.assertEqual(got, status)
                     self.assertIn("ok" if status == 200 else "error", answer)
 
-    def test_without_a_token_only_this_host_is_served(self):
+    def test_text_without_a_utf8_form_crosses_as_it_came(self):
+        body = rb'{"op":"call","tool":"kit_echo","args":{"text":"\ud800 \u00e9"}}'
+        for binding, through, _ in self.bindings:
+            app = getattr(create_kit(), binding)(token="s3cret")
+            with self.subTest(binding=binding):
+                self.assertEqual(through(app, "POST", BEARER, body), (200, {"ok": {"text": "\ud800 \u00e9"}}))
+
+    def test_an_endpoint_asked_to_serves_its_own_host_without_a_token(self):
         rows = [("127.0.0.1", {}, 200), ("::1", {}, 200), ("203.0.113.9", {}, 403), (None, {}, 403),
                 ("127.0.0.1", {"x-forwarded-for": "203.0.113.9"}, 403), ("127.0.0.1", {"forwarded": "for=x"}, 403)]
         for binding, through, _ in self.bindings:
-            app = getattr(create_kit(), binding)()
+            app = getattr(create_kit(), binding)(loopback=True)
             for address, headers, status in rows:
                 with self.subTest(binding=binding, address=address, headers=headers):
                     self.assertEqual(through(app, "POST", {**JSON, **headers}, PING, address=address)[0], status)
 
     def test_a_token_that_is_unset_never_opens_the_endpoint(self):
         for binding, _, _ in self.bindings:
-            for token in (None, "", "  "):
-                with self.subTest(binding=binding, token=token), self.assertRaises(ValueError):
-                    getattr(create_kit(), binding)(token=token)
+            for access in ({}, {"loopback": False}, {"token": None}, {"token": ""}, {"token": "  "},
+                           {"token": None, "loopback": True}):
+                with self.subTest(binding=binding, access=access), self.assertRaises(ValueError):
+                    getattr(create_kit(), binding)(**access)
 
     def test_around_an_app_only_its_path_is_taken(self):
         for binding, through, other in self.bindings:

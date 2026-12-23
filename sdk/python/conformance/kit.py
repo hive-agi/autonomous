@@ -1,7 +1,7 @@
 """The conformance kit (resources/autonomous/protocol/v1/kit.json) on this SDK.
 
     KIT_TOKEN=.. python3 kit.py connect ws://127.0.0.1:7070/autonomous/ws
-    KIT_TOKEN=.. python3 kit.py serve         WSGI; prints the URL it serves
+    KIT_TOKEN=.. python3 kit.py serve         WSGI; prints the URL it serves (no KIT_TOKEN: this host alone)
     KIT_TOKEN=.. python3 kit.py serve-asgi    the same through ASGI
 """
 
@@ -25,6 +25,7 @@ KIT = json.loads((HERE.parents[2] / "resources/autonomous/protocol/v1/kit.json")
 
 def create_kit(**options) -> Autonomous:
     note = {"value": ""}
+    counter = {"count": 0}
 
     def kit_echo(text, mood=None):
         return {"text": text}
@@ -39,6 +40,10 @@ def create_kit(**options) -> Autonomous:
         note["value"] = value
         return {"value": value}
 
+    def kit_count(by):
+        counter["count"] += by
+        return dict(counter)
+
     def kit_refuse():
         raise Refusal("kit/closed", "the shop is closed", {"opens": 9})
 
@@ -52,14 +57,15 @@ def create_kit(**options) -> Autonomous:
     def kit_admin():
         return {"did": True}
 
-    handlers = {f.__name__: f for f in (kit_echo, kit_add, kit_whoami, kit_set, kit_refuse, kit_fail,
+    handlers = {f.__name__: f for f in (kit_echo, kit_add, kit_whoami, kit_set, kit_count, kit_refuse, kit_fail,
                                         kit_slow, kit_admin)}
+    reads = {"kit://note": lambda: dict(note), "kit://safe": lambda: {"open": False}}
     kit = Autonomous(**KIT["app"], **options)
     for t in KIT["tools"]:
         kit.tool(handlers[t["name"]], description=t["description"], input=t["input-schema"],
-                 scopes=t["scopes"], read_only="read" in t["scopes"])
+                 scopes=t["scopes"], annotations=t["annotations"])
     for r in KIT["resources"]:
-        kit.resource(r["uri"], name=r["name"], description=r["description"])(lambda: dict(note))
+        kit.resource(r["uri"], name=r["name"], description=r["description"], scopes=r.get("scopes"))(reads[r["uri"]])
     return kit
 
 
@@ -127,12 +133,13 @@ def asgi_server(app):
 
 
 def main(mode, url=None):
-    token = os.environ["KIT_TOKEN"]
+    token = os.environ.get("KIT_TOKEN")
     kit = create_kit()
     if mode == "connect":
         asyncio.run(kit.connect(url, token, on_status=lambda s, info: print(s, info, file=sys.stderr)))
         return
-    server = asgi_server(kit.asgi(token=token)) if mode == "serve-asgi" else wsgi_server(kit.wsgi(token=token))
+    access = {"token": token} if token else {"loopback": True}
+    server = asgi_server(kit.asgi(**access)) if mode == "serve-asgi" else wsgi_server(kit.wsgi(**access))
     print(f"http://127.0.0.1:{server.server_address[1]}/autonomous", flush=True)
     server.serve_forever()
 

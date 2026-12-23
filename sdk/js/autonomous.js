@@ -19,9 +19,11 @@ export const PROTOCOL = 1
 
 const DEFAULT_LEASE_MS = 60_000
 const MAX_LEASE_MS = 300_000
-const PENDING_TTL_MS = 10 * 60_000
+const PENDING_TTL_MS = 10 * 60_000 // counted from the end of the call
+const MAX_PENDING = 1000
 const JOURNAL_CAP = 500
 const MAX_BODY_BYTES = 4 * 1024 * 1024
+const MAX_FRAME_CHARS = 4 * 1024 * 1024 // a bridge closes the socket on a longer one
 
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k)
 const isObject = (x) => x !== null && typeof x === 'object' && !Array.isArray(x)
@@ -96,6 +98,13 @@ function same(a, b) {
   return keys.length === Object.keys(b).length && keys.every((k) => own(b, k) && same(a[k], b[k]))
 }
 
+/** Exact for integers; 0.3 is a multiple of 0.1 although its double is not. */
+function isMultiple(v, n) {
+  if (Number.isInteger(v) && Number.isInteger(n)) return v % n === 0
+  const q = v / n
+  return Math.abs(q - Math.round(q)) <= 4 * Number.EPSILON * Math.max(1, Math.abs(q))
+}
+
 const length = (s) => [...s].length
 const at = (path, k) => (path === '' ? String(k) : `${path}.${k}`)
 const when = (applies, holds, message) => (v, path, report) => {
@@ -126,7 +135,10 @@ const ASSERTIONS = {
   maximum: (n) => when(TYPES.number, (v) => v <= n, `should be at most ${n}`),
   exclusiveMinimum: (n) => when(TYPES.number, (v) => v > n, `should be more than ${n}`),
   exclusiveMaximum: (n) => when(TYPES.number, (v) => v < n, `should be less than ${n}`),
-  multipleOf: (n) => when(TYPES.number, (v) => Number.isInteger(v / n), `should be a multiple of ${n}`),
+  multipleOf(n) {
+    if (!(n > 0)) throw new TypeError(`multipleOf must be more than 0: ${n}`)
+    return when(TYPES.number, (v) => isMultiple(v, n), `should be a multiple of ${n}`)
+  },
   minItems: (n) => when(TYPES.array, (v) => v.length >= n, `should have at least ${n} items`),
   maxItems: (n) => when(TYPES.array, (v) => v.length <= n, `should have at most ${n} items`),
   uniqueItems: (on) => when(TYPES.array, (v) => !on || v.every((x, i) => !v.slice(0, i).some((y) => same(x, y))),
@@ -280,13 +292,22 @@ export function createAutonomous(options) {
   const forbidden = (what, required, grant) =>
     refusal('forbidden', `${what} requires scopes ${JSON.stringify(required)}`, { granted: grant.scopes })
 
+  /** The names in `declared` that `grant` may see: a refusal must not tell the others. */
+  const known = (declared, grant) =>
+    [...declared].filter(([, d]) => allowed(d.scopes, grant.scopes)).map(([name]) => name).sort()
+
+  /** Nobody came for the answer in time. A call still running never expires. */
+  const expired = (cell) => cell.answer !== null && cell.at < Date.now() - PENDING_TTL_MS
+
   function park(running, grant) {
     const id = `p${epoch.toString(36)}-${calls += 1}`
-    const cell = { actor: grant.actor, session: grant.session, at: Date.now(), answer: null }
-    for (const [k, c] of pending) if (c.at < Date.now() - PENDING_TTL_MS) pending.delete(k)
+    const cell = { actor: grant.actor, session: grant.session, at: null, answer: null }
+    for (const [k, c] of pending) if (expired(c)) pending.delete(k)
+    if (pending.size >= MAX_PENDING) pending.delete(pending.keys().next().value) // the oldest
     pending.set(id, cell)
     running.then((a) => {
       cell.answer = a
+      cell.at = Date.now()
       record({ kind: 'autonomous/settled', pending: id, outcome: outcomeOf(a) })
     })
     return { pending: id }
@@ -303,12 +324,12 @@ export function createAutonomous(options) {
   }
 
   function refusedCall(tool, name, args, grant) {
-    if (!tool) return refusal('unknown-tool', `no tool named ${name}`, { known: [...tools.keys()].sort() })
+    if (!tool) return refusal('unknown-tool', `no tool named ${name}`, { known: known(tools, grant) })
     if (!allowed(tool.scopes, grant.scopes)) return forbidden(name, tool.scopes, grant)
     const held = holder()
     if (held && held.actor !== grant.actor && !tool.readOnly) return leased(held)
     const problems = tool.validate(args)
-    return problems ? refusal('invalid-args', `arguments do not match ${name}'s input schema`, problems) : null
+    return problems ? refusal('invalid-args', `arguments do not match ${name}'s input schema`, plain(problems)) : null
   }
 
   async function call(request, grant) {
@@ -342,7 +363,7 @@ export function createAutonomous(options) {
 
     async read(request, grant) {
       const r = resources.get(request.uri)
-      if (!r) return refusal('unknown-resource', `no resource ${request.uri}`, { known: [...resources.keys()].sort() })
+      if (!r) return refusal('unknown-resource', `no resource ${request.uri}`, { known: known(resources, grant) })
       if (!allowed(r.scopes, grant.scopes)) return forbidden(request.uri, r.scopes, grant)
       const answer = await (async () => r.read(grant))().then(answerOfValue, answerOfError)
       return own(answer, 'ok') ? { ok: { uri: r.described.uri, mime: r.described.mime, value: answer.ok } } : answer
@@ -353,7 +374,7 @@ export function createAutonomous(options) {
     Object.assign(ops, {
       poll(request, grant) {
         const cell = pending.get(request.id)
-        if (!cell || cell.at < Date.now() - PENDING_TTL_MS) {
+        if (!cell || expired(cell)) {
           return refusal('unknown-pending', `no pending result ${request.id} (expired or already collected)`)
         }
         const owns = cell.actor === 'anonymous'
@@ -401,7 +422,8 @@ export function createAutonomous(options) {
       if (!VALID_NAME.test(name)) throw new TypeError(`a tool name is 1 to 64 of [A-Za-z0-9_-]: ${name}`)
       if (!spec?.description) throw new TypeError(`tool ${name} needs a description: it is all an agent knows of it`)
       if (typeof handler !== 'function') throw new TypeError(`tool ${name} needs a handler`)
-      const readOnly = spec.readOnly === true
+      const annotations = { readOnlyHint: spec.readOnly === true, ...spec.annotations }
+      const readOnly = annotations.readOnlyHint === true // what agents are told is what a lease goes by
       const scopes = spec.scopes ?? [readOnly ? 'read' : 'write']
       if (!isStrings(scopes)) throw new TypeError(`the scopes of tool ${name} are an array of strings`)
       const input = { type: 'object', properties: {}, ...spec.input }
@@ -417,7 +439,7 @@ export function createAutonomous(options) {
           description: spec.description,
           'input-schema': input,
           'output-schema': spec.output,
-          annotations: { readOnlyHint: readOnly, ...spec.annotations },
+          annotations,
           scopes,
         }),
       })
@@ -485,6 +507,13 @@ const FATAL = new Set(['auth/unauthorized', 'ws/unknown-target', 'ws/unsupported
 
 const randomId = () => `js-${Math.random().toString(36).slice(2, 10).padEnd(8, '0')}`
 
+function responseFrame(id, answer) {
+  const text = JSON.stringify({ 'ws/type': 'response', id, answer })
+  return text.length <= MAX_FRAME_CHARS
+    ? text
+    : responseFrame(id, refusal('tool-threw', `the answer has ${text.length} characters, more than the ${MAX_FRAME_CHARS} a frame may hold: ask for less`))
+}
+
 /**
  * Dial the bridge at `url` with the runtime token `token`, and dial again
  * whenever the socket closes, unless the bridge refused for good.
@@ -531,8 +560,8 @@ function connect(app, opts) {
         }
         return undefined
       case 'request': {
-        const answer = await app.answer(frame.request)
-        if (ws.readyState === 1) ws.send(JSON.stringify({ 'ws/type': 'response', id: frame.id, answer }))
+        const text = responseFrame(frame.id, await app.answer(frame.request))
+        if (ws.readyState === 1) ws.send(text)
         return undefined
       }
       default: // a frame of a later protocol: not for us
@@ -548,7 +577,7 @@ function connect(app, opts) {
     ws.onmessage = (event) => {
       let frame
       try { frame = JSON.parse(String(event.data)) } catch { return }
-      onFrame(ws, frame)
+      onFrame(ws, frame).catch(() => {}) // the socket went away: a close event follows
     }
     ws.onerror = () => {} // a close event always follows
     ws.onclose = (event) => {
@@ -600,7 +629,7 @@ function refusedCaller({ method, header, local }, token) {
     return refused(415, 'bad-request', 'the content type must be application/json')
   }
   if (token === undefined) {
-    return local ? null : refused(403, 'auth/forbidden', 'configure a token to serve a bridge beyond loopback')
+    return local ? null : refused(403, 'auth/forbidden', 'this endpoint serves its own host alone')
   }
   const [scheme, ...rest] = (header('authorization') ?? '').split(' ')
   return scheme.toLowerCase() === 'bearer' && sameSecret(token, rest.join(' ').trim())
@@ -611,12 +640,13 @@ function refusedCaller({ method, header, local }, token) {
 /** An unset environment variable must not open the endpoint. */
 function checkedToken(opts) {
   if (opts && own(opts, 'token') && (typeof opts.token !== 'string' || opts.token.trim() === '')) {
-    throw new TypeError('the endpoint token is blank: set it, or leave token out to serve loopback only')
+    throw new TypeError('the endpoint token is blank: set it')
   }
   return opts?.token
 }
 
 const TOO_LARGE = refused(413, 'bad-request', 'the request body is too large')
+const UNREADABLE = refused(400, 'bad-request', 'the request body could not be read')
 
 /** The text of async iterable `chunks` of bytes, or null past the limit. */
 async function textOf(chunks) {
@@ -634,8 +664,15 @@ async function textOf(chunks) {
 async function answerText(app, text) {
   if (text === null) return TOO_LARGE
   let request
-  try { request = JSON.parse(text) } catch { return refused(400, 'bad-request', 'the body is not JSON') }
+  try { request = JSON.parse(text) } catch { return refused(400, 'bad-request', 'the body must be one JSON value') }
   return { status: 200, answer: await app.answer(request) }
+}
+
+/** A peer that goes away in the middle of its body is no reason to reject. */
+async function answerChunks(app, chunks) {
+  let text
+  try { text = await textOf(chunks) } catch { return UNREADABLE }
+  return answerText(app, text)
 }
 
 const headersOf = (reply) => ({ 'content-type': 'application/json', 'cache-control': 'no-store', ...reply.headers })
@@ -664,7 +701,7 @@ function fetchHandler(app, opts) {
   return async (request) => {
     const caller = { method: request.method, header: (k) => request.headers.get(k), local: false }
     const reply = refusedCaller(caller, token)
-      ?? await answerText(app, request.body ? await textOf(chunksOf(request.body)) : '')
+      ?? await (request.body ? answerChunks(app, chunksOf(request.body)) : answerText(app, ''))
     return new Response(JSON.stringify(reply.answer), { status: reply.status, headers: headersOf(reply) })
   }
 }
@@ -672,23 +709,38 @@ function fetchHandler(app, opts) {
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
 
 /**
- * (req, res), for node:http, Express, Fastify's raw pair and Connect. Without
- * a token only a caller on this host is served.
+ * What middleware such as express.json() made of the body, or undefined when
+ * the body is still to be read. Express 4 leaves {} where no parser matched.
+ */
+function parsedBody({ body, readableDidRead }) {
+  const untouched = isObject(body) && Object.keys(body).length === 0 && readableDidRead === false
+  return untouched ? undefined : body
+}
+
+/**
+ * (req, res), for node:http, Express, Fastify's raw pair and Connect.
+ * {loopback: true} instead of a token serves every process of this host and
+ * nothing beyond it. Never use it behind a reverse proxy on the same host: one
+ * that adds no forwarding header makes the whole network look like this host.
  */
 function nodeHandler(app, opts) {
   const token = checkedToken(opts)
+  if (token === undefined && opts?.loopback !== true) {
+    throw new TypeError('nodeHandler needs a token: the secret the bridge presents; { loopback: true } serves this host alone')
+  }
   return async (req, res) => {
     const header = (k) => req.headers[k]
-    const local = LOOPBACK.has(req.socket.remoteAddress) && !header('x-forwarded-for') && !header('forwarded')
+    const local = LOOPBACK.has(req.socket?.remoteAddress) && !header('x-forwarded-for') && !header('forwarded')
     let reply = refusedCaller({ method: req.method, header, local }, token)
     if (!reply) {
-      // express.json() may have read the body already
-      const { body } = req
-      if (isObject(body) && !(body instanceof Uint8Array)) reply = { status: 200, answer: await app.answer(body) }
-      else if (body === undefined) reply = await answerText(app, await textOf(req.iterator({ destroyOnReturn: false })))
-      else reply = await answerText(app, typeof body === 'string' ? body : new TextDecoder().decode(body))
+      const body = parsedBody(req)
+      if (body === undefined) reply = await answerChunks(app, req.iterator({ destroyOnReturn: false }))
+      else if (typeof body === 'string') reply = await answerText(app, body)
+      else if (body instanceof Uint8Array) reply = await answerText(app, new TextDecoder().decode(body))
+      else reply = { status: 200, answer: await app.answer(body) }
       if (reply === TOO_LARGE) res.shouldKeepAlive = false // the rest of the body is still coming
     }
+    if (res.destroyed) return // nobody is there to be answered
     res.writeHead(reply.status, headersOf(reply))
     res.end(JSON.stringify(reply.answer))
   }

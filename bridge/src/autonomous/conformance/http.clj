@@ -36,7 +36,16 @@
     (if (answer/refused? reply)
       {:path ["status"] :expected (get c "status") :actual (get-in reply [:error :message])}
       (or (conformance/problem {} ["status"] (get c "status") status)
-          (conformance/problem {} ["body"] error-answer data)))))
+          (conformance/problem {} ["body"] (get c "expect" error-answer) data)))))
+
+(defn- applicable?
+  "Promote: false when case `c` is about an endpoint with a token and this one
+   has none, or the other way round."
+  [auth c]
+  (case (get c "needs")
+    "token"    (boolean (seq auth))
+    "no-token" (empty? auth)
+    true))
 
 (defn- run-case [exchange! target auth c]
   (let [request (case-request target auth c)
@@ -52,9 +61,10 @@
 (defn run-http
   "Boundary: the report row {:level \"http\" :status :cases} of the endpoint
    `target` names, asked with the identity headers `auth`; cases about the
-   token are left out when `auth` holds none."
+   token are left out when `auth` holds none, those about an endpoint
+   without one when it does."
   [exchange! target auth suite]
-  (let [cases (remove #(and (= "token" (get % "needs")) (empty? auth)) (get-in suite ["http" "cases"]))
+  (let [cases (filter #(applicable? auth %) (get-in suite ["http" "cases"]))
         rows  (mapv #(run-case exchange! target auth %) cases)]
     {:level "http" :cases rows
      :status (if (and (seq rows) (every? #(= :passed (:status %)) rows)) :passed :failed)}))

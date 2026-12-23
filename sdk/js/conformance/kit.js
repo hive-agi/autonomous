@@ -1,7 +1,7 @@
 // The conformance kit (resources/autonomous/protocol/v1/kit.json) on this SDK.
 //
 //   KIT_TOKEN=.. node kit.js connect ws://127.0.0.1:7070/autonomous/ws
-//   KIT_TOKEN=.. node kit.js serve           prints the URL it serves
+//   KIT_TOKEN=.. node kit.js serve           prints the URL it serves (no KIT_TOKEN: this host alone)
 //   KIT_TOKEN=.. node kit.js serve-fetch     the same through the fetch handler
 import { createServer } from 'node:http'
 import { readFileSync } from 'node:fs'
@@ -13,11 +13,13 @@ const kit = JSON.parse(readFileSync(
 
 export function createKit(options = {}) {
   let note = ''
+  let count = 0
   const handlers = {
     kit_echo: ({ text }) => ({ text }),
     kit_add: ({ a, b }) => ({ sum: a + b }),
     kit_whoami: (_args, { actor }) => ({ actor }),
     kit_set: ({ value }) => { note = value; return { value } },
+    kit_count: ({ by }) => ({ count: count += by }),
     kit_refuse: () => refuse('kit/closed', 'the shop is closed', { opens: 9 }),
     kit_fail: () => { throw new Error('kit failure') },
     kit_slow: () => new Promise((resolve) => { setTimeout(resolve, 200, { done: true }) }),
@@ -26,10 +28,11 @@ export function createKit(options = {}) {
   const app = createAutonomous({ ...kit.app, ...options })
   for (const t of kit.tools) {
     app.tool(t.name, {
-      description: t.description, input: t['input-schema'], scopes: t.scopes, readOnly: t.scopes.includes('read'),
+      description: t.description, input: t['input-schema'], scopes: t.scopes, annotations: t.annotations,
     }, handlers[t.name])
   }
-  for (const r of kit.resources) app.resource(r.uri, r, () => ({ value: note }))
+  const reads = { 'kit://note': () => ({ value: note }), 'kit://safe': () => ({ open: false }) }
+  for (const r of kit.resources) app.resource(r.uri, r, reads[r.uri])
   return app
 }
 
@@ -49,7 +52,9 @@ function main([mode, url]) {
     return
   }
   const app = createKit()
-  const listener = mode === 'serve-fetch' ? overFetch(app.handler({ token })) : app.nodeHandler({ token })
+  const listener = mode === 'serve-fetch'
+    ? overFetch(app.handler({ token }))
+    : app.nodeHandler(token ? { token } : { loopback: true })
   const server = createServer(listener)
   server.listen(0, '127.0.0.1', () => console.log(`http://127.0.0.1:${server.address().port}/autonomous`))
 }

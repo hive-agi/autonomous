@@ -18,9 +18,11 @@
    Report   {:level :status :cases}, one per level."
   (:require [autonomous.bridge.port :as port]
             [autonomous.domain.message :as message]
+            [autonomous.domain.naming :as naming]
             [autonomous.mcp.json :as json]
             [autonomous.runtime.registry :as registry]
-            [clojure.java.io :as io]))
+            [clojure.java.io :as io]
+            [clojure.string :as str]))
 
 (def resource-root "autonomous/protocol/v1/")
 
@@ -37,14 +39,15 @@
   (or (integer? x) (and (number? x) (== x (Math/rint (double x))))))
 
 (def ^:private json-types
-  {"string"  string?
-   "number"  number?
-   "integer" whole?
-   "boolean" boolean?
-   "object"  map?
-   "array"   sequential?
-   "null"    nil?
-   "any"     (constantly true)})
+  {"string"    string?
+   "number"    number?
+   "integer"   whole?
+   "boolean"   boolean?
+   "object"    map?
+   "array"     sequential?
+   "null"      nil?
+   "any"       (constantly true)
+   "tool-name" naming/valid-tool-name?})
 
 (defn- operator
   "The [name operand] of pattern `p` when it is an operator, an object whose
@@ -74,15 +77,43 @@
           (map vector (range) p v))
     (mismatch path p v)))
 
-(defn- operator-problem [bound path [op operand :as p] v]
+(defn- distinct-at?
+  "True when every map of `rows` holds a value of its own under `k`."
+  [k rows]
+  (and (every? #(contains? % k) rows)
+       (or (empty? rows) (apply distinct? (map #(get % k) rows)))))
+
+(defn- mentions?
+  "True when a string or an object key somewhere in JSON value `v` contains
+   `text`."
+  [text v]
+  (some #(and (string? %) (str/includes? % text)) (tree-seq coll? seq v)))
+
+(defn- soon?
+  "True when `v` is a time in epoch ms at most `ms` from now."
+  [ms v]
+  (and (whole? v) (<= v (+ (registry/now-ms) ms))))
+
+(defn- operator-problem
+  "Operators that hold patterns for the elements or the whole of `v` answer
+   the innermost difference; the others compare `v` itself."
+  [bound path [op operand :as p] v]
   (let [holds? (fn [q] (some #(nil? (problem bound path q %)) v))
-        ok?    (case op
-                 "$type"  ((json-types operand) v)
-                 "$get"   (= (get bound operand) v)
-                 "$or"    (some #(nil? (problem bound path % v)) operand)
-                 "$has"   (and (sequential? v) (every? holds? operand))
-                 "$lacks" (and (sequential? v) (not-any? holds? operand)))]
-    (when-not ok? (mismatch path (into {} [p]) v))))
+        rows?  (sequential? v)
+        whole  #(when-not % (mismatch path (into {} [p]) v))]
+    (case op
+      "$all"      (some #(problem bound path % v) operand)
+      "$each"     (if rows?
+                    (some (fn [[i x]] (problem bound (conj path i) operand x)) (map-indexed vector v))
+                    (whole false))
+      "$type"     (whole ((json-types operand) v))
+      "$get"      (whole (= (get bound operand) v))
+      "$or"       (whole (some #(nil? (problem bound path % v)) operand))
+      "$has"      (whole (and rows? (every? holds? operand)))
+      "$lacks"    (whole (and rows? (not-any? holds? operand)))
+      "$distinct" (whole (and rows? (distinct-at? operand v)))
+      "$nowhere"  (whole (not (mentions? operand v)))
+      "$until"    (whole (soon? operand v)))))
 
 (defn problem
   "Promote: nil when JSON value `v` matches pattern `p` under the values
@@ -158,10 +189,19 @@
     (or (nil? probe)
         (not= "unknown-op" (get-in (send (merge default-caller probe)) ["error" "type"])))))
 
+(defn- applicable?
+  "Boundary: false when case `c` needs a level the runtime lacks."
+  [send suite c]
+  (if-let [needed (get c "needs")]
+    (supported? send (some #(when (= needed (get % "level")) %) (get suite "levels")))
+    true))
+
 (defn- run-level [send suite required? level]
   (let [id (get level "level")]
     (if (supported? send level)
-      (let [rows (into [] (comp (filter #(= id (get % "level"))) (map #(run-case send %)))
+      (let [rows (into [] (comp (filter #(= id (get % "level")))
+                                (filter #(applicable? send suite %))
+                                (map #(run-case send %)))
                        (get suite "cases"))]
         {:level id :cases rows
          :status (if (and (seq rows) (every? #(= :passed (:status %)) rows)) :passed :failed)})

@@ -31,6 +31,7 @@ import asyncio
 import hmac
 import inspect
 import json
+import math
 import random
 import re
 import threading
@@ -38,6 +39,8 @@ import time
 import types
 import typing
 from dataclasses import dataclass, field
+from fractions import Fraction
+from functools import cached_property
 from typing import Any, Awaitable, Callable, Iterable, Mapping, Optional
 
 __all__ = ["PROTOCOL", "Autonomous", "Context", "Refusal", "validator"]
@@ -46,9 +49,11 @@ PROTOCOL = 1
 
 DEFAULT_LEASE_MS = 60_000
 MAX_LEASE_MS = 300_000
-PENDING_TTL_MS = 10 * 60_000
+PENDING_TTL_MS = 10 * 60_000  # counted from the end of the call
+MAX_PENDING = 1000
 JOURNAL_CAP = 500
 MAX_BODY_BYTES = 4 * 1024 * 1024
+MAX_FRAME_CHARS = 4 * 1024 * 1024  # a bridge closes the socket on a longer one
 
 
 def _now_ms() -> int:
@@ -94,6 +99,17 @@ def _dumps(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, allow_nan=False)
 
 
+def _wire(value: Any) -> str:
+    """`value` as JSON text that has a UTF-8 form. A lone surrogate has none:
+    it crosses as the escape it came as."""
+    text = _dumps(value)
+    try:
+        text.encode()
+        return text
+    except UnicodeEncodeError:
+        return json.dumps(value, allow_nan=False)
+
+
 def _no_constant(name: str) -> Any:
     raise ValueError(f"{name} is not JSON")
 
@@ -108,6 +124,8 @@ def _answer_of_error(e: BaseException) -> dict:
             return _refusal(e.type, e.message, _loads(_dumps(e.data)))
         except (TypeError, ValueError, RecursionError):
             return _refusal(e.type, e.message)
+    if isinstance(e, asyncio.CancelledError):
+        return _refusal("tool-threw", "cancelled")
     return _refusal("tool-threw", str(e) or type(e).__name__)
 
 
@@ -138,7 +156,9 @@ _ANNOTATIONS = {
 
 
 def _is_number(v: Any) -> bool:
-    return isinstance(v, (int, float)) and not isinstance(v, bool)
+    if isinstance(v, float):
+        return math.isfinite(v)  # 1e400 reads as infinity, which JSON has not
+    return isinstance(v, int) and not isinstance(v, bool)
 
 
 _TYPES: dict[str, Callable[[Any], bool]] = {
@@ -268,7 +288,10 @@ class _Compiler:
         return _when(_is_number, lambda v: v < n, f"should be less than {n}")
 
     def kw_multipleOf(self, n, _):
-        return _when(_is_number, lambda v: float(v / n).is_integer(), f"should be a multiple of {n}")
+        step = Fraction(repr(n))  # as written: 0.3 is a multiple of 0.1, although its double is not
+        if step <= 0:
+            raise TypeError(f"multipleOf must be more than 0: {n}")
+        return _when(_is_number, lambda v: Fraction(repr(v)) % step == 0, f"should be a multiple of {n}")
 
     def kw_minItems(self, n, _):
         return _when(_TYPES["array"], lambda v: len(v) >= n, f"should have at least {n} items")
@@ -511,10 +534,16 @@ class _Resource:
 
 @dataclass
 class _Parked:
+    """The result of a call that was answered pending."""
+
     actor: str
     session: Optional[str]
-    at: int
     answer: Optional[dict] = None
+    at: int = 0  # when the answer came
+
+    def expired(self) -> bool:
+        """Nobody came for the answer in time. A call still running never expires."""
+        return self.answer is not None and self.at < _now_ms() - PENDING_TTL_MS
 
 
 class Autonomous:
@@ -569,9 +598,11 @@ class Autonomous:
         schema = {"type": "object", "properties": {}, **input} if input is not None else handler.input_schema()
         if schema["type"] != "object":
             raise TypeError(f"the input of tool {id} is a JSON Schema of type object")
+        hints = {"readOnlyHint": read_only, **(annotations or {})}
+        read_only = hints["readOnlyHint"] is True  # what agents are told is what a lease goes by
         needs = self._scopes(scopes, "read" if read_only else "write", id)
         described = {"name": id, "title": title or id, "description": text, "input-schema": schema,
-                     "annotations": {"readOnlyHint": read_only, **(annotations or {})}, "scopes": needs}
+                     "annotations": hints, "scopes": needs}
         if output is not None:
             described["output-schema"] = dict(output)
         with self._lock:
@@ -619,7 +650,7 @@ class Autonomous:
             try:
                 value = handler.call(args, context)
                 return _answer_of_value(asyncio.run(value) if handler.is_async else value)
-            except Exception as e:
+            except (Exception, asyncio.CancelledError) as e:
                 return _answer_of_error(e)
 
         plan = self._plan(request, sync=True)
@@ -640,14 +671,19 @@ class Autonomous:
                 if plan.handler.is_async:
                     return _answer_of_value(await plan.handler.call(plan.args, plan.context))
                 return _answer_of_value(await asyncio.to_thread(plan.handler.call, plan.args, plan.context))
-            except Exception as e:
+            except (Exception, asyncio.CancelledError) as e:
                 return _answer_of_error(e)
 
         started = _now_ms()
-        if self._stateless or plan.tool is None:
-            return self._finish(plan, await run(), started)
+        # A task of its own, so that a handler that was cancelled is told from
+        # a caller that was.
         running = asyncio.ensure_future(run())
-        done, _ = await asyncio.wait({running}, timeout=self._pending_after)
+        patience = None if self._stateless or plan.tool is None else self._pending_after
+        try:
+            done, _ = await asyncio.wait({running}, timeout=patience)
+        except asyncio.CancelledError:
+            running.cancel()
+            raise
         return self._finish(plan, running.result() if done else self._park(running, plan.context), started)
 
     @dataclass
@@ -696,6 +732,12 @@ class Autonomous:
                        "tools": visible(self._tools.values()), "resources": visible(self._resources.values())}}
 
     @staticmethod
+    def _known(declared: Mapping, context: Context) -> list[str]:
+        """The names in `declared` this caller may see: a refusal must not
+        tell the others."""
+        return sorted(name for name, d in declared.items() if _allowed(d.scopes, context.scopes))
+
+    @staticmethod
     def _forbidden(what: str, required: list[str], context: Context) -> dict:
         return _refusal("forbidden", f"{what} requires scopes {_dumps(required)}",
                         {"granted": list(context.scopes)})
@@ -711,14 +753,14 @@ class Autonomous:
 
     def _refused_call(self, tool: Optional[_Tool], name: str, args: dict, context: Context) -> Optional[dict]:
         if tool is None:
-            return _refusal("unknown-tool", f"no tool named {name}", {"known": sorted(self._tools)})
+            return _refusal("unknown-tool", f"no tool named {name}", {"known": self._known(self._tools, context)})
         if not _allowed(tool.scopes, context.scopes):
             return self._forbidden(name, tool.scopes, context)
         held = self._holder()
         if held and held["actor"] != context.actor and not tool.read_only:
             return self._leased(held)
         try:
-            problems = tool.validate(args) or tool.handler.problems(args)
+            problems = _loads(_dumps(tool.validate(args) or tool.handler.problems(args)))
         except Exception as e:
             return _answer_of_error(e)
         if problems:
@@ -728,7 +770,8 @@ class Autonomous:
     def _read(self, request: dict, context: Context) -> dict | _Plan:
         r = self._resources.get(request["uri"])
         if r is None:
-            return _refusal("unknown-resource", f"no resource {request['uri']}", {"known": sorted(self._resources)})
+            return _refusal("unknown-resource", f"no resource {request['uri']}",
+                            {"known": self._known(self._resources, context)})
         if not _allowed(r.scopes, context.scopes):
             return self._forbidden(request["uri"], r.scopes, context)
         return self._Plan(r.handler, {}, context, resource=r.described)
@@ -759,15 +802,17 @@ class Autonomous:
         with self._lock:
             self._calls += 1
             id = f"p{self._epoch:x}-{self._calls}"
-            cell = _Parked(context.actor, context.session, _now_ms())
-            for k in [k for k, c in self._parked.items() if c.at < _now_ms() - PENDING_TTL_MS]:
+            cell = _Parked(context.actor, context.session)
+            for k in [k for k, c in self._parked.items() if c.expired()]:
                 del self._parked[k]
+            if len(self._parked) >= MAX_PENDING:
+                del self._parked[next(iter(self._parked))]  # the oldest
             self._parked[id] = cell
 
         def settled(done: asyncio.Future) -> None:
             self._running.discard(done)
             answer = _refusal("tool-threw", "cancelled") if done.cancelled() else done.result()
-            cell.answer = answer
+            cell.answer, cell.at = answer, _now_ms()
             self._record({"kind": "autonomous/settled", "pending": id, "outcome": _outcome(answer)})
         self._running.add(running)  # an event loop keeps only a weak reference
         running.add_done_callback(settled)
@@ -776,7 +821,7 @@ class Autonomous:
     def _poll(self, request: dict, context: Context) -> dict:
         id = request["id"]
         cell = self._parked.get(id)
-        if cell is None or cell.at < _now_ms() - PENDING_TTL_MS:
+        if cell is None or cell.expired():
             return _refusal("unknown-pending", f"no pending result {id} (expired or already collected)")
         owns = cell.actor == context.actor and (cell.actor != "anonymous" or cell.session == context.session)
         if not owns:
@@ -822,15 +867,22 @@ class Autonomous:
 
     # -- bindings -----------------------------------------------------------
 
-    def wsgi(self, app: Optional[Callable] = None, *, token: Any = ..., path: str = "/autonomous") -> Callable:
-        """A WSGI app serving the protocol to a bridge that presents `token`;
-        without one, to this host only. Around `app` it answers `path` and
-        passes every other request on; alone it answers any path."""
-        return _wsgi(self, app, _checked_token(token), path)
+    def wsgi(self, app: Optional[Callable] = None, *, token: Any = ..., loopback: bool = False,
+             path: str = "/autonomous") -> Callable:
+        """A WSGI app serving the protocol to a bridge that presents `token`.
+        Around `app` it answers `path` and passes every other request on;
+        alone it answers any path.
 
-    def asgi(self, app: Optional[Callable] = None, *, token: Any = ..., path: str = "/autonomous") -> Callable:
+        loopback=True instead of a token serves every process of this host
+        and nothing beyond it. Never use it behind a reverse proxy on the same
+        host: one that adds no forwarding header makes the whole network look
+        like this host."""
+        return _wsgi(self, app, _checked_token(token, loopback), path)
+
+    def asgi(self, app: Optional[Callable] = None, *, token: Any = ..., loopback: bool = False,
+             path: str = "/autonomous") -> Callable:
         """The same as an ASGI app: around `app`, or alone to be mounted."""
-        return _asgi(self, app, _checked_token(token), path)
+        return _asgi(self, app, _checked_token(token, loopback), path)
 
     async def connect(self, url: str, token: str, *, runtime_id: Optional[str] = None,
                       label: str = "python runtime", kind: str = "python",
@@ -865,9 +917,9 @@ class _Reply:
     answer: dict
     headers: tuple = ()
 
-    @property
+    @cached_property
     def body(self) -> bytes:
-        return _dumps(self.answer).encode()
+        return _wire(self.answer).encode()
 
     @property
     def all_headers(self) -> list[tuple[str, str]]:
@@ -882,14 +934,15 @@ def _refused(status: int, type: str, message: str, *headers: tuple[str, str]) ->
 _TOO_LARGE = _refused(413, "bad-request", "the request body is too large", ("connection", "close"))
 
 
-def _checked_token(token: Any) -> Optional[bytes]:
-    """The token as bytes, or None when the caller left it out. One that is
-    given but unset or blank raises: a missing environment variable must not
-    open the endpoint."""
-    if token is ...:
+def _checked_token(token: Any, loopback: bool) -> Optional[bytes]:
+    """The token as bytes, or None for an endpoint that serves its own host
+    alone. Neither raises, and so does a token that is unset or blank: a
+    missing environment variable must not open the endpoint."""
+    if token is ... and loopback is True:
         return None
     if not isinstance(token, str) or not token.strip():
-        raise ValueError("the endpoint token is unset or blank: set it, or leave token out to serve loopback only")
+        raise ValueError("the endpoint needs a token, the secret the bridge presents (the one given is unset or "
+                         "blank); loopback=True without a token serves this host alone")
     return token.encode()
 
 
@@ -907,7 +960,7 @@ def _refused_caller(method: str, header: Callable[[str], Optional[str]], address
     if token is None:
         if address in _LOOPBACK and not header("x-forwarded-for") and not header("forwarded"):
             return None
-        return _refused(403, "auth/forbidden", "configure a token to serve a bridge beyond loopback")
+        return _refused(403, "auth/forbidden", "this endpoint serves its own host alone")
     scheme, _, presented = (header("authorization") or "").partition(" ")
     if scheme.lower() == "bearer" and hmac.compare_digest(token, presented.strip().encode("utf-8", "replace")):
         return None
@@ -918,7 +971,7 @@ def _read_request(body: bytes) -> tuple[Any, Optional[_Reply]]:
     try:
         return _loads(body), None
     except (ValueError, RecursionError):
-        return None, _refused(400, "bad-request", "the body is not JSON")
+        return None, _refused(400, "bad-request", "the body must be one JSON value")
 
 
 def _wsgi(runtime: Autonomous, app: Optional[Callable], token: Optional[bytes], path: str) -> Callable:
@@ -1007,12 +1060,20 @@ def _backoff(attempt: int) -> float:
     return min(30.0, 0.5 * 2 ** min(attempt, 30)) * random.uniform(0.5, 1)
 
 
+def _response_frame(id: Any, answer: dict) -> str:
+    text = _wire({"ws/type": "response", "id": id, "answer": answer})
+    if len(text) <= MAX_FRAME_CHARS:
+        return text
+    return _response_frame(id, _refusal("tool-threw", f"the answer has {len(text)} characters, more than the "
+                                        f"{MAX_FRAME_CHARS} a frame may hold: ask for less"))
+
+
 async def _serve_socket(runtime: Autonomous, socket: Any, say: Callable, running: set) -> Optional[dict]:
     """Answer the bridge until the socket closes; the error of a refusal that
     dialing again would only repeat, else None."""
     async def answer(frame: dict) -> None:
         reply = await runtime.answer_async(frame.get("request"))
-        await socket.send(_dumps({"ws/type": "response", "id": frame.get("id"), "answer": reply}))
+        await socket.send(_response_frame(frame.get("id"), reply))
 
     async for text in socket:
         try:
@@ -1058,7 +1119,7 @@ async def _connect(runtime: Autonomous, url: str, token: str, runtime_id: str, l
         why = "closed"
         try:
             async with connect(url, max_size=MAX_BODY_BYTES) as socket:
-                await socket.send(_dumps(hello))
+                await socket.send(_wire(hello))
                 refused = await _serve_socket(runtime, socket, say, running)
             if refused:
                 say("refused", refused)

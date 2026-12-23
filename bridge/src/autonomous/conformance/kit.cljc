@@ -12,7 +12,7 @@
   #?(:clj  (future (Thread/sleep (long ms)) v)
      :cljs (js/Promise. (fn [resolve _reject] (js/setTimeout #(resolve v) ms)))))
 
-(defn- tools [note]
+(defn- tools [note counter]
   {"kit_echo"   {:description "Answer the text it is given" :read-only? true
                  :input       [:map
                                [:text [:string {:min 1}]]
@@ -26,6 +26,9 @@
    "kit_set"    {:description "Replace the note"
                  :input       [:map [:value :string]]
                  :handler     (fn [{:keys [value]} _] (reset! note value) {:value value})}
+   "kit_count"  {:description "Count up" :scopes #{:read}
+                 :input       [:map [:by [:int {:min 0}]]]
+                 :handler     (fn [{:keys [by]} _] {:count (swap! counter + by)})}
    "kit_refuse" {:description "Refuse with a reason of the app's own" :read-only? true
                  :handler     (fn [_ _] (answer/complete
                                          (answer/refusal :kit/closed "the shop is closed" {:opens 9})))}
@@ -34,6 +37,7 @@
    "kit_slow"   {:description "Finish a moment later" :read-only? true
                  :handler     (fn [_ _] (later 200 {:done true}))}
    "kit_admin"  {:description "Needs a scope of the app's own" :scopes #{:kit/danger}
+                 :read-only?  true
                  :handler     (fn [_ _] {:did true})}})
 
 (defn register!
@@ -42,6 +46,8 @@
   (let [note (atom "")]
     (a/set-app-info! {:name "autonomous-kit" :version "1"
                       :description "The autonomous protocol conformance kit"})
-    (doseq [[id spec] (tools note)] (a/reg-tool id spec))
+    (doseq [[id spec] (tools note (atom 0))] (a/reg-tool id spec))
     (a/reg-resource "kit://note" {:name "note" :description "The note kit_set writes"
-                                  :read (fn [_] {:value @note})})))
+                                  :read (fn [_] {:value @note})})
+    (a/reg-resource "kit://safe" {:name "safe" :description "Needs a scope of the app's own"
+                                  :scopes #{:kit/danger} :read (fn [_] {:open false})})))

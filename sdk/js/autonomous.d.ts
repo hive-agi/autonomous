@@ -104,8 +104,8 @@ export interface Autonomous {
   connect(options: ConnectOptions): Connection
   /** (Request) => Promise<Response>. */
   handler(options: { token: string }): (request: any) => Promise<any>
-  /** (req, res), for node:http and Express. */
-  nodeHandler(options?: { token?: string }): (req: any, res: any) => Promise<void>
+  /** (req, res), for node:http and Express. loopback serves this host alone, without a token. */
+  nodeHandler(options: { token: string } | { loopback: true }): (req: any, res: any) => Promise<void>
 }
 
 export function createAutonomous(options: Options): Autonomous

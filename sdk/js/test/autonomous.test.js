@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createServer } from 'node:http'
+import { createServer, request as httpRequest } from 'node:http'
 import { createAutonomous, refuse, validator } from '../autonomous.js'
 import { createKit } from '../conformance/kit.js'
 
@@ -31,6 +31,12 @@ test('the validator says where and what, and accepts what matches', () => {
   for (const [value, path] of rows) assert.deepEqual(Object.keys(check(value)), [path], JSON.stringify(value))
 })
 
+test('a multiple is one whatever its double says, and an integer is exact', () => {
+  const rows = [[0.1, 0.3, true], [0.01, 19.99, true], [0.1, 0.35, false], [2, 9007199254740991, false],
+    [2, 9007199254740990, true], [3, -9, true], [1e-300, 0, true]]
+  for (const [n, v, ok] of rows) assert.equal(validator({ multipleOf: n })(v) === null, ok, `${v} of ${n}`)
+})
+
 test('a recursive schema is checked to the bottom', () => {
   const check = validator({ type: 'object', properties: { next: { $ref: '#' }, n: { type: 'integer' } } })
   assert.equal(check({ n: 1, next: { n: 2, next: {} } }), null)
@@ -38,7 +44,7 @@ test('a recursive schema is checked to the bottom', () => {
 })
 
 test('a schema that asserts what the validator cannot check is refused, not ignored', () => {
-  for (const s of [{ if: {} }, { type: 'text' }, { $ref: 'https://x.example/s' }, { $ref: '#/$defs/none' },
+  for (const s of [{ if: {} }, { multipleOf: 0 }, { type: 'text' }, { $ref: 'https://x.example/s' }, { $ref: '#/$defs/none' },
     { patternProperties: {}, additionalProperties: false }, { properties: { a: { contains: {} } } }]) {
     assert.throws(() => validator(s), TypeError, JSON.stringify(s))
   }
@@ -81,6 +87,62 @@ test('a result crosses as JSON, whatever the handler returned', async () => {
   }
   const app = createAutonomous({ name: 'x' }).tool('t', { description: 'd' }, () => cyclic)
   assert.equal((await app.answer({ op: 'call', tool: 't', ...agent })).error.type, 'tool-threw')
+})
+
+test('a refusal names only what its caller may see', async () => {
+  const app = createKit()
+  const known = async (request) => (await app.answer(request)).error.data.known
+  assert.deepEqual(await known({ op: 'call', tool: 'x', scopes: ['kit/danger'] }), ['kit_admin'])
+  assert.equal((await known({ op: 'call', tool: 'x', scopes: ['read'] })).includes('kit_set'), false)
+  assert.deepEqual(await known({ op: 'read', uri: 'x', scopes: ['read'] }), ['kit://note'])
+})
+
+test('a lease goes by what agents are told of a tool', async () => {
+  const app = createAutonomous({ name: 'x' })
+    .tool('peek', { description: 'd', annotations: { readOnlyHint: true } }, () => 1)
+    .tool('poke', { description: 'd', readOnly: true, annotations: { readOnlyHint: false } }, () => 1)
+  await app.answer({ op: 'lease', ...agent })
+  const eve = { actor: 'eve', scopes: ['read', 'write'] }
+  assert.deepEqual(await app.answer({ op: 'call', tool: 'peek', ...eve }), { ok: 1 })
+  assert.equal((await app.answer({ op: 'call', tool: 'poke', ...eve })).error.type, 'leased')
+})
+
+test('the time to collect an answer counts from the end of its call', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+  const turn = async () => { for (let i = 0; i < 10; i += 1) await Promise.resolve() }
+  let finish
+  const app = createAutonomous({ name: 'x' }).tool('slow', { description: 'd' }, () => new Promise((r) => { finish = r }))
+  const begin = async () => {
+    const answer = app.answer({ op: 'call', tool: 'slow', ...agent })
+    await turn()
+    t.mock.timers.tick(25)
+    return (await answer).pending
+  }
+  const poll = (id) => app.answer({ op: 'poll', id, ...agent })
+  const first = await begin()
+  t.mock.timers.tick(3_600_000)
+  const finishFirst = finish
+  const second = await begin() // sweeps what expired
+  assert.deepEqual(await poll(first), { pending: first }, 'an hour long and still running')
+  finishFirst('done')
+  await turn()
+  t.mock.timers.tick(9 * 60_000)
+  assert.deepEqual(await poll(first), { ok: 'done' })
+  finish('done')
+  await turn()
+  t.mock.timers.tick(10 * 60_000 + 1)
+  assert.equal((await poll(second)).error.type, 'unknown-pending')
+})
+
+test('calls that never end do not pile up', async () => {
+  const app = createAutonomous({ name: 'x', pendingAfterMs: 0 })
+    .tool('stuck', { description: 'd' }, () => new Promise(() => {}))
+  const call = () => app.answer({ op: 'call', tool: 'stuck', ...agent })
+  const first = (await call()).pending
+  let last
+  for (let i = 0; i < 10; i += 1) last = (await Promise.all(Array.from({ length: 100 }, call))).at(-1).pending
+  assert.equal((await app.answer({ op: 'poll', id: first, ...agent })).error.type, 'unknown-pending')
+  assert.deepEqual(await app.answer({ op: 'poll', id: last, ...agent }), { pending: last })
 })
 
 test('scopes that are not a list of names are refused, never read as a grant', async () => {
@@ -151,7 +213,10 @@ test('a blank or missing token never opens an endpoint', () => {
     assert.throws(() => app.handler({ token }), TypeError)
     assert.throws(() => app.nodeHandler({ token }), TypeError)
   }
-  assert.throws(() => app.handler(), TypeError)
+  for (const opts of [undefined, {}, { loopback: false }, { token: '', loopback: true }]) {
+    assert.throws(() => app.handler(opts), TypeError)
+    assert.throws(() => app.nodeHandler(opts), TypeError)
+  }
 })
 
 async function serving(listener, f) {
@@ -165,8 +230,8 @@ async function serving(listener, f) {
   }
 }
 
-test('without a token node serves this host only, and a proxied caller is not this host', async () => {
-  await serving(createKit().nodeHandler(), async (url) => {
+test('an endpoint asked to serves its own host without a token, and a proxied caller is not its host', async () => {
+  await serving(createKit().nodeHandler({ loopback: true }), async (url) => {
     const status = async (headers) =>
       (await fetch(url, { method: 'POST', headers: { ...JSON_TYPE, ...headers }, body: '{"op":"ping"}' })).status
     assert.equal(await status({}), 200)
@@ -178,17 +243,59 @@ test('without a token node serves this host only, and a proxied caller is not th
 test('a body Express has parsed already is answered, and one too large is refused', async () => {
   const handle = createKit().nodeHandler({ token: 's3cret' })
   const headers = { ...JSON_TYPE, authorization: 'Bearer s3cret' }
-  const parsed = (body) => (req, res) => { req.body = body; req.resume(); handle(req, res) }
+  const parsed = (body) => (req, res) => { req.resume().on('end', () => { req.body = body; handle(req, res) }) }
   for (const body of [{ op: 'ping' }, '{"op":"ping"}', Buffer.from('{"op":"ping"}')]) {
     await serving(parsed(body), async (url) => {
       const reply = await fetch(url, { method: 'POST', headers, body: '{}' })
       assert.equal((await reply.json()).ok.pong, true)
     })
   }
+  for (const [body, type] of [[[1], 'bad-request'], [null, 'bad-request'], [7, 'bad-request'], [{}, 'unknown-op']]) {
+    await serving(parsed(body), async (url) => {
+      const reply = await fetch(url, { method: 'POST', headers, body: '{"op":"ping"}' })
+      assert.equal((await reply.json()).error.type, type, JSON.stringify(body))
+    })
+  }
+  const untouched = (req, res) => { req.body = {}; handle(req, res) } // Express 4, no parser matched
+  await serving(untouched, async (url) => {
+    const reply = await fetch(url, { method: 'POST', headers, body: '{"op":"ping"}' })
+    assert.equal((await reply.json()).ok.pong, true)
+  })
   await serving(handle, async (url) => {
     const reply = await fetch(url, { method: 'POST', headers, body: 'x'.repeat(4 * 1024 * 1024 + 1) })
     assert.equal(reply.status, 413)
   })
+})
+
+test('a peer that goes away in the middle of its body is not an unhandled rejection', async () => {
+  const unhandled = []
+  const note = (e) => unhandled.push(e)
+  process.on('unhandledRejection', note)
+  try {
+    const app = createKit()
+    let settled
+    const handle = app.nodeHandler({ loopback: true })
+    await serving((req, res) => { settled = handle(req, res) }, async (url) => {
+      const req = httpRequest(url, { method: 'POST', headers: { ...JSON_TYPE, 'content-length': 100 } })
+      req.on('error', () => {})
+      req.write('{"op":')
+      await soon(50)
+      req.destroy()
+      await soon(50)
+      await settled
+      const reply = await fetch(url, { method: 'POST', headers: JSON_TYPE, body: '{"op":"ping"}' })
+      assert.equal((await reply.json()).ok.pong, true, 'and the endpoint lives on')
+    })
+    const broken = new ReadableStream({ pull(c) { c.error(new Error('gone')) } })
+    const reply = await app.handler({ token: 't' })(new Request('http://x/', {
+      method: 'POST', headers: { ...JSON_TYPE, authorization: 'Bearer t' }, body: broken, duplex: 'half',
+    }))
+    assert.equal(reply.status, 400)
+    await soon()
+    assert.deepEqual(unhandled, [])
+  } finally {
+    process.off('unhandledRejection', note)
+  }
 })
 
 /** A socket the test plays the bridge on. */
@@ -229,6 +336,22 @@ test('a connection says hello, answers requests and dials again under its id', a
   await soon(20)
   assert.equal(FakeSocket.all.length, 2)
   assert.deepEqual(seen, ['connecting', 'open', 'reconnecting', 'connecting', 'stopped'])
+})
+
+test('an answer no frame can hold is refused, and a socket that went away harms nothing', async () => {
+  FakeSocket.all = []
+  const app = createAutonomous({ name: 'x' }).tool('big', { description: 'd', readOnly: true }, () => 'x'.repeat(5e6))
+  const link = app.connect({ url: 'ws://b/', token: 't', WebSocket: FakeSocket })
+  const [ws] = FakeSocket.all
+  ws.onopen()
+  ws.hear({ 'ws/type': 'request', id: 1, request: { op: 'call', tool: 'big' } })
+  await soon()
+  assert.equal(ws.sent[1].id, 1)
+  assert.equal(ws.sent[1].answer.error.type, 'tool-threw')
+  ws.send = () => { throw new Error('closed') }
+  ws.hear({ 'ws/type': 'request', id: 2, request: { op: 'ping' } })
+  await soon() // node fails the test on an unhandled rejection
+  link.stop()
 })
 
 test('a refusal dialing again would only repeat ends the connection', async () => {

@@ -10,7 +10,8 @@
             [autonomous.runtime.registry :as registry]
             [autonomous.runtime.rpc :as rpc]
             [clojure.string :as str]
-            [clojure.test :refer [deftest is testing]]))
+            [clojure.test :refer [deftest is testing]]
+            [clojure.walk :as walk]))
 
 (defn- reference
   "A `send` to a fresh reference runtime holding the kit."
@@ -46,13 +47,36 @@
            [{"$lacks" [{"n" 1}]} [{"n" 2}] true]
            [{"$lacks" [{"n" 1}]} [{"n" 1}] false]
            [{"$lacks" [{"n" 1}]} nil false]
+           [{"$type" "tool-name"} "kit_echo" true]
+           [{"$type" "tool-name"} "kit.echo" false]
+           [{"$all" [{"a" 1} {"b" {"$type" "any"}}]} {"a" 1 "b" 2} true]
+           [{"$all" [{"a" 1} {"b" {"$type" "any"}}]} {"a" 1} false]
+           [{"$all" []} 1 true]
+           [{"$each" {"n" {"$type" "integer"}}} [{"n" 1} {"n" 2}] true]
+           [{"$each" {"n" {"$type" "integer"}}} [{"n" 1} {"n" "2"}] false]
+           [{"$each" {}} [] true]
+           [{"$each" {}} {} false]
+           [{"$distinct" "n"} [{"n" 1} {"n" 2}] true]
+           [{"$distinct" "n"} [{"n" 1} {"n" 1}] false]
+           [{"$distinct" "n"} [{"n" 1} {}] false]
+           [{"$distinct" "n"} [] true]
+           [{"$nowhere" "x"} {"a" ["b" {"c" nil}] "n" 1} true]
+           [{"$nowhere" "x"} {"a" [{"c" "axb"}]} false]
+           [{"$nowhere" "x"} {"a" [{"ax" 1}]} false]
+           [{"$nowhere" "\n"} "a\nb" false]
+           [{"$until" 1000} 0 true]
+           [{"$until" 1000} 99999999999999 false]
+           [{"$until" 1000} "0" false]
            [{"$get" "id"} "p1" true]
            [{"$get" "id"} "p2" false]]]
     (is (= holds? (matches? p v)) (pr-str p v))))
 
 (deftest a-mismatch-says-where
   (is (= {:path ["ok" "n" 1] :expected 2 :actual 3}
-         (conformance/problem {} {"ok" {"n" [1 2]}} {"ok" {"n" [1 3]}}))))
+         (conformance/problem {} {"ok" {"n" [1 2]}} {"ok" {"n" [1 3]}})))
+  (testing "inside an operator too"
+    (is (= {:path ["n" 1 "a"] :expected 1 :actual 2}
+           (conformance/problem {} {"n" {"$all" [{"$each" {"a" 1}}]}} {"n" [{"a" 1} {"a" 2}]})))))
 
 (deftest every-case-belongs-to-a-level-and-has-an-id-of-its-own
   (let [{:strs [levels cases]} (conformance/load-json "conformance.json")
@@ -73,10 +97,14 @@
     (is (conformance/conformant? report))))
 
 (deftest the-clojure-kit-declares-what-kit-json-describes
-  (let [listed   (fn [rows] (into {} (map (fn [t] [(get t "name") (select-keys t ["description" "input-schema" "scopes"])])) rows))
-        manifest (get ((reference) {"op" "manifest" "scopes" ["admin"]}) "ok")]
-    (is (= (listed (get (conformance/load-json "kit.json") "tools"))
-           (listed (get manifest "tools"))))))
+  (let [listed   (fn [k rows] (into {} (map (fn [t] [(get t k) (select-keys t ["description" "input-schema" "scopes" "name" "mime"])])) rows))
+        kit      (conformance/load-json "kit.json")
+        manifest (get ((reference) {"op" "manifest" "scopes" ["admin"]}) "ok")
+        hints    (fn [rows] (into {} (map (juxt #(get % "name") #(get-in % ["annotations" "readOnlyHint"]))) rows))]
+    (is (= (listed "name" (get kit "tools")) (listed "name" (get manifest "tools"))))
+    (is (= (hints (get kit "tools")) (hints (get manifest "tools"))))
+    (is (= (listed "uri" (map #(dissoc % "scopes") (get kit "resources")))
+           (listed "uri" (map #(dissoc % "scopes") (get manifest "resources")))))))
 
 (defn- unsupported [op] {"error" {"type" "unknown-op" "message" (str "unknown op " op)}})
 
@@ -124,12 +152,82 @@
    ["lets anyone collect"
     (fn [send r] (if (= "poll" (get r "op")) (send (assoc r "actor" "ada")) (send r)))]
    ["knows every op"
-    (fn [send r] (let [a (send r)] (if (= "unknown-op" (get-in a ["error" "type"])) {"ok" nil} a)))]])
+    (fn [send r] (let [a (send r)] (if (= "unknown-op" (get-in a ["error" "type"])) {"ok" nil} a)))]
+   ["does not say when its manifest changed"
+    (fn [send r] (cond-> (send r) (= "ping" (get r "op")) (update "ok" dissoc "version")))]
+   ["lists a tool twice"
+    (fn [send r] (let [a (send r)] (cond-> a (get-in a ["ok" "tools"]) (update-in ["ok" "tools"] #(conj (vec %) (first %))))))]
+   ["names a tool so that no agent can call it"
+    (fn [send r] (let [a (send r)] (cond-> a (get-in a ["ok" "tools"]) (update-in ["ok" "tools"] conj {"name" "kit echo" "description" "" "input-schema" {"type" "object"}}))))]
+   ["refuses null for args"
+    (fn [send r] (if (and (contains? r "args") (nil? (get r "args"))) {"error" {"type" "invalid-args" "message" "null"}} (send r)))]
+   ["names in a refusal what the manifest hides"
+    (fn [send r] (let [a (send r)]
+                   (cond-> a (= "unknown-tool" (get-in a ["error" "type"])) (assoc-in ["error" "data"] {"known" ["kit_admin"]}))))]
+   ["checks the arguments before the scopes"
+    (fn [send r] (if (and (= "kit_set" (get r "tool")) (= {} (get r "args")))
+                   (send (assoc r "scopes" ["admin"] "actor" "ada"))
+                   (send r)))]
+   ["runs the tool before it checks the arguments"
+    (fn [send r] (let [a (send r)]
+                   (when (and (= "kit_count" (get r "tool")) (get a "error")) (send (assoc r "args" {"by" 1})))
+                   a))]
+   ["answers a stack trace"
+    (fn [send r] (let [a (send r)] (cond-> a (= "tool-threw" (get-in a ["error" "type"])) (update-in ["error" "message"] str "\n  at kit.js:1"))))]
+   ["ignores the scopes of a resource"
+    (fn [send r] (send (cond-> r (= "read" (get r "op")) (assoc "scopes" ["admin"]))))]
+   ["journals what a call was given"
+    (fn [send r] (let [a (send r)]
+                   (cond-> a (= "journal" (get r "op"))
+                           (update-in ["ok" "entries"] (partial mapv #(assoc % "summary" "text=kit-secret-7c1"))))))]
+   ["answers the newest entries first"
+    (fn [send r] (let [a (send r)] (cond-> a (get-in a ["ok" "entries"]) (update-in ["ok" "entries"] (comp vec rseq vec)))))]
+   ["skips what a slow reader missed"
+    (fn [send r] (if (and (= "journal" (get r "op")) (get r "since") (get r "limit"))
+                   (update-in (send (dissoc r "limit")) ["ok" "entries"] #(vec (take-last (get r "limit") %)))
+                   (send r)))]
+   ["shows the journal to anyone"
+    (fn [send r] (send (cond-> r (= "journal" (get r "op")) (assoc "scopes" ["read"]))))]
+   ["does not journal the end of a call"
+    (fn [send r] (let [a (send r)]
+                   (cond-> a (get-in a ["ok" "entries"])
+                           (update-in ["ok" "entries"] (partial filterv #(not= "autonomous/settled" (get % "kind")))))))]
+   ["grants a lease for a day"
+    (fn [send r] (let [a (send r)] (cond-> a (and (= "lease" (get r "op")) (get a "ok")) (update-in ["ok" "until"] + 86400000))))]
+   ["lets anyone end a lease"
+    (fn [send r] (send (cond-> r (= "release" (get r "op")) (assoc "actor" "ada"))))]
+   ["holds up only tools that need write"
+    (fn [send r] (let [a (send r)]
+                   (if (and (= "leased" (get-in a ["error" "type"])) (= "kit_count" (get r "tool"))) {"ok" {"count" 1}} a)))]
+   ["holds up a read-only tool with a scope of its own"
+    (let [held (atom false)]
+      (fn [send r]
+        (case (get r "op") "lease" (reset! held true) "release" (reset! held false) nil)
+        (if (and @held (= "kit_admin" (get r "tool"))) {"error" {"type" "leased" "message" "held"}} (send r))))]
+   ["does not journal the lease"
+    (fn [send r] (let [a (send r)]
+                   (cond-> a (get-in a ["ok" "entries"])
+                           (update-in ["ok" "entries"] (partial filterv #(not (#{"autonomous/lease" "autonomous/release"} (get % "kind"))))))))]])
+
+(def ^:private impatient-suite
+  "The suite, waiting one second at most: a mutant that never does what a
+   step waits for should not take five."
+  (walk/postwalk #(cond-> % (and (map? %) (contains? % "within-ms")) (assoc "within-ms" 1000))
+                 (conformance/load-json "conformance.json")))
 
 (deftest a-careless-runtime-is-not-conformant
+  (is (conformance/conformant? (conformance/run-suite (reference) {:suite impatient-suite})) "and a careful one is")
   (doseq [[what mutate] mutants]
     (let [send (reference)]
-      (is (not (conformance/conformant? (conformance/run-suite #(mutate send %)))) what))))
+      (is (not (conformance/conformant? (conformance/run-suite #(mutate send %) {:suite impatient-suite}))) what))))
+
+(deftest a-case-that-needs-a-level-the-runtime-lacks-is-left-out
+  (let [send   (reference)
+        report (conformance/run-suite #(if (= "poll" (get % "op")) (unsupported "poll") (send %)))
+        ids    (set (mapcat #(map :id (:cases %)) report))]
+    (is (contains? ids "journal/a-call-is-recorded"))
+    (is (not (contains? ids "journal/a-pending-call-is-settled")))
+    (is (conformance/conformant? report))))
 
 (deftest a-failure-is-reported-with-what-was-sent-and-found
   (let [send   (reference)
@@ -159,14 +257,21 @@
 
 (def ^:private bearer {"authorization" "Bearer s3cret"})
 
+(defn- left-out
+  "Ids of the HTTP cases that report `row` does not hold."
+  [row]
+  (reduce disj
+          (set (map #(get % "id") (get-in (conformance/load-json "conformance.json") ["http" "cases"])))
+          (map :id (:cases row))))
+
 (deftest the-ring-endpoint-is-conformant
   (let [row (judged (endpoint/handler {:token "s3cret"}) bearer)]
     (is (= :passed (:status row)) (str/join "\n" (conformance/report-lines [row])))
-    (is (= 7 (count (:cases row)))))
+    (is (= #{"http/own-host-only"} (left-out row))))
   (testing "one that serves its own host alone has no token to check"
-    (let [row (judged (endpoint/handler {}) {})]
+    (let [row (judged (endpoint/handler {:loopback? true}) {})]
       (is (= :passed (:status row)) (str/join "\n" (conformance/report-lines [row])))
-      (is (= 5 (count (:cases row)))))))
+      (is (= #{"http/token-required" "http/token-checked"} (left-out row))))))
 
 (deftest a-careless-endpoint-is-not
   (let [endpoint (endpoint/handler {:token "s3cret"})
@@ -175,6 +280,10 @@
             [["http/post-only" #(endpoint (assoc % :request-method :post :body "{\"op\":\"ping\"}"))]
              ["http/no-browser" #(endpoint (update % :headers dissoc "origin"))]
              ["http/json-only" #(endpoint (update % :headers assoc "content-type" "application/json"))]
+             ["http/json-with-a-charset" #(if (= "application/json" (get-in % [:headers "content-type"]))
+                                            (endpoint %)
+                                            (assoc (endpoint (update % :headers dissoc "content-type")) :status 415))]
+             ["http/one-request" #(endpoint (update % :body (fn [b] (first (str/split (str b) #" (?=\{)")))))]
              ["http/token-required" #(endpoint (update % :headers (partial merge good)))]
              ["http/token-checked" #(endpoint (update % :headers merge (select-keys good ["authorization"])))]
              ["http/not-json" #(let [r (endpoint %)] (cond-> r (= 400 (:status r)) (assoc :status 200)))]

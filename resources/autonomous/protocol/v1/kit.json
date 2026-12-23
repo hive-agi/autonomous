@@ -10,6 +10,7 @@
     {
       "name": "kit_echo",
       "description": "Answer the text it is given",
+      "annotations": {"readOnlyHint": true},
       "scopes": ["read"],
       "input-schema": {
         "type": "object",
@@ -24,6 +25,7 @@
     {
       "name": "kit_add",
       "description": "Add two integers",
+      "annotations": {"readOnlyHint": true},
       "scopes": ["read"],
       "input-schema": {
         "type": "object",
@@ -38,6 +40,7 @@
     {
       "name": "kit_whoami",
       "description": "Say who is calling",
+      "annotations": {"readOnlyHint": true},
       "scopes": ["read"],
       "input-schema": {"type": "object", "properties": {}},
       "does": "Answers {\"actor\": the actor of the grant the handler is given}."
@@ -45,6 +48,7 @@
     {
       "name": "kit_set",
       "description": "Replace the note",
+      "annotations": {"readOnlyHint": false},
       "scopes": ["write"],
       "input-schema": {
         "type": "object",
@@ -54,8 +58,21 @@
       "does": "Stores value as the note, then answers {\"value\": value}. The note starts as an empty string."
     },
     {
+      "name": "kit_count",
+      "description": "Count up",
+      "annotations": {"readOnlyHint": false},
+      "scopes": ["read"],
+      "input-schema": {
+        "type": "object",
+        "properties": {"by": {"type": "integer", "minimum": 0}},
+        "required": ["by"]
+      },
+      "does": "Adds by to a counter that starts at 0, then answers {\"count\": the counter}. It changes something, yet scope read is enough."
+    },
+    {
       "name": "kit_refuse",
       "description": "Refuse with a reason of the app's own",
+      "annotations": {"readOnlyHint": true},
       "scopes": ["read"],
       "input-schema": {"type": "object", "properties": {}},
       "does": "Refuses with type \"kit/closed\", message \"the shop is closed\" and data {\"opens\": 9}."
@@ -63,6 +80,7 @@
     {
       "name": "kit_fail",
       "description": "Break",
+      "annotations": {"readOnlyHint": true},
       "scopes": ["read"],
       "input-schema": {"type": "object", "properties": {}},
       "does": "Throws (or panics, or fails) with the message \"kit failure\". It does not build a refusal itself."
@@ -70,6 +88,7 @@
     {
       "name": "kit_slow",
       "description": "Finish a moment later",
+      "annotations": {"readOnlyHint": true},
       "scopes": ["read"],
       "input-schema": {"type": "object", "properties": {}},
       "does": "Finishes asynchronously about 200 ms after the call with {\"done\": true}."
@@ -77,6 +96,7 @@
     {
       "name": "kit_admin",
       "description": "Needs a scope of the app's own",
+      "annotations": {"readOnlyHint": true},
       "scopes": ["kit/danger"],
       "input-schema": {"type": "object", "properties": {}},
       "does": "Answers {\"did\": true}."
@@ -90,6 +110,14 @@
       "mime": "application/json",
       "scopes": ["read"],
       "does": "Reads as {\"value\": the note}."
+    },
+    {
+      "uri": "kit://safe",
+      "name": "safe",
+      "description": "Needs a scope of the app's own",
+      "mime": "application/json",
+      "scopes": ["kit/danger"],
+      "does": "Reads as {\"open\": false}."
     }
   ]
 }
