@@ -10,7 +10,9 @@
             [propolis.mcp.results :as results]))
 
 (def supported-versions
-  "Newest first. A client asking for another version gets the newest."
+  "The MCP revisions this server speaks, newest first: a choice, not every
+   revision propolis models. A client asking for another version gets the
+   newest."
   ["2025-06-18" "2025-03-26" "2024-11-05"])
 
 (defn negotiate

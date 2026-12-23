@@ -3,7 +3,14 @@
    the per-variant CallToolResults, and the server's response steps."
   (:require [autonomous.mcp.protocol :as p]
             [autonomous.mcp.server :as server]
-            [clojure.test :refer [deftest is testing]]))
+            [clojure.test :refer [deftest is testing]]
+            [propolis.mcp.revisions :as revisions]))
+
+(deftest every-supported-version-is-a-revision-with-a-handshake
+  (is (seq p/supported-versions))
+  (doseq [version p/supported-versions]
+    (is (contains? revisions/revisions version) version)
+    (is (revisions/feature? version :initialize) version)))
 
 (deftest requests-need-version-two-and-a-string-method
   (is (p/request? {:jsonrpc "2.0" :method "ping" :id 1}))
