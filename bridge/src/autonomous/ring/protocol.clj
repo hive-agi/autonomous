@@ -55,8 +55,11 @@
         end      (or (str/index-of declared ";") (count declared))]
     (= "application/json" (str/lower-case (str/trim (subs declared 0 end))))))
 
-(defn- same-token? [expected presented]
-  (answer/ok? (auth/authenticate [(auth/token-entry expected "bridge" [:read])] presented)))
+(defn- bears?
+  "Promote: does `request` bear `token`?"
+  [token request]
+  (answer/ok? (auth/authenticate [(auth/token-entry token "bridge" [:read])]
+                                 (auth/bearer (header request "authorization")))))
 
 (defn- local-caller?
   "Promote: true when `request` comes from this host itself: a loopback
@@ -66,28 +69,29 @@
                 (not (header request "x-forwarded-for"))
                 (not (header request "forwarded")))))
 
+(def ^:private admission
+  "What a request must be to come from the bridge, in the order it is
+   checked: [holds? status type message headers], holds? a function of the
+   endpoint's token (nil: it has none) and the request."
+  [[(fn [_ request] (= :post (:request-method request)))
+    405 :bad-request "POST a Request as JSON" {"Allow" "POST"}]
+   [(fn [_ request] (nil? (header request "origin")))
+    403 :auth/forbidden "a browser may not call this endpoint"]
+   [(fn [_ request] (json-type? request))
+    415 :bad-request "the content type must be application/json"]
+   [(fn [token request] (or (nil? token) (bears? token request)))
+    401 :auth/unauthorized "a valid bearer token is required" {"WWW-Authenticate" "Bearer"}]
+   [(fn [token request] (or (some? token) (local-caller? request)))
+    403 :auth/forbidden "this endpoint serves its own host alone"]])
+
 (defn- caller-refusal
-  "Promote: the Ring response refusing `request`, or nil when it comes from
-   the bridge: a POST of JSON, from no browser, bearing `token` (or from
-   this host when there is none)."
+  "Promote: the Ring response refusing `request` for the first thing it must
+   be and is not, or nil when it comes from the bridge."
   [token request]
-  (let [refused (fn [status type message & [headers]]
-                  (response status (answer/refusal type message) headers))]
-    (cond
-      (not= :post (:request-method request))
-      (refused 405 :bad-request "POST a Request as JSON" {"Allow" "POST"})
-
-      (header request "origin")
-      (refused 403 :auth/forbidden "a browser may not call this endpoint")
-
-      (not (json-type? request))
-      (refused 415 :bad-request "the content type must be application/json")
-
-      (and token (not (same-token? token (auth/bearer (header request "authorization")))))
-      (refused 401 :auth/unauthorized "a valid bearer token is required" {"WWW-Authenticate" "Bearer"})
-
-      (and (nil? token) (not (local-caller? request)))
-      (refused 403 :auth/forbidden "this endpoint serves its own host alone"))))
+  (some (fn [[holds? status type message headers]]
+          (when-not (holds? token request)
+            (response status (answer/refusal type message) headers)))
+        admission))
 
 (defn- stream-text
   "Collect: the UTF-8 text of `body` (a stream, a file, bytes), or nil past
@@ -115,16 +119,27 @@
     (registry/with-instance instance #(rpc/rpc-json req))
     (rpc/rpc-json req)))
 
+(defn- body-refusal
+  "Promote: the Ring response refusing a body: JSON text `text` (nil: too
+   much of it) that did not read as `data`; nil when it did."
+  [text data]
+  (cond
+    (nil? text)            (response 413 (answer/refusal :bad-request "the request body is too large"))
+    (answer/refused? data) (response 400 (answer/refusal :bad-request "the body must be one JSON value"))))
+
+(defn- respond-to
+  "Boundary: the Ring response to `request`, which the bridge sent."
+  [instance request]
+  (let [text (body-text request)
+        data (some-> text json/read-one)]
+    (or (body-refusal text data)
+        (response 200 (answer-json instance (:ok data))))))
+
 (defn- serve
   "Boundary: the Ring response to `request`."
   [instance token request]
   (or (caller-refusal token request)
-      (let [text (body-text request)
-            data (when text (json/read-one text))]
-        (cond
-          (nil? text)            (response 413 (answer/refusal :bad-request "the request body is too large"))
-          (answer/refused? data) (response 400 (answer/refusal :bad-request "the body must be one JSON value"))
-          :else                  (response 200 (answer-json instance (:ok data)))))))
+      (respond-to instance request)))
 
 (defn- checked-opts
   "Promote: `opts`, or a throw when they name neither a token nor

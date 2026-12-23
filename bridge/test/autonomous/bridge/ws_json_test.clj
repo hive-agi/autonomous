@@ -5,8 +5,10 @@
   (:require [autonomous.bridge.auth :as auth]
             [autonomous.bridge.port :as port]
             [autonomous.bridge.ws :as ws]
+            [autonomous.bridge.ws.codec :as codec]
             [autonomous.conformance :as conformance]
             [autonomous.conformance.kit :as kit]
+            [autonomous.conformance.report :as report]
             [autonomous.domain.wire :as wire]
             [autonomous.mcp.json :as json]
             [autonomous.runtime.registry :as registry]
@@ -34,7 +36,7 @@
         say!   (fn [text] (ws/on-text! opts @link text))
         send!  (fn [text]
                  (swap! sent conj text)
-                 (when (= :json (ws/codec-of text))
+                 (when (= codec/json (codec/codec-of text))
                    (let [f (json/read-data text)]
                      (when (= "request" (get f "ws/type"))
                        (future (say! (json/write {"ws/type" "response" "id" (get f "id")
@@ -49,9 +51,10 @@
   (ws/channel {:target/kind :ws :target/id "kit" :timeout-ms 3000} hubs))
 
 (deftest a-frame-shows-its-codec
-  (doseq [[text codec] [["{\"ws/type\":\"hello\"}" :json] ["  {\n \"a\": 1}" :json] ["{:ws/type :hello}" :edn]
-                        ["{}" :edn] ["" :edn] ["[1]" :edn] ["#=(+ 1 1)" :edn]]]
-    (is (= codec (ws/codec-of text)) (pr-str text))))
+  (doseq [[text expected] [["{\"ws/type\":\"hello\"}" codec/json] ["  {\n \"a\": 1}" codec/json]
+                           ["{:ws/type :hello}" codec/edn] ["{}" codec/edn] ["" codec/edn] ["[1]" codec/edn]
+                           ["#=(+ 1 1)" codec/edn]]]
+    (is (identical? expected (codec/codec-of text)) (pr-str text))))
 
 (deftest a-json-runtime-is-welcomed-and-asked-in-json
   (let [hubs (atom {})
@@ -70,7 +73,7 @@
         ch   (channel! hubs)]
     ((:say! (peer! hubs (kit-answer))) (hello))
     (let [report (conformance/run-suite (conformance/channel-send ch nil))]
-      (is (every? #{:passed} (map :status report)) (str/join "\n" (conformance/report-lines report))))))
+      (is (every? #{:passed} (map :status report)) (str/join "\n" (report/lines report))))))
 
 (deftest an-edn-runtime-still-hears-edn
   (let [hubs (atom {})

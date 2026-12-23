@@ -9,6 +9,8 @@
             [autonomous.bridge.port :as port]
             [autonomous.bridge.session :as s]
             [autonomous.bridge.ws :as ws]
+            [autonomous.bridge.ws.codec :as codec]
+            [autonomous.bridge.ws.hello :as hello]
             [autonomous.core :as a]
             [autonomous.domain.wire :as wire]
             [autonomous.ws :as rt]
@@ -38,24 +40,24 @@
 ;; Pure protocol
 
 (deftest frames-are-edn-maps-and-nothing-runs
-  (is (= {:ok {:ws/type :hello}} (ws/read-frame "{:ws/type :hello}")))
-  (is (= :ws/bad-frame (get-in (ws/read-frame "(System/exit 1)") [:error :type])))
-  (is (= :ws/bad-frame (get-in (ws/read-frame "#=(+ 1 2)") [:error :type])) "no read-eval")
-  (is (= :ws/bad-frame (get-in (ws/read-frame "{:type :hello}") [:error :type]))))
+  (is (= {:ok {:ws/type :hello}} (codec/read-frame "{:ws/type :hello}")))
+  (is (= :ws/bad-frame (get-in (codec/read-frame "(System/exit 1)") [:error :type])))
+  (is (= :ws/bad-frame (get-in (codec/read-frame "#=(+ 1 2)") [:error :type])) "no read-eval")
+  (is (= :ws/bad-frame (get-in (codec/read-frame "{:type :hello}") [:error :type]))))
 
 (deftest hello-needs-a-runtime-token
   (let [authn (ws/authenticator entries)
         fresh (constantly "fresh")]
     (is (= {:ok {:target "todo" :runtime {:runtime/id "tab-1" :runtime/kind :browser :runtime/label "tab"}}}
-           (ws/hello-grant authn {:ws/type :hello :token runtime-token :runtime/id "tab-1"
+           (hello/hello-grant authn {:ws/type :hello :token runtime-token :runtime/id "tab-1"
                                   :runtime/kind :browser :runtime/label "tab"} fresh)))
-    (is (= "fresh" (get-in (ws/hello-grant authn {:ws/type :hello :token runtime-token :runtime/id "bad id!"} fresh)
+    (is (= "fresh" (get-in (hello/hello-grant authn {:ws/type :hello :token runtime-token :runtime/id "bad id!"} fresh)
                            [:ok :runtime :runtime/id])))
     (testing "an agent token, even :admin, is not a runtime token"
-      (is (= :auth/unauthorized (get-in (ws/hello-grant authn {:ws/type :hello :token agent-token} fresh)
+      (is (= :auth/unauthorized (get-in (hello/hello-grant authn {:ws/type :hello :token agent-token} fresh)
                                         [:error :type]))))
-    (is (= :auth/unauthorized (get-in (ws/hello-grant authn {:ws/type :hello :token "aut_nope"} fresh) [:error :type])))
-    (is (= :ws/bad-frame (get-in (ws/hello-grant authn {:ws/type :response} fresh) [:error :type])))))
+    (is (= :auth/unauthorized (get-in (hello/hello-grant authn {:ws/type :hello :token "aut_nope"} fresh) [:error :type])))
+    (is (= :ws/bad-frame (get-in (hello/hello-grant authn {:ws/type :response} fresh) [:error :type])))))
 
 (deftest the-runtime-side-answers-only-through-rpc-str
   (is (= {:ok {:added "x" :by "a"}}
@@ -243,7 +245,7 @@
         (ws/on-text! lopts (:link r) (pr-str {:ws/type :hello :token "t"}))
         (is (= 4401 (first @(:closed r))))
         (is (= :refused (:ws/type (first @(:sent r)))))
-        (is (= :hello (:state @(:link r))))))
+        (is (= :closed (:state @(:link r))) "never joined, and heard no more")))
     (testing "an authenticate refusal typed :ws/unknown-target closes 4400, as a bad frame"
       (let [r     (fake-runtime! hubs)
             lopts (assoc (:lopts r) :authenticate
@@ -256,7 +258,7 @@
         (ws/on-text! lopts (:link r) (pr-str {:ws/type :hello :token "t"}))
         (is (= 4400 (first @(:closed r))))
         (is (= :refused (:ws/type (first @(:sent r)))))
-        (is (= :hello (:state @(:link r))) "never joined")))
+        (is (= :closed (:state @(:link r))) "never joined")))
     (testing "garbage before hello"
       (let [r (fake-runtime! hubs)]
         (ws/on-text! (:lopts r) (:link r) "(launch-missiles)")
