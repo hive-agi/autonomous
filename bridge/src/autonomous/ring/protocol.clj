@@ -36,7 +36,7 @@
   (* 4 1024 1024))
 
 (defn- response
-  "Promote: the Ring response carrying Answer `a` as JSON."
+  "L0 Promote: the Ring response carrying Answer `a` as JSON."
   ([status a] (response status a nil))
   ([status a headers]
    {:status  status
@@ -44,25 +44,25 @@
     :body    (json/write a)}))
 
 (defn- header
-  "Promote: the value of header `k` (lower case) of `request`, or nil."
+  "L0 Promote: the value of header `k` (lower case) of `request`, or nil."
   [request k]
   (some (fn [[n v]] (when (= k (str/lower-case (name n))) v)) (:headers request)))
 
 (defn- json-type?
-  "Promote: true when `request` declares a JSON body, parameters aside."
+  "L1 Promote: true when `request` declares a JSON body, parameters aside."
   [request]
   (let [declared (str (header request "content-type"))
         end      (or (str/index-of declared ";") (count declared))]
     (= "application/json" (str/lower-case (str/trim (subs declared 0 end))))))
 
 (defn- bears?
-  "Promote: does `request` bear `token`?"
+  "L1 Promote: does `request` bear `token`?"
   [token request]
   (answer/ok? (auth/authenticate [(auth/token-entry token "bridge" [:read])]
                                  (auth/bearer (header request "authorization")))))
 
 (defn- local-caller?
-  "Promote: true when `request` comes from this host itself: a loopback
+  "L1 Promote: true when `request` comes from this host itself: a loopback
    address, and no sign of a reverse proxy that relays someone else."
   [request]
   (boolean (and (ring/loopback-addrs (:remote-addr request))
@@ -85,7 +85,7 @@
     403 :auth/forbidden "this endpoint serves its own host alone"]])
 
 (defn- caller-refusal
-  "Promote: the Ring response refusing `request` for the first thing it must
+  "L2 Promote: the Ring response refusing `request` for the first thing it must
    be and is not, or nil when it comes from the bridge."
   [token request]
   (some (fn [[holds? status type message headers]]
@@ -94,7 +94,7 @@
         admission))
 
 (defn- stream-text
-  "Collect: the UTF-8 text of `body` (a stream, a file, bytes), or nil past
+  "L0 Collect: the UTF-8 text of `body` (a stream, a file, bytes), or nil past
    the size limit, read no further than one byte beyond it."
   [body]
   (with-open [in (io/input-stream body)]
@@ -102,7 +102,7 @@
       (when (<= (alength bytes) max-body-bytes) (String. bytes "UTF-8")))))
 
 (defn- body-text
-  "Collect: the text of the request body, or nil past the size limit. A body
+  "L1 Collect: the text of the request body, or nil past the size limit. A body
    that middleware above already parsed is written back."
   [request]
   (let [body (:body request)]
@@ -112,7 +112,7 @@
           :else                          (stream-text body))))
 
 (defn- answer-json
-  "Boundary: the Answer (JSON data) to Request data `req` from runtime state
+  "L3 Boundary: the Answer (JSON data) to Request data `req` from runtime state
    `instance`, or from this process's own when nil."
   [instance req]
   (if instance
@@ -120,7 +120,7 @@
     (rpc/rpc-json req)))
 
 (defn- body-refusal
-  "Promote: the Ring response refusing a body: JSON text `text` (nil: too
+  "L1 Promote: the Ring response refusing a body: JSON text `text` (nil: too
    much of it) that did not read as `data`; nil when it did."
   [text data]
   (cond
@@ -128,7 +128,7 @@
     (answer/refused? data) (response 400 (answer/refusal :bad-request "the body must be one JSON value"))))
 
 (defn- respond-to
-  "Boundary: the Ring response to `request`, which the bridge sent."
+  "L4 Boundary: the Ring response to `request`, which the bridge sent."
   [instance request]
   (let [text (body-text request)
         data (some-> text json/read-one)]
@@ -136,13 +136,13 @@
         (response 200 (answer-json instance (:ok data))))))
 
 (defn- serve
-  "Boundary: the Ring response to `request`."
+  "L4 Boundary: the Ring response to `request`."
   [instance token request]
   (or (caller-refusal token request)
       (respond-to instance request)))
 
 (defn- checked-opts
-  "Promote: `opts`, or a throw when they name neither a token nor
+  "L0 Promote: `opts`, or a throw when they name neither a token nor
    :loopback?. A :token given but blank throws too: an unset environment
    variable must not open the endpoint."
   [opts]

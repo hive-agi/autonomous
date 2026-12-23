@@ -60,9 +60,15 @@
 ;; is in the directory of its :hub under its :runtime/id, then :closed.
 ;; =============================================================================
 
-(defn- now-ms [] (System/currentTimeMillis))
+(defn- now-ms
+  "L0 Collect: this moment, in milliseconds since the Unix epoch."
+  []
+  (System/currentTimeMillis))
 
-(defn- fresh-id [] (str "ws-" (subs (str (random-uuid)) 0 8)))
+(defn- fresh-id
+  "L0 Collect: a runtime id for one that proposed none it may have."
+  []
+  (str "ws-" (subs (str (random-uuid)) 0 8)))
 
 (defn- step!
   "L3 Boundary: move `link` with `f` when it is in state `from`. True when it
