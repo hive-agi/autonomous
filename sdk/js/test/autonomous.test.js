@@ -367,6 +367,30 @@ test('a refusal dialing again would only repeat ends the connection', async () =
   }
 })
 
+test('a refusal is enough to dial again, whether a close follows or not', async () => {
+  FakeSocket.all = []
+  class Hanging extends FakeSocket {
+    close() { this.readyState = 2 } // the other side never ends the connection
+  }
+  const seen = []
+  const link = createKit().connect({
+    url: 'ws://b/', token: 't', WebSocket: Hanging, backoff: { baseMs: 1, maxMs: 1 }, onStatus: (s, info) => seen.push([s, info.reason]),
+  })
+  const [first] = FakeSocket.all
+  first.onopen()
+  first.hear({ 'ws/type': 'refused', error: { type: 'ws/bad-frame', message: 'not a frame' } })
+  await soon(20)
+  assert.equal(FakeSocket.all.length, 2)
+  assert.deepEqual(seen[1], ['reconnecting', 'not a frame'])
+  first.onclose({ code: 4400, reason: 'late' }) // of a socket nobody uses any more
+  await soon(20)
+  assert.equal(FakeSocket.all.length, 2)
+  link.stop()
+  FakeSocket.all[1].hear({ 'ws/type': 'refused', error: { type: 'ws/bad-frame', message: 'too late' } })
+  await soon(20)
+  assert.equal(FakeSocket.all.length, 2, 'stopped is stopped')
+})
+
 const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms) })
 const circular = () => { const c = {}; c.self = c; return c }
 const nested = (depth) => JSON.parse('['.repeat(depth) + ']'.repeat(depth))

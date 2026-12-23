@@ -26,6 +26,6 @@ bb test-sdk js         # one of them
    runtime; everything else is plumbing around it.
 2. Write a kit program that registers the tools of
    [`kit.json`](../resources/autonomous/protocol/v1/kit.json).
-   [`js/conformance/kit.js`](js/conformance/kit.js) does it in 65 lines.
+   [`js/conformance/kit.js`](js/conformance/kit.js) does it in fewer than 70 lines.
 3. Run `bb conformance` against it until it says `conformant`.
 4. Add it to `sdks` in `test/autonomous/e2e/sdk_runner.clj`, and CI keeps it so.

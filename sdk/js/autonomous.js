@@ -683,9 +683,11 @@ function connect(app, opts) {
       say('open', { target: frame.target, runtimeId: frame['runtime/id'] })
     },
     refused(ws, { error }) {
-      if (ws !== socket || !FATAL.has(error?.type)) return
-      ended = true
-      say('refused', error)
+      if (ended || ws !== socket) return
+      ended = FATAL.has(error?.type)
+      if (ended) say('refused', error)
+      else redial(ws, { reason: error?.message })
+      ws.close(1000)
     },
     async request(ws, { id, request }) {
       const text = responseFrame(id, await app.answer(request))
@@ -699,6 +701,16 @@ function connect(app, opts) {
     if (own(on, type)) await on[type](ws, frame)
   }
 
+  /** Dial for `ws` again: once, whether its close or a refusal says first that it is gone. */
+  function redial(ws, { code, reason }) {
+    if (ended || ws !== socket) return
+    socket = null
+    const inMs = redialDelay(attempt, opts.backoff)
+    attempt += 1
+    say('reconnecting', { code, reason, inMs, attempt })
+    timer = setTimeout(dial, inMs)
+  }
+
   function dial() {
     say('connecting', { url })
     const ws = new Socket(url)
@@ -708,13 +720,7 @@ function connect(app, opts) {
       onMessage(ws, event.data).catch(() => {}) // no JSON, or the socket went away and a close event follows
     }
     ws.onerror = () => {} // a close event always follows
-    ws.onclose = (event) => {
-      if (ended) return
-      const inMs = redialDelay(attempt, opts.backoff)
-      attempt += 1
-      say('reconnecting', { code: event.code, reason: event.reason, inMs, attempt })
-      timer = setTimeout(dial, inMs)
-    }
+    ws.onclose = (event) => redial(ws, event)
   }
 
   dial()
