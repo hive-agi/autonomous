@@ -75,9 +75,17 @@
        (= :notification (jsonrpc/classify msg))))
 
 (defn request?
-  "L1 Promote: true when `msg` is a JSON-RPC 2.0 message naming a method."
+  "L1 Promote: true when `msg` is a JSON-RPC 2.0 request: it has an id, and
+   propolis reads it as one."
   [msg]
-  (and (map? msg) (= "2.0" (:jsonrpc msg)) (string? (:method msg))))
+  (= :request (jsonrpc/classify msg)))
+
+(defn readable-id
+  "L1 Promote: the id to answer `msg` under: its own when that is a string
+   or a number, else nil, as JSON-RPC asks of an id that cannot be read."
+  [msg]
+  (let [id (when (map? msg) (:id msg))]
+    (when (or (string? id) (number? id)) id)))
 
 (defn ->mcp-tool
   "L1 Promote: MCP tool definition of a manifest tool entry."

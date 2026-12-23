@@ -29,10 +29,26 @@
 
 (deftest requests-need-version-two-and-a-string-method
   (is (p/request? {:jsonrpc "2.0" :method "ping" :id 1}))
-  (is (p/request? {:jsonrpc "2.0" :method "note"}))
-  (is (not (p/request? {:jsonrpc "1.0" :method "ping"})))
-  (is (not (p/request? {:jsonrpc "2.0" :method :ping})))
+  (is (not (p/request? {:jsonrpc "2.0" :method "note"})) "no id: a notification")
+  (is (not (p/request? {:jsonrpc "1.0" :method "ping" :id 1})))
+  (is (not (p/request? {:jsonrpc "2.0" :method :ping :id 1})))
   (is (not (p/request? "ping"))))
+
+(deftest a-message-that-is-no-json-rpc-is-refused-under-an-id-the-client-can-read
+  (let [answer (fn [msg] (:response (server/handle nil :s (merge {:jsonrpc "2.0" :id 1 :method "ping"} msg))))
+        refused (fn [id msg] (is (= [id -32600] ((juxt :id (comp :code :error)) (answer msg))) (pr-str msg)))]
+    (is (= {:jsonrpc "2.0" :id 1 :result {}} (answer {})))
+    (is (= "a" (:id (answer {:id "a"}))))
+    (testing "a malformed id is answered with a null id"
+      (doseq [id [nil true [1] {:a 1}]] (refused nil {:id id})))
+    (testing "a reserved method name, params that are no object or array, another version"
+      (refused 1 {:method "rpc.ping"})
+      (refused 1 {:params "x"})
+      (refused 1 {:params nil})
+      (refused 1 {:jsonrpc "1.0"}))
+    (testing "a notification nobody handles gets no answer"
+      (is (= {:response nil :session :s}
+             (server/handle nil :s {:jsonrpc "2.0" :method "notifications/initialized"}))))))
 
 (deftest refusal-errors-are-invalid-params-with-the-refusal-message
   (is (= {:jsonrpc "2.0" :id 3 :error {:code -32602 :message "no" :data {:k 1}}}

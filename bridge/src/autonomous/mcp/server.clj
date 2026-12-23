@@ -182,8 +182,8 @@
    Never throws: an internal failure becomes a JSON-RPC internal error."
   [srv session msg]
   (cond
-    (and (not (p/request? msg)) (not (and (not (contains? msg :id)) (p/notification? msg))))
-    (respond session (p/error (:id msg) :invalid-request "not a JSON-RPC 2.0 request"))
+    (not (or (p/request? msg) (p/notification? msg)))
+    (respond session (p/error (p/readable-id msg) :invalid-request "not a JSON-RPC 2.0 request"))
 
     (unhandled-notification? msg) (respond session nil)
 
