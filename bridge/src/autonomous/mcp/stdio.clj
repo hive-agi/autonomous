@@ -53,7 +53,7 @@
            (when-not (str/blank? line)
              (let [msg (try (json/read-json line) (catch Exception _not-json ::unparseable))]
                (if (= ::unparseable msg)
-                 (write! (p/error nil :parse "parse error: one JSON-RPC message per line"))
+                 (write! (p/error nil :jsonrpc/parse-error "parse error: one JSON-RPC message per line"))
                  (let [{:keys [response] next-session :session} (server/handle srv @session msg)]
                    (reset! session next-session)
                    (when response (write! response))))))

@@ -50,6 +50,15 @@
       (is (= {:response nil :session :s}
              (server/handle nil :s {:jsonrpc "2.0" :method "notifications/initialized"}))))))
 
+(deftest errors-are-named-by-their-propolis-kind
+  (doseq [[kind code] {:jsonrpc/parse-error      -32700
+                       :jsonrpc/invalid-request  -32600
+                       :jsonrpc/method-not-found -32601
+                       :jsonrpc/invalid-params   -32602
+                       :jsonrpc/internal-error   -32603}]
+    (is (= {:jsonrpc "2.0" :id 1 :error {:code code :message "m"}} (p/error 1 kind "m")))
+    (is (= {:k 1} (get-in (p/error 1 kind "m" {:k 1}) [:error :data])))))
+
 (deftest refusal-errors-are-invalid-params-with-the-refusal-message
   (is (= {:jsonrpc "2.0" :id 3 :error {:code -32602 :message "no" :data {:k 1}}}
          (p/refusal-error 3 {:error {:type :x :message "no"}} {:k 1})))

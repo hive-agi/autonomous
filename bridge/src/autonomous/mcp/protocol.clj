@@ -22,39 +22,25 @@
   [requested]
   (revisions/negotiate supported-versions :initialize requested))
 
-(def error-codes
-  "The public legacy keywords mapped to propolis JSON-RPC error codes."
-  {:parse            (errors/code-of :jsonrpc/parse-error)
-   :invalid-request  (errors/code-of :jsonrpc/invalid-request)
-   :method-not-found (errors/code-of :jsonrpc/method-not-found)
-   :invalid-params   (errors/code-of :jsonrpc/invalid-params)
-   :internal         (errors/code-of :jsonrpc/internal-error)})
-
 (defn result
   "L1 Promote: the JSON-RPC success response to request `id`."
   [id r]
   (jsonrpc/result id r))
 
 (defn error
-  "L1 Promote: the JSON-RPC error response to request `id`; `code-key`
-   names an entry of error-codes, `data` is left out when nil."
-  ([id code-key message] (error id code-key message nil))
-  ([id code-key message data]
-   (let [kind (case code-key
-                :parse :jsonrpc/parse-error
-                :invalid-request :jsonrpc/invalid-request
-                :method-not-found :jsonrpc/method-not-found
-                :invalid-params :jsonrpc/invalid-params
-                :internal :jsonrpc/internal-error)
-         error-value (cond-> (errors/error kind {:message message})
-                       (some? data) (assoc :data data))]
-     (errors/->jsonrpc id error-value))))
+  "L1 Promote: the JSON-RPC error response to request `id`; `kind` is a
+   propolis error kind (:jsonrpc/invalid-params), `data` is left out when
+   nil."
+  ([id kind message] (error id kind message nil))
+  ([id kind message data]
+   (errors/->jsonrpc id (cond-> (errors/error kind {:message message})
+                          (some? data) (assoc :data data)))))
 
 (defn refusal-error
-  "L1 Promote: the JSON-RPC :invalid-params error carrying refusal `a`'s
+  "L1 Promote: the JSON-RPC invalid-params error carrying refusal `a`'s
    message and `data`."
   [id a data]
-  (error id :invalid-params (get-in a [:error :message]) data))
+  (error id :jsonrpc/invalid-params (get-in a [:error :message]) data))
 
 (defn notification
   "L1 Promote: a JSON-RPC notification of `method`, `params` left out when

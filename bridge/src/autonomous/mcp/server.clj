@@ -162,7 +162,7 @@
 
 (defmethod handle-method :default [_ session msg]
   (respond session (when-not (p/notification? msg)
-                         (p/error (:id msg) :method-not-found (str "method not found: " (:method msg))))))
+                         (p/error (:id msg) :jsonrpc/method-not-found (str "method not found: " (:method msg))))))
 
 (defn- unhandled-notification?
   "L1 Promote: true for a notification no handle-method method claims; it
@@ -175,7 +175,7 @@
    internal error, none for a notification."
   [session msg e]
   (respond session (when (contains? msg :id)
-                     (p/error (:id msg) :internal (or (ex-message e) (str e))))))
+                     (p/error (:id msg) :jsonrpc/internal-error (or (ex-message e) (str e))))))
 
 (defn handle
   "L2 Pipeline: response (or nil) and next session for one parsed message.
@@ -183,7 +183,7 @@
   [srv session msg]
   (cond
     (not (or (p/request? msg) (p/notification? msg)))
-    (respond session (p/error (p/readable-id msg) :invalid-request "not a JSON-RPC 2.0 request"))
+    (respond session (p/error (p/readable-id msg) :jsonrpc/invalid-request "not a JSON-RPC 2.0 request"))
 
     (unhandled-notification? msg) (respond session nil)
 

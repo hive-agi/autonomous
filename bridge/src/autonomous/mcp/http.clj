@@ -86,7 +86,7 @@
                 (swap! state #(-> % (assoc-in [:sessions sid] session) (assoc-in [:touched sid] now))))]
     (cond
       (= ::unparseable msg)
-      (respond 400 (p/error nil :parse "body is not JSON"))
+      (respond 400 (p/error nil :jsonrpc/parse-error "body is not JSON"))
 
       (= "initialize" (:method msg))
       (let [sid ((:new-id cfg #(str (random-uuid))))
@@ -99,7 +99,7 @@
       (let [sid     (header req "mcp-session-id")
             session (get-in @state [:sessions sid])]
         (if (or (nil? session) (not (s/owned-by? session grant)))
-          (respond 404 (p/error (:id msg) :invalid-request "unknown session: initialize first"))
+          (respond 404 (p/error (p/readable-id msg) :jsonrpc/invalid-request "unknown session: initialize first"))
           (let [{:keys [response] next-session :session} (server/handle srv session msg)]
             (keep! sid next-session)
             (if response (respond 200 response) (respond 202 nil))))))))
