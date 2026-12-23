@@ -206,7 +206,8 @@
            (get-in js [:properties :tags]))
         "repeated field")
     (is (= {:type "object"
-            :additionalProperties {:oneOf [{:type "integer"} {:type "string" :pattern "^-?[0-9]+$"}]}}
+            :additionalProperties {:oneOf [{:type "integer" :minimum -9223372036854775808 :maximum 9223372036854775807}
+                                           {:type "string" :pattern "^-?[0-9]+$"}]}}
            (get-in js [:properties :stock]))
         "map field, 64-bit value accepts integer or decimal string")
     (is (= {:$ref "#/$defs/acme.widgets.v1.Widget"}
@@ -460,6 +461,29 @@
   (is (= {:type "integer" :minimum 0 :maximum 4294967295}
          (get-in (one-tool (small-image [(field "n" "TYPE_FIXED32")] [{:name "Do"}]))
                  [:json-schema :properties :n]))))
+
+(defn- one-field-tool
+  "The tool of a method whose request is one field `n` of proto `type`."
+  [type]
+  (one-tool (small-image [(field "n" type)] [{:name "Do"}])))
+
+(deftest a-64-bit-integer-may-be-a-number-over-its-whole-range
+  (doseq [[type low high] [["TYPE_UINT64" 0 18446744073709551615N]
+                           ["TYPE_INT64" -9223372036854775808 9223372036854775807]]
+          :let [tool    (one-field-tool type)
+                conform #(affordance/conform-args tool {:n %})]]
+    (testing type
+      (is (= {:type "integer" :minimum low :maximum high}
+             (get-in tool [:json-schema :properties :n :oneOf 0]))
+          "the schema shows the range")
+      (doseq [v [low high]]
+        (is (= {:ok {:n v}} (conform v)) "both ends are taken")
+        (is (= (str "{\"n\":" v "}")
+               (:body (pinv/connect-request "http://h" {} (:ok (conform v)))))
+            "every digit reaches the service"))
+      (doseq [v [(dec' low) (inc' high)]]
+        (is (str/includes? (pr-str (:error (conform v))) (str "from " low " to " high))
+            "the refusal says the range")))))
 
 (defn- layers
   "Messages M0 to M`n`, each holding the next one twice, the last a number."

@@ -65,14 +65,22 @@
 
 (def ^:private uint32 (ranged 0 4294967295))
 
-;; The text form comes first, so that decoding leaves text as the text it is.
-(def ^:private int64
-  (leaf {:oneOf [{:type "integer"} {:type "string" :pattern "^-?[0-9]+$"}]}
-        [:or [:re #"^-?[0-9]+$"] :int]))
+(defn- wide
+  "L1 Promote: the Shape of a 64-bit integer from `low` to `high`: a number,
+   or text matching `digits`. The text form comes first, so that decoding
+   leaves text as the text it is; :int stops at the host's long, integer?
+   does not."
+  [low high digits]
+  (leaf {:oneOf [{:type "integer" :minimum low :maximum high}
+                 {:type "string" :pattern digits}]}
+        [:or
+         [:re digits]
+         [:and 'integer? [:fn {:error/message (str "should be from " low " to " high)}
+                          #(<= low % high)]]]))
 
-(def ^:private uint64
-  (leaf {:oneOf [{:type "integer" :minimum 0} {:type "string" :pattern "^[0-9]+$"}]}
-        [:or [:re #"^[0-9]+$"] [:int {:min 0}]]))
+(def ^:private int64 (wide -9223372036854775808 9223372036854775807 "^-?[0-9]+$"))
+
+(def ^:private uint64 (wide 0 18446744073709551615N "^[0-9]+$"))
 
 (defn- any-message?
   "L1 Promote: true when `m` names its message type. Its keys are the
