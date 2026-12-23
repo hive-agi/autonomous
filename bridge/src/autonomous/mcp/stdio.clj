@@ -27,7 +27,7 @@
           (Thread/sleep (long watch-ms))
           (let [fp (server/tools-fingerprint srv @session-atom)]
             (when (and @seen (not= fp @seen))
-              (write! (p/notification "notifications/tools/list_changed" nil)))
+              (write! p/list-changed))
             (reset! seen fp))
           (catch Exception e (log "tool watcher:" (ex-message e))))))))
 

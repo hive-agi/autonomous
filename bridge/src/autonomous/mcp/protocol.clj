@@ -6,6 +6,7 @@
             [propolis.core.jsonrpc :as jsonrpc]
             [propolis.core.errors :as errors]
             [propolis.core.lifecycle :as lifecycle]
+            [propolis.mcp.methods :as methods]
             [propolis.mcp.revisions :as revisions]
             [propolis.mcp.results :as results]))
 
@@ -62,6 +63,10 @@
   (if params
     (jsonrpc/notification method params)
     (jsonrpc/notification method)))
+
+(def list-changed
+  "The notification telling a client to list the tools again."
+  (notification (methods/method-name :notifications/tools-list-changed) nil))
 
 (defn notification?
   "L1 Promote: true when `msg` is a JSON-RPC notification."

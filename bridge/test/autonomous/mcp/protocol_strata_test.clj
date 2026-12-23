@@ -1,9 +1,11 @@
 (ns autonomous.mcp.protocol-strata-test
   "Focused tests for the pure strata of MCP: JSON-RPC message predicates,
    the per-variant CallToolResults, and the server's response steps."
-  (:require [autonomous.mcp.protocol :as p]
+  (:require [autonomous.bridge.rpc :as rpc]
+            [autonomous.mcp.protocol :as p]
             [autonomous.mcp.server :as server]
             [clojure.test :refer [deftest is testing]]
+            [propolis.mcp.methods :as mcp-methods]
             [propolis.mcp.revisions :as revisions]))
 
 (deftest every-supported-version-is-a-revision-with-a-handshake
@@ -11,6 +13,19 @@
   (doseq [version p/supported-versions]
     (is (contains? revisions/revisions version) version)
     (is (revisions/feature? version :initialize) version)))
+
+(deftest list-changed-is-the-notification-the-client-side-reads
+  (is (= {:jsonrpc "2.0" :method "notifications/tools/list_changed"} p/list-changed))
+  (is (= "notifications/tools/list_changed" rpc/list-changed))
+  (is (rpc/list-changed? p/list-changed)))
+
+(deftest methods-served-and-sent-are-server-methods-of-every-supported-version
+  (let [served (remove #{:default} (keys (methods server/handle-method)))
+        sent   (map :method [(rpc/initialize-msg 1) (rpc/initialized-msg) (rpc/list-msg 1)
+                             (rpc/call-msg 1 "t" {}) (rpc/read-msg 1 "u")])]
+    (is (seq served))
+    (doseq [version p/supported-versions, method (concat served sent)]
+      (is (contains? (mcp-methods/served-by version :server) method) (str method " in " version)))))
 
 (deftest requests-need-version-two-and-a-string-method
   (is (p/request? {:jsonrpc "2.0" :method "ping" :id 1}))
