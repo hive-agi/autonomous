@@ -627,7 +627,7 @@ const tooLong = (bytes) => refusal('tool-threw',
   `the answer has ${bytes} bytes, more than the ${MAX_FRAME_BYTES} a frame may hold: ask for less`)
 
 function responseFrame(id, answer) {
-  const frame = (text) => `{"ws/type":"response","id":${JSON.stringify(id)},"answer":${text}}`
+  const frame = (text) => `{"ws/type":"response","id":${JSON.stringify(id ?? null)},"answer":${text}}`
   const text = frame(encoded(answer))
   const bytes = bytesOf(text).byteLength
   return bytes <= MAX_FRAME_BYTES ? text : frame(encoded(tooLong(bytes)))
@@ -676,25 +676,27 @@ function connect(app, opts) {
     try { onStatus(s, detail) } catch { /* an observer must not break the link */ }
   }
 
-  async function onFrame(ws, frame) {
-    switch (frame?.['ws/type']) {
-      case 'welcome':
-        attempt = 0
-        return say('open', { target: frame.target, runtimeId: frame['runtime/id'] })
-      case 'refused':
-        if (ws === socket && FATAL.has(frame.error?.type)) {
-          ended = true
-          say('refused', frame.error)
-        }
-        return undefined
-      case 'request': {
-        const text = responseFrame(frame.id, await app.answer(frame.request))
-        if (ws.readyState === 1) ws.send(text)
-        return undefined
-      }
-      default: // a frame of a later protocol: not for us
-        return undefined
-    }
+  /** What to do with a frame of each type. One of a later protocol is not for us. */
+  const on = {
+    welcome(_ws, frame) {
+      attempt = 0
+      say('open', { target: frame.target, runtimeId: frame['runtime/id'] })
+    },
+    refused(ws, { error }) {
+      if (ws !== socket || !FATAL.has(error?.type)) return
+      ended = true
+      say('refused', error)
+    },
+    async request(ws, { id, request }) {
+      const text = responseFrame(id, await app.answer(request))
+      if (ws.readyState === 1) ws.send(text)
+    },
+  }
+
+  async function onMessage(ws, data) {
+    const frame = JSON.parse(String(data))
+    const type = frame?.['ws/type']
+    if (own(on, type)) await on[type](ws, frame)
   }
 
   function dial() {
@@ -703,9 +705,7 @@ function connect(app, opts) {
     socket = ws
     ws.onopen = () => ws.send(JSON.stringify(hello))
     ws.onmessage = (event) => {
-      let frame
-      try { frame = JSON.parse(String(event.data)) } catch { return }
-      onFrame(ws, frame).catch(() => {}) // the socket went away: a close event follows
+      onMessage(ws, event.data).catch(() => {}) // no JSON, or the socket went away and a close event follows
     }
     ws.onerror = () => {} // a close event always follows
     ws.onclose = (event) => {

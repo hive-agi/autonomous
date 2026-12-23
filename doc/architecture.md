@@ -60,7 +60,7 @@ MCP server: CallToolResult {content, structuredContent}
 | MCP | `autonomous.mcp.protocol`, `json`, `builtins`, `server`, `stdio`, `http`, `http.start`, `http.jdk`, `http.kit` | JSON-RPC mapping as pure functions; JSON codec; the session tools as data; the server pipeline; stdio and HTTP transports with JDK and http-kit socket adapters |
 | app endpoints (Ring) | `autonomous.ws.ring`, `autonomous.ring`, `autonomous.ring.protocol` | where runtimes dial in; MCP from the app's own stack; the [protocol](protocol.md) over HTTP |
 | service descriptions | `autonomous.openapi`, `autonomous.protobuf` and their namespaces | a description of a service that already exists ([OpenAPI](openapi.md), [protobuf](protobuf.md)) becomes tool specs; calls go to the service over HTTP or to handlers in process |
-| conformance | `autonomous.conformance`, `.http`, `.kit`, `.cli` | the protocol's cases as data, run against any runtime through any channel |
+| conformance | `autonomous.conformance`, `.pattern`, `.report`, `.http`, `.kit`, `.cli` | the protocol's cases as data, run against any runtime through any channel; what an answer must look like and the verdict are pure |
 | entry | `autonomous.config`, `autonomous.cli` | collect (file, env, args) and promote (merge, derive the target, validate) the configuration; `serve` and `token` |
 | hive (separate module, `hive/`) | `autonomous.hive.addon`, `autonomous.hive.apps` | the `autonomous` IAddon for hive-mcp |
 

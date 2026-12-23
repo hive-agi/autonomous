@@ -62,6 +62,9 @@ Numbers are JSON numbers, and many readers keep only a double: an integer
 beyond 2^53 loses its last digits in JavaScript. Declare such a value as a
 string.
 
+A receiver MAY refuse a message whose arrays and objects nest more than 128
+deep, as it refuses text that is not JSON. The bridge does.
+
 A receiver MUST ignore a field it does not know. A sender MUST NOT rely on
 one being understood. That is how version 1 grows.
 
@@ -103,7 +106,7 @@ A runtime MUST NOT put a stack trace or a secret in either.
 | `forbidden` | the scopes do not cover what the tool or resource needs |
 | `leased` | another actor holds the write lease |
 | `tool-threw` | the tool failed unexpectedly |
-| `unknown-pending` | no such pending id, or it was already collected |
+| `unknown-pending` | no such pending id, or its answer is gone: collected, expired, or dropped to make room |
 | `not-owner` | the pending answer belongs to another actor |
 
 An application refuses with types of its own, which SHOULD carry a namespace:
@@ -142,8 +145,8 @@ and agents still have everything else.
 `protocol` is the protocol's version, the integer `1`. `version` is an
 integer, the same one as in the manifest. It MUST change whenever the
 manifest does while the runtime lives; counting registrations is enough. A
-new build may start again at the same number: the bridge compares the
-manifests it reads, tools included, and tells agents when they differ.
+new build may start again at the same number: the bridge compares the tools
+of the manifests it reads as well, and tells agents when they differ.
 
 ### manifest
 
@@ -167,14 +170,17 @@ manifests it reads, tools included, and tells agents when they differ.
   are, but only those the caller would see here.
 - `name` MUST match `[A-Za-z0-9_-]{1,64}` and be unique in the application.
 - `input-schema` is a JSON Schema whose `type` is `object`. Optional:
-  `output-schema`, `title`, `annotations` (MCP tool annotations).
+  `output-schema`, `title`, `annotations` (MCP tool annotations), and
+  `scopes`, which MUST be there when the tool needs others than the default
+  below.
 - An agent believes the schema it is shown. A runtime that cannot check one
   of its keywords SHOULD refuse the tool when it is declared, not ignore the
   keyword when it is called.
 - `app.description` and each tool's `description` are what an agent knows of
   the application. Say what a tool changes, and when to use it.
 
-**Scopes.** A tool needs every scope in its `scopes`. `read` and `write` are
+**Scopes.** A tool needs every scope in its `scopes`. A request whose
+`scopes` are `[]` has none; only one that leaves them out may read. `read` and `write` are
 the two that everyone knows; an application adds its own (`shop/refund`).
 `admin` in a request covers every scope. A tool that names none needs `write`,
 unless its annotations say `readOnlyHint: true`, and then `read`. A resource
@@ -239,7 +245,9 @@ when it has not answered within a few milliseconds. Then:
   actor belong to their `session`.
 - A runtime SHOULD keep a settled answer for 10 minutes, counted from the end
   of the call, and MAY then drop it. A call that still runs is never dropped
-  for its age. A runtime SHOULD bound how many it keeps; 1000 is a good number.
+  for its age. A runtime SHOULD bound how many it keeps; 1000 is a good
+  number. To make room it SHOULD drop from the caller who holds the most, so
+  that nobody loses an answer to the calls of another.
 - An application whose requests share no memory (one process per request,
   several replicas behind a balancer) MUST NOT answer `pending` unless every
   one of them can answer the poll. It answers when the tool is done.
@@ -256,7 +264,8 @@ when it has not answered within a few milliseconds. Then:
 
 - Needs scope `read`, else `forbidden`.
 - `seq` counts from 1 and never goes back while the runtime lives. `epoch`
-  is when this life began: another epoch means the count started again.
+  is when this life began: another epoch means the count started again. It and
+  `at` are milliseconds since the Unix epoch.
 - The answer holds entries after `since` (default 0, everything), oldest
   first, at most `limit` (default 100). The top-level `seq` is the newest there is, so a reader that
   is behind knows it.
@@ -354,9 +363,10 @@ bridge -> app   {"ws/type": "refused", "error": {"type": "auth/unauthorized", "m
   not match, the bridge picks one, and `welcome` says which.
 - `protocol` MAY be left out, and then means `1`.
 - Requests may overlap. Each is answered once, in any order, with its `id`.
-- A frame holds at most 4 MiB, in either direction. A longer one closes the
-  connection, and every request in flight on it is lost. A runtime SHOULD
-  measure an answer first and send `tool-threw` in place of one too long.
+- A frame holds at most 4 MiB of UTF-8, in either direction. A longer one
+  closes the connection, and every request in flight on it is lost. A runtime
+  SHOULD measure an answer first and send `tool-threw` in place of one too
+  long.
 - A frame the application does not know is ignored.
 - The connection drops when networks do. Redial with exponential backoff and
   jitter (500 ms doubling to 30 s) and the same `runtime/id`.
@@ -413,8 +423,11 @@ other level it implements, and, when it is served over HTTP, those of the
 endpoint. [`conformance.json`](../resources/autonomous/protocol/v1/conformance.json)
 holds the cases as data, and
 [`kit.json`](../resources/autonomous/protocol/v1/kit.json) the tools to
-declare for the test: `kit_echo`, `kit_add`, `kit_refuse` and six more, each a
-line or two, and two resources.
+declare for the test: `kit_echo`, `kit_add`, `kit_refuse` and seven more, each
+a line or two, and two resources. Its `does` says what each must do. Two of
+them ask something of the runtime as well: `kit_slow` is answered `pending` by
+one that has level async, and what `kit_fail` throws reaches the caller as one
+line, without a stack trace. While the suite runs, nothing else uses the app.
 
 From a clone of this repository, with [babashka](https://babashka.org) and
 nothing else:
@@ -435,7 +448,7 @@ lease: unsupported
 http: passed
   ok      http/no-browser  a request with an Origin header is refused, whatever its token
   ..
-34 of 34 cases passed: conformant
+39 of 39 cases passed: conformant
 ```
 
 A case that fails says what was sent, what came back, and where the two
@@ -458,7 +471,8 @@ listed and everything else matches exactly, except:
 | `{"$each": p}` | an array whose elements all match `p` |
 | `{"$distinct": "name"}` | an array of objects, no two with the same `name` |
 | `{"$nowhere": "text"}` | a value with `text` in no string and no key, at any depth |
-| `{"$until": ms}` | a time in epoch milliseconds, at most that far from now |
+| `{"$near": [m, n]}` | a number at most `n` away from `m` |
+| `{"$ascending": "seq"}` | an array of objects whose numbers under `seq` grow from each to the next |
 | `{"$get": "name"}` | what an earlier step bound |
 
 `bind` keeps a part of the answer by path, `within-ms` repeats the step until

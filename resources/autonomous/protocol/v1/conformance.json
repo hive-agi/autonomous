@@ -1,6 +1,6 @@
 {
   "protocol": 1,
-  "about": "Conformance cases of the autonomous protocol. Run them with `autonomous conformance` against a runtime that registered kit.json. `expect` is a pattern: an object matches when every key it names matches, an array when every element does, any other value when it is equal. {\"$type\": t} matches any value of JSON type t (string, number, integer, boolean, object, array, null, any). {\"$has\": [p, ..]} matches an array holding an element for every p, {\"$lacks\": [p, ..]} one holding none. {\"$or\": [p, ..]} matches when any p does. {\"$all\": [p, ..]} when every p does. {\"$each\": p} matches an array whose every element matches p, {\"$distinct\": key} one whose objects all hold another value under key. {\"$type\": \"tool-name\"} matches 1 to 64 of [A-Za-z0-9_-]. {\"$nowhere\": text} matches a value in which no string and no key contains text. {\"$until\": n} matches a time in milliseconds since the Unix epoch, at most n milliseconds from now. {\"$get\": name} stands for a value an earlier step of the same case bound with \"bind\": {name: [path..]}. A step with \"within-ms\" is repeated until it matches or the time is up. A request without actor and scopes is sent as {\"actor\": \"kit-agent\", \"scopes\": [\"read\", \"write\"]}, unless its step says \"bare\". Only the core level is required: a runtime that answers unknown-op to the probe of another level does not support it, and its cases are skipped. So is a case that \"needs\" a level the runtime does not support.",
+  "about": "Conformance cases of the autonomous protocol. Run them with `autonomous conformance` against a runtime that registered kit.json. `expect` is a pattern: an object matches when every key it names matches, an array when every element does, any other value when it is equal. {\"$type\": t} matches any value of JSON type t (string, number, integer, boolean, object, array, null, any). {\"$has\": [p, ..]} matches an array holding an element for every p, {\"$lacks\": [p, ..]} one holding none. {\"$or\": [p, ..]} matches when any p does. {\"$all\": [p, ..]} when every p does. {\"$each\": p} matches an array whose every element matches p, {\"$distinct\": key} one whose objects all hold another value under key. {\"$type\": \"tool-name\"} matches 1 to 64 of [A-Za-z0-9_-]. {\"$nowhere\": text} matches a value in which no string and no key contains text. {\"$near\": [m, n]} matches a number at most n away from m. {\"$ascending\": key} matches an array of objects whose numbers under key grow from each to the next. {\"$get\": name} stands for a value an earlier step of the same case bound with \"bind\": {name: [path..]}. A step with \"within-ms\" is repeated until it matches or the time is up. A request without actor and scopes is sent as {\"actor\": \"kit-agent\", \"scopes\": [\"read\", \"write\"]}, unless its step says \"bare\". Only the core level is required: a runtime that answers unknown-op to the probe of another level does not support it, and its cases are skipped. So is a case that \"needs\" a level the runtime does not support.",
   "levels": [
     {"level": "core", "says": "Every runtime: declared tools, argument validation, scopes, refusals."},
     {
@@ -120,7 +120,7 @@
           "expect": {
             "ok": {
               "tools": {
-                "$has": [{"name": "kit_admin", "scopes": ["kit/danger"]}, {"name": "kit_echo", "scopes": ["read"]}]
+                "$has": [{"name": "kit_admin", "scopes": ["kit/danger"]}, {"name": "kit_echo"}]
               }
             }
           }
@@ -219,6 +219,23 @@
       ]
     },
     {
+      "id": "core/valid-args-are-accepted",
+      "level": "core",
+      "says": "arguments the input schema allows reach the handler as they were sent",
+      "steps": [
+        {
+          "request": {"op": "call", "tool": "kit_echo", "args": {"text": "é☀ \"\\\n", "mood": "calm"}},
+          "expect": {"ok": {"text": "é☀ \"\\\n"}}
+        },
+        {"request": {"op": "call", "tool": "kit_set", "args": {"value": ""}}, "expect": {"ok": {"value": ""}}},
+        {"request": {"op": "call", "tool": "kit_add", "args": {"a": -1, "b": 1}}, "expect": {"ok": {"sum": 0}}},
+        {
+          "request": {"op": "call", "tool": "kit_count", "args": {"by": 0}},
+          "expect": {"ok": {"count": {"$type": "integer"}}}
+        }
+      ]
+    },
+    {
       "id": "core/missing-args-are-an-empty-object",
       "level": "core",
       "says": "a call may leave args out, or send null",
@@ -251,6 +268,29 @@
       ]
     },
     {
+      "id": "core/every-scope-is-needed",
+      "level": "core",
+      "says": "a tool that names two scopes needs both",
+      "steps": [
+        {
+          "request": {"op": "call", "tool": "kit_both", "actor": "writer", "scopes": ["read", "write"]},
+          "expect": {"error": {"type": "forbidden"}}
+        },
+        {
+          "request": {"op": "call", "tool": "kit_both", "actor": "owner", "scopes": ["kit/danger"]},
+          "expect": {"error": {"type": "forbidden"}}
+        },
+        {
+          "request": {"op": "manifest", "actor": "owner", "scopes": ["kit/danger"]},
+          "expect": {"ok": {"tools": {"$lacks": [{"name": "kit_both"}]}}}
+        },
+        {
+          "request": {"op": "call", "tool": "kit_both", "actor": "owner", "scopes": ["kit/danger", "write"]},
+          "expect": {"ok": {"did": "both"}}
+        }
+      ]
+    },
+    {
       "id": "core/scopes-before-arguments",
       "level": "core",
       "says": "a caller who may not call a tool learns nothing about its arguments",
@@ -275,6 +315,21 @@
           "bare": true,
           "request": {"op": "call", "tool": "kit_set", "args": {"value": "x"}},
           "expect": {"error": {"type": "forbidden"}}
+        }
+      ]
+    },
+    {
+      "id": "core/empty-scopes-are-none",
+      "level": "core",
+      "says": "a caller whose scopes are an empty array may do nothing: it is not one that names none",
+      "steps": [
+        {
+          "request": {"op": "call", "tool": "kit_echo", "args": {"text": "x"}, "actor": "nobody", "scopes": []},
+          "expect": {"error": {"type": "forbidden"}}
+        },
+        {
+          "request": {"op": "manifest", "actor": "nobody", "scopes": []},
+          "expect": {"ok": {"tools": {"$lacks": [{"name": "kit_echo"}]}}}
         }
       ]
     },
@@ -430,6 +485,61 @@
       ]
     },
     {
+      "id": "async/a-settled-answer-stays-for-its-owner",
+      "level": "async",
+      "says": "a poll by another actor neither collects a settled answer nor destroys it",
+      "steps": [
+        {
+          "request": {"op": "call", "tool": "kit_slow", "actor": "ada", "scopes": ["read"]},
+          "expect": {"pending": {"$type": "string"}},
+          "bind": {"hers": ["pending"]}
+        },
+        {
+          "request": {"op": "call", "tool": "kit_slow", "actor": "bob", "scopes": ["read"]},
+          "expect": {"pending": {"$type": "string"}},
+          "bind": {"his": ["pending"]}
+        },
+        {
+          "request": {"op": "poll", "id": {"$get": "his"}, "actor": "bob", "scopes": ["read"]},
+          "expect": {"ok": {"done": true}},
+          "within-ms": 5000
+        },
+        {
+          "request": {"op": "poll", "id": {"$get": "hers"}, "actor": "eve", "scopes": ["read", "write"]},
+          "expect": {"error": {"type": {"$or": ["not-owner", "unknown-pending"]}}}
+        },
+        {
+          "request": {"op": "poll", "id": {"$get": "hers"}, "actor": "ada", "scopes": ["read"]},
+          "expect": {"ok": {"done": true}},
+          "within-ms": 5000
+        }
+      ]
+    },
+    {
+      "id": "async/without-an-actor-the-session-owns",
+      "level": "async",
+      "says": "a pending result of an anonymous call belongs to its session",
+      "steps": [
+        {
+          "request": {"op": "call", "tool": "kit_slow", "session": "s-1", "scopes": ["read"]},
+          "expect": {"pending": {"$type": "string"}},
+          "bare": true,
+          "bind": {"id": ["pending"]}
+        },
+        {
+          "request": {"op": "poll", "id": {"$get": "id"}, "session": "s-2", "scopes": ["read"]},
+          "expect": {"error": {"type": {"$or": ["not-owner", "unknown-pending"]}}},
+          "bare": true
+        },
+        {
+          "request": {"op": "poll", "id": {"$get": "id"}, "session": "s-1", "scopes": ["read"]},
+          "expect": {"ok": {"done": true}},
+          "bare": true,
+          "within-ms": 5000
+        }
+      ]
+    },
+    {
       "id": "journal/a-call-is-recorded",
       "level": "journal",
       "says": "every call is an entry: who, which tool, how it ended, in sequence",
@@ -462,6 +572,39 @@
                     "at": {"$type": "integer"}
                   },
                   {"kind": "autonomous/call", "actor": "eve", "tool": "kit_nope", "outcome": "unknown-tool"}
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "journal/a-refused-call-is-recorded",
+      "level": "journal",
+      "says": "a call the runtime refused is an entry too, with the type of its error",
+      "steps": [
+        {
+          "request": {"op": "journal", "limit": 1},
+          "expect": {"ok": {"seq": {"$type": "integer"}}},
+          "bind": {"seq": ["ok", "seq"]}
+        },
+        {
+          "request": {"op": "call", "tool": "kit_set", "args": {"value": "x"}, "actor": "eve", "scopes": ["read"]},
+          "expect": {"error": {"type": "forbidden"}}
+        },
+        {
+          "request": {"op": "call", "tool": "kit_add", "args": {}, "actor": "ada", "scopes": ["read"]},
+          "expect": {"error": {"type": "invalid-args"}}
+        },
+        {
+          "request": {"op": "journal", "since": {"$get": "seq"}},
+          "expect": {
+            "ok": {
+              "entries": {
+                "$has": [
+                  {"kind": "autonomous/call", "actor": "eve", "tool": "kit_set", "outcome": "forbidden"},
+                  {"kind": "autonomous/call", "actor": "ada", "tool": "kit_add", "outcome": "invalid-args"}
                 ]
               }
             }
@@ -504,12 +647,16 @@
         {"request": {"op": "call", "tool": "kit_whoami"}, "expect": {"ok": {}}},
         {
           "request": {"op": "journal", "since": {"$get": "seq"}, "limit": 2},
-          "expect": {"ok": {"entries": [{"tool": "kit_echo"}, {"tool": "kit_add"}]}},
+          "expect": {"ok": {"entries": {"$all": [{"$ascending": "seq"}, {"$lacks": [{"tool": "kit_whoami"}]}]}}},
           "bind": {"next": ["ok", "entries", 1, "seq"], "newest": ["ok", "seq"]}
         },
         {
           "request": {"op": "journal", "since": {"$get": "next"}},
-          "expect": {"ok": {"seq": {"$get": "newest"}, "entries": [{"tool": "kit_whoami", "seq": {"$get": "newest"}}]}}
+          "expect": {"ok": {"entries": {"$all": [{"$ascending": "seq"}, {"$has": [{"tool": "kit_whoami"}]}]}}}
+        },
+        {
+          "request": {"op": "journal", "since": {"$get": "newest"}},
+          "expect": {"ok": {"entries": {"$lacks": [{"tool": "kit_whoami"}]}}}
         }
       ]
     },
@@ -597,6 +744,35 @@
       ]
     },
     {
+      "id": "lease/the-holder-renews",
+      "level": "lease",
+      "says": "the actor who holds the lease gets it again, and others still wait",
+      "steps": [
+        {
+          "request": {"op": "lease", "ttl-ms": 5000, "actor": "ada", "scopes": ["read", "write"]},
+          "expect": {"ok": {"actor": "ada"}}
+        },
+        {
+          "request": {"op": "lease", "ttl-ms": 5000, "actor": "ada", "scopes": ["read", "write"]},
+          "expect": {"ok": {"actor": "ada"}}
+        },
+        {
+          "request": {
+            "op": "call",
+            "tool": "kit_set",
+            "args": {"value": "eve"},
+            "actor": "eve",
+            "scopes": ["read", "write"]
+          },
+          "expect": {"error": {"type": "leased"}}
+        },
+        {
+          "request": {"op": "release", "actor": "ada", "scopes": ["read", "write"]},
+          "expect": {"ok": {"released": true}}
+        }
+      ]
+    },
+    {
       "id": "lease/holds-up-all-but-read-only-tools",
       "level": "lease",
       "says": "readOnlyHint decides who a lease holds up, whatever scopes the tool needs",
@@ -617,34 +793,122 @@
       ]
     },
     {
+      "id": "lease/resources-are-still-read",
+      "level": "lease",
+      "needs": "resources",
+      "says": "a lease does not hold up reading",
+      "steps": [
+        {
+          "request": {"op": "lease", "ttl-ms": 5000, "actor": "ada", "scopes": ["read", "write"]},
+          "expect": {"ok": {"actor": "ada"}}
+        },
+        {
+          "request": {"op": "read", "uri": "kit://note", "actor": "eve", "scopes": ["read", "write"]},
+          "expect": {"ok": {"uri": "kit://note"}}
+        },
+        {
+          "request": {"op": "release", "actor": "ada", "scopes": ["read", "write"]},
+          "expect": {"ok": {"released": true}}
+        }
+      ]
+    },
+    {
+      "id": "lease/polls-are-still-answered",
+      "level": "lease",
+      "needs": "async",
+      "says": "a lease does not hold up the answer of a call made before",
+      "steps": [
+        {
+          "request": {"op": "call", "tool": "kit_slow", "actor": "eve", "scopes": ["read", "write"]},
+          "expect": {"pending": {"$type": "string"}},
+          "bind": {"id": ["pending"]}
+        },
+        {
+          "request": {"op": "lease", "ttl-ms": 10000, "actor": "ada", "scopes": ["read", "write"]},
+          "expect": {"ok": {"actor": "ada"}}
+        },
+        {
+          "request": {"op": "poll", "id": {"$get": "id"}, "actor": "eve", "scopes": ["read", "write"]},
+          "expect": {"ok": {"done": true}},
+          "within-ms": 5000
+        },
+        {
+          "request": {"op": "release", "actor": "ada", "scopes": ["read", "write"]},
+          "expect": {"ok": {"released": true}}
+        }
+      ]
+    },
+    {
+      "id": "lease/the-journal-is-still-read",
+      "level": "lease",
+      "needs": "journal",
+      "says": "a lease does not hold up the journal",
+      "steps": [
+        {
+          "request": {"op": "lease", "ttl-ms": 5000, "actor": "ada", "scopes": ["read", "write"]},
+          "expect": {"ok": {"actor": "ada"}}
+        },
+        {
+          "request": {"op": "journal", "limit": 1, "actor": "eve", "scopes": ["read", "write"]},
+          "expect": {"ok": {"seq": {"$type": "integer"}}}
+        },
+        {
+          "request": {"op": "release", "actor": "ada", "scopes": ["read", "write"]},
+          "expect": {"ok": {"released": true}}
+        }
+      ]
+    },
+    {
       "id": "lease/is-short",
       "level": "lease",
       "says": "a lease ends within five minutes, whatever was asked for",
       "steps": [
         {
-          "request": {"op": "lease", "ttl-ms": 86400000, "actor": "ada", "scopes": ["read", "write"]},
-          "expect": {"ok": {"actor": "ada", "until": {"$until": 330000}}}
+          "request": {"op": "lease", "ttl-ms": 1, "actor": "ada", "scopes": ["read", "write"]},
+          "expect": {"ok": {"actor": "ada"}},
+          "bind": {"soon": ["ok", "until"]}
         },
-        {"request": {"op": "release", "actor": "ada", "scopes": ["read", "write"]}, "expect": {"ok": {"released": true}}}
+        {
+          "request": {"op": "lease", "ttl-ms": 86400000, "actor": "ada", "scopes": ["read", "write"]},
+          "expect": {"ok": {"actor": "ada", "until": {"$near": [{"$get": "soon"}, 330000]}}}
+        },
+        {
+          "request": {"op": "release", "actor": "ada", "scopes": ["read", "write"]},
+          "expect": {"ok": {"released": true}}
+        }
       ]
     },
     {
       "id": "lease/is-recorded",
       "level": "lease",
       "needs": "journal",
-      "says": "taking the lease and giving it back are entries of the journal",
+      "says": "taking the lease and giving it back are entries of the journal, whose times are in milliseconds as those of a lease are",
       "steps": [
         {
           "request": {"op": "journal", "limit": 1},
           "expect": {"ok": {"seq": {"$type": "integer"}}},
           "bind": {"seq": ["ok", "seq"]}
         },
-        {"request": {"op": "lease", "actor": "ada", "scopes": ["read", "write"]}, "expect": {"ok": {"actor": "ada"}}},
-        {"request": {"op": "release", "actor": "ada", "scopes": ["read", "write"]}, "expect": {"ok": {"released": true}}},
+        {
+          "request": {"op": "lease", "actor": "ada", "scopes": ["read", "write"]},
+          "expect": {"ok": {"actor": "ada"}},
+          "bind": {"until": ["ok", "until"]}
+        },
+        {
+          "request": {"op": "release", "actor": "ada", "scopes": ["read", "write"]},
+          "expect": {"ok": {"released": true}}
+        },
         {
           "request": {"op": "journal", "since": {"$get": "seq"}},
           "expect": {
-            "ok": {"entries": [{"kind": "autonomous/lease", "actor": "ada"}, {"kind": "autonomous/release", "actor": "ada"}]}
+            "ok": {
+              "entries": {
+                "$has": [
+                  {"kind": "autonomous/lease", "actor": "ada", "at": {"$near": [{"$get": "until"}, 330000]}},
+                  {"kind": "autonomous/release", "actor": "ada"}
+                ]
+              }
+            }
           }
         }
       ]

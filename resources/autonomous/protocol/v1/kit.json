@@ -1,6 +1,6 @@
 {
   "protocol": 1,
-  "about": "The conformance kit: the app a runtime under test registers. The cases in conformance.json call it. A handler must do what `does` says, nothing more.",
+  "about": "The conformance kit: the app a runtime under test registers. The cases in conformance.json call it. A handler must do what `does` says, nothing more, and nobody else uses the app while the suite runs.",
   "app": {
     "name": "autonomous-kit",
     "description": "The autonomous protocol conformance kit",
@@ -83,7 +83,7 @@
       "annotations": {"readOnlyHint": true},
       "scopes": ["read"],
       "input-schema": {"type": "object", "properties": {}},
-      "does": "Throws (or panics, or fails) with the message \"kit failure\". It does not build a refusal itself."
+      "does": "Throws (or panics, or fails) with the message \"kit failure\", one line and no stack trace. It does not build a refusal itself."
     },
     {
       "name": "kit_slow",
@@ -91,7 +91,7 @@
       "annotations": {"readOnlyHint": true},
       "scopes": ["read"],
       "input-schema": {"type": "object", "properties": {}},
-      "does": "Finishes asynchronously about 200 ms after the call with {\"done\": true}."
+      "does": "Finishes asynchronously about 200 ms after the call with {\"done\": true}. A runtime of the async level answers the call pending: it does not wait those 200 ms."
     },
     {
       "name": "kit_admin",
@@ -100,6 +100,14 @@
       "scopes": ["kit/danger"],
       "input-schema": {"type": "object", "properties": {}},
       "does": "Answers {\"did\": true}."
+    },
+    {
+      "name": "kit_both",
+      "description": "Needs two scopes",
+      "annotations": {"readOnlyHint": true},
+      "scopes": ["kit/danger", "write"],
+      "input-schema": {"type": "object", "properties": {}},
+      "does": "Answers {\"did\": \"both\"}."
     }
   ],
   "resources": [

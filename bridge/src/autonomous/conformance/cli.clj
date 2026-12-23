@@ -21,6 +21,7 @@
             [autonomous.bridge.port :as port]
             [autonomous.config :as config]
             [autonomous.conformance :as conformance]
+            [autonomous.conformance.report :as report]
             [autonomous.domain.answer :as answer]
             [autonomous.runtime.registry :as registry]
             [clojure.string :as str]))
@@ -120,13 +121,18 @@
       (answer/ok (into (conformance/run-suite (conformance/channel-send ch nil) {:levels levels :suite suite})
                        rows)))))
 
+(defn- told!
+  "L3 Boundary: print Report `rows`; the exit code of its verdict."
+  [rows]
+  (run! println (report/lines rows))
+  (if (report/conformant? rows) 0 1))
+
 (defn run
-  "Boundary: judge the runtime `args` name, print the report, answer the
+  "L4 Boundary: judge the runtime `args` name, print the report, answer the
    exit code."
   [args]
   (let [[own target-args] (split-args args)
-        report (judged target-args own)]
-    (if (answer/refused? report)
-      (do (err "autonomous conformance:" (get-in report [:error :message])) 2)
-      (do (run! println (conformance/report-lines (:ok report)))
-          (if (conformance/conformant? (:ok report)) 0 1)))))
+        {:keys [ok error]} (judged target-args own)]
+    (if error
+      (do (err "autonomous conformance:" (:message error)) 2)
+      (told! ok))))
