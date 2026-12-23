@@ -225,7 +225,9 @@
     (if (empty? dups)
       (answer/ok specs)
       (answer/refusal :protobuf/name-clash
-                      (str "tool name " (str/join ", " dups) " is derived twice")
+                      (str "more than one method derives the tool name " (str/join ", " dups)
+                           " (a method's own name is cut at 64 characters); set the name of the"
+                           " tool option or of opts :expose")
                       {:names dups
                        :methods (into []
                                       (comp (map second)

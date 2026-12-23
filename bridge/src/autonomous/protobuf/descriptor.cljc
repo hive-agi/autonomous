@@ -66,13 +66,15 @@
    entry carrying its file's comment map."
   [file]
   (let [pkg      (get file "package" "")
-        comments (comments-of file)]
-    {:messages (mapcat (fn [i m] (message-entries file comments pkg [4 i] m))
-                       (range) (get file "messageType"))
-     :enums    (map-indexed (fn [j e]
-                              {:name (join-name pkg (get e "name")) :enum e
-                               :path [5 j] :comments comments})
-                            (get file "enumType"))}))
+        comments (comments-of file)
+        entries  (mapcat (fn [i m] (message-entries file comments pkg [4 i] m))
+                         (range) (get file "messageType"))]
+    {:messages (remove :enum entries)
+     :enums    (concat (filter :enum entries)
+                       (map-indexed (fn [j e]
+                                      {:name (join-name pkg (get e "name")) :enum e
+                                       :path [5 j] :comments comments})
+                                    (get file "enumType")))}))
 
 (defn- service-methods
   "Method entries of service `s` (index `i`) of `file`."

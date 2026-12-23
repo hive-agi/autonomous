@@ -61,7 +61,10 @@ service WidgetsService {
 - **Streaming methods are refused by name**, never dropped silently:
   `:protobuf/streaming-method`, carrying `:streaming :client-streaming` or
   `:server-streaming`.
-- **Colliding tool names are refused** (`:protobuf/name-clash`).
+- **Colliding tool names are refused** (`:protobuf/name-clash`). A tool is named
+  after its method, `pkg_Service_Method`, cut at the 64 characters a tool name
+  may have. Set `name` in the option or in the `:expose` entry for a name that
+  reads better, or when two long names are cut to the same one.
 - **Description:** the option's `description`, else `:description` of the
   method's `:expose` entry, else the method's leading comment. None of the three
   is `:protobuf/no-description`.
@@ -73,7 +76,9 @@ service WidgetsService {
   form that validates the same arguments. No property is required: proto3 has
   no required field and an absent scalar reads as its default.
   - Scalars follow proto3 JSON: 64-bit ints accept an integer or a decimal
-    string, `bytes` is a base64 string, enums are their value names.
+    string, which reaches the service as the text it is; 32-bit and unsigned
+    ints say their range; `bytes` is a base64 string, enums are their value
+    names. An arm of a `oneof` is set or absent, never null.
   - Nested messages, `repeated` fields and `map` fields are supported; a
     `oneof` admits at most one arm; `proto3 optional` is optional.
   - Well-known types keep their JSON form: `Timestamp` and `Duration` strings,
@@ -85,7 +90,9 @@ service WidgetsService {
     tool's schema, so a `oneof` of the request message is said in the schema's
     description. The runtime still refuses a second arm.
   - A recursive message terminates through `$defs` and `$ref` (malli: a
-    `:schema` registry of `autonomous.protobuf/<name>` and `:ref`).
+    `:schema` registry of `autonomous.protobuf/<name>` and `:ref`). A schema
+    that would write more than 64 messages also defines once every message
+    that several fields hold.
   - Field comments become the property descriptions.
 - **Invocation**, chosen by the tool's client options:
   - *in process*: `:handlers {"pkg.Service/Method" (fn [request-map grant] response-map)}`. What it

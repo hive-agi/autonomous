@@ -18,7 +18,9 @@
    scalar reads as its default. A message that reaches itself through
    fields is hoisted into $defs and reached by $ref (malli: a :schema
    registry of autonomous.protobuf/<name> and :ref), so the schema
-   terminates. A field's leading comment becomes its property description."
+   terminates; in a large schema so is one held by several fields, so it
+   stays as small as its messages. A field's leading comment becomes its
+   property description."
   (:require [autonomous.protobuf.descriptor :as d]
             [clojure.string :as str]))
 
@@ -26,21 +28,37 @@
   {:oneOf [{:type "integer"} {:type "string" :pattern "^-?[0-9]+$"}]})
 
 (def ^:private uint64-json
-  {:oneOf [{:type "integer"} {:type "string" :pattern "^[0-9]+$"}]})
+  {:oneOf [{:type "integer" :minimum 0} {:type "string" :pattern "^[0-9]+$"}]})
 
-(def ^:private j-int64 [:or :int [:re #"^-?[0-9]+$"]])
+;; The text form comes first, so that decoding leaves text as the text it is.
+(def ^:private j-int64 [:or [:re #"^-?[0-9]+$"] :int])
 
-(def ^:private j-uint64 [:or :int [:re #"^[0-9]+$"]])
+(def ^:private j-uint64 [:or [:re #"^[0-9]+$"] [:int {:min 0}]])
+
+(defn- ranged
+  "[json-schema malli] of an integer from `low` to `high`."
+  [low high]
+  [{:type "integer" :minimum low :maximum high} [:int {:min low :max high}]])
+
+(def ^:private int32 (ranged -2147483648 2147483647))
+
+(def ^:private uint32 (ranged 0 4294967295))
+
+(defn- any-message?
+  "True when `m` names its message type. Its keys are the caller's, so a key
+   that has no keyword form arrives as text."
+  [m]
+  (string? (or (get m (keyword "@type")) (get m "@type"))))
 
 (def ^:private scalars
   "proto scalar type name -> [json-schema malli]."
   {"TYPE_STRING"   [{:type "string"} :string]
    "TYPE_BOOL"     [{:type "boolean"} :boolean]
-   "TYPE_INT32"    [{:type "integer"} :int]
-   "TYPE_SINT32"   [{:type "integer"} :int]
-   "TYPE_SFIXED32" [{:type "integer"} :int]
-   "TYPE_UINT32"   [{:type "integer"} :int]
-   "TYPE_FIXED32"  [{:type "integer"} :int]
+   "TYPE_INT32"    int32
+   "TYPE_SINT32"   int32
+   "TYPE_SFIXED32" int32
+   "TYPE_UINT32"   uint32
+   "TYPE_FIXED32"  uint32
    "TYPE_INT64"    [int64-json j-int64]
    "TYPE_SINT64"   [int64-json j-int64]
    "TYPE_SFIXED64" [int64-json j-int64]
@@ -56,8 +74,8 @@
   {"google.protobuf.StringValue" [{:type "string"} :string]
    "google.protobuf.BoolValue"   [{:type "boolean"} :boolean]
    "google.protobuf.BytesValue"  [{:type "string" :contentEncoding "base64"} :string]
-   "google.protobuf.Int32Value"  [{:type "integer"} :int]
-   "google.protobuf.UInt32Value" [{:type "integer"} :int]
+   "google.protobuf.Int32Value"  int32
+   "google.protobuf.UInt32Value" uint32
    "google.protobuf.Int64Value"  [int64-json j-int64]
    "google.protobuf.UInt64Value" [uint64-json j-uint64]
    "google.protobuf.FloatValue"  [{:type "number"} :double]
@@ -73,52 +91,13 @@
    "google.protobuf.Any"         [{:type "object"
                                    :properties {(keyword "@type") {:type "string"}}
                                    :required ["@type"]}
-                                  [:map [(keyword "@type") :string]]]})
+                                  [:and :map
+                                   [:fn {:error/message "should name its type in \"@type\""}
+                                    any-message?]]]})
 
 (defn- message-fields [entry] (get-in entry [:message "field"]))
 
 (defn- strip-name [field] (d/strip-dot (get field "typeName")))
-
-(defn- referenced-messages
-  "Full names of the messages the fields of `entry` point at, a well-known
-   type left out: its JSON form is fixed and it is never hoisted."
-  [entry]
-  (distinct (keep #(when (and (= "TYPE_MESSAGE" (get % "type"))
-                              (not (get well-known (strip-name %))))
-                     (strip-name %))
-                  (message-fields entry))))
-
-(defn- reaches?
-  "True when message `from` reaches `target` through fields; `seen` breaks
-   a cycle."
-  [index from target seen]
-  (and (not (contains? seen from))
-       (boolean
-        (when-let [entry (d/message index from)]
-          (some #(or (= % target) (reaches? index % target (conj seen from)))
-                (referenced-messages entry))))))
-
-(defn recursive?
-  "True when message full name `name` reaches itself through fields, so its
-   schema needs a definition and a reference."
-  [index name]
-  (reaches? index name name #{}))
-
-(defn- reachable
-  "Every message full name reachable from `name`, itself included."
-  [index name]
-  (loop [pending [name] seen #{}]
-    (if-let [n (peek pending)]
-      (if (contains? seen n)
-        (recur (pop pending) seen)
-        (recur (into (pop pending) (referenced-messages (d/message index n)))
-               (conj seen n)))
-      seen)))
-
-(defn- hoisted
-  "The recursive message names reachable from `entry`, sorted."
-  [index entry]
-  (filterv (partial recursive? index) (sort (reachable index (:name entry)))))
 
 (defn- map-field?
   "True when `field` is a `map<K,V>` field: repeated, of a map entry
@@ -133,6 +112,62 @@
   [index field]
   (some #(when (= "value" (get % "name")) %)
         (message-fields (d/message index (strip-name field)))))
+
+(defn- held-messages
+  "Full names of the messages the fields of message `name` hold, one per
+   field: a map holds its values, and a well-known type counts as a scalar."
+  [index name]
+  (keep (fn [f]
+          (let [f (if (map-field? index f) (map-value-field index f) f)
+                n (strip-name f)]
+            (when (and (d/message index n) (not (get well-known n)))
+              n)))
+        (message-fields (d/message index name))))
+
+(defn- reachable
+  "`names` and every message full name they reach through fields."
+  [index names]
+  (loop [pending (vec names) seen #{}]
+    (if-let [n (peek pending)]
+      (if (contains? seen n)
+        (recur (pop pending) seen)
+        (recur (into (pop pending) (held-messages index n)) (conj seen n)))
+      seen)))
+
+(defn recursive?
+  "True when message full name `name` reaches itself through fields, so its
+   schema needs a definition and a reference."
+  [index name]
+  (contains? (reachable index (held-messages index name)) name))
+
+(def ^:private max-inlined
+  "The most messages a schema writes where they are held. Messages that hold
+   each other in layers would else be written once per path to them."
+  64)
+
+(defn- inlined
+  "How many messages the schema of message `name` writes when `named` ones
+   are references, counted no further than one past max-inlined."
+  [index name named]
+  (loop [pending [name] n 0]
+    (if (or (empty? pending) (> n max-inlined))
+      n
+      (recur (into (pop pending) (remove named) (held-messages index (peek pending)))
+             (inc n)))))
+
+(defn- hoisted
+  "Names of the messages reachable from `entry` that its schema defines once
+   and refers to, sorted: those that reach themselves, and in a schema of
+   more than max-inlined messages every one held by two fields."
+  [index entry]
+  (let [names     (reachable index [(:name entry)])
+        recursive (into #{} (filter #(recursive? index %)) names)
+        shared    (for [[n c] (frequencies (mapcat #(held-messages index %) names))
+                        :when (> c 1)]
+                    n)]
+    (vec (sort (if (> (inlined index (:name entry) recursive) max-inlined)
+                 (into recursive shared)
+                 recursive)))))
 
 (defn- oneof-groups
   "The jsonNames of each real (not synthetic proto3 optional) oneof of
@@ -223,8 +258,7 @@
 (defn ->json-schema
   "JSON Schema object of message `entry`: type object, properties by
    jsonName, additionalProperties false, no property required, each oneof at
-   most one arm. A recursive message is hoisted into $defs and reached by
-   $ref."
+   most one arm. A hoisted message is in $defs and reached by $ref."
   [index entry]
   (let [names (hoisted index entry)
         refs  (into {} (map (fn [n] [n (str "#/$defs/" n)])) names)]
@@ -314,7 +348,7 @@
 (defn ->malli
   "Malli form of message `entry`: a closed map of its optional properties,
    each described by its field's comment, each oneof at most one arm. A
-   recursive message rides a :schema registry keyed by
+   hoisted message rides a :schema registry keyed by
    autonomous.protobuf/<name>."
   [index entry]
   (let [names (hoisted index entry)
