@@ -28,16 +28,29 @@
   [s]
   (json/read-str s))
 
+(defn- unreadable
+  "L0 Promote: the refusal of text that is not one JSON value, and `why`."
+  [why]
+  (answer/refusal :json/unreadable why))
+
+(defn- first-value
+  "L1 Collect: Ok of the JSON value text `s` begins with, when nothing but
+   space follows it."
+  [s]
+  (let [in    (PushbackReader. (StringReader. s) 64)
+        value (json/read in)]
+    (if (= ::end (json/read in :eof-error? false :eof-value ::end))
+      (answer/ok value)
+      (unreadable "more than one JSON value"))))
+
 (defn read-one
-  "Ok of the one JSON value text `s` is, object keys as strings, or a
-   :json/unreadable refusal: not JSON, more after the value, or nested too
-   deep to read. For text from a peer, which may be anything."
+  "L2 Collect: Ok of the one JSON value text `s` is, object keys as strings,
+   or a :json/unreadable refusal: not JSON, more after the value, or nested
+   deeper than anything here walks. For text from a peer, which may be
+   anything."
   [s]
   (try
-    (let [in    (PushbackReader. (StringReader. s) 64)
-          value (json/read in)]
-      (if (= ::end (json/read in :eof-error? false :eof-value ::end))
-        (answer/ok value)
-        (answer/refusal :json/unreadable "more than one JSON value")))
-    (catch Exception _not-json (answer/refusal :json/unreadable "not JSON"))
-    (catch StackOverflowError _too-deep (answer/refusal :json/unreadable "nested too deep"))))
+    (answer/let-answer [value (first-value s)]
+      (if (wire/nested-within? wire/max-depth value) (answer/ok value) (unreadable "nested too deep")))
+    (catch Exception _not-json (unreadable "not JSON"))
+    (catch StackOverflowError _too-deep (unreadable "nested too deep"))))

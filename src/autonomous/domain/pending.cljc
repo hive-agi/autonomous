@@ -47,13 +47,31 @@
   [pending now ttl-ms]
   (into {} (remove (fn [[_ e]] (and (= :settled (:status e)) (< (:at e) (- now ttl-ms))))) pending))
 
+(defn- holder
+  "L0 Promote: who `entry` counts against: the actor of its owner, else the
+   session."
+  [entry]
+  (let [{:keys [actor session]} (:owner entry)]
+    (if (some? actor) [:actor actor] [:session session])))
+
+(defn- crowded-out
+  "L1 Promote: the id in `pending` that makes room: of the owner who holds
+   the most, a settled entry before a running one, then the oldest."
+  [pending]
+  (->> (group-by (comp holder val) pending)
+       (apply max-key (comp count val))
+       val
+       (sort-by (fn [[_ e]] [(if (= :settled (:status e)) 0 1) (:at e)]))
+       ffirst))
+
 (defn bounded
-  "`pending` with at most `cap` entries, the oldest left out: a call that
-   never settles must not hold memory for ever."
+  "L2 Promote: `pending` with at most `cap` entries: a call that never
+   settles must not hold memory for ever, and nobody loses an answer to the
+   calls of another."
   [pending cap]
   (if (<= (count pending) cap)
     pending
-    (into {} (take-last cap (sort-by (comp :at val) pending)))))
+    (recur (dissoc pending (crowded-out pending)) cap)))
 
 (defn collectable?
   "True when `caller` taking parked `entry` removes it: it is settled and
@@ -69,7 +87,8 @@
   [id entry caller]
   (cond
     (nil? entry)
-    (answer/refusal :unknown-pending (str "no pending result " id " (expired or already collected)"))
+    (answer/refusal :unknown-pending (str "no pending result " id " (expired, already collected, or dropped"
+                                          " for newer ones of the same caller)"))
 
     (not (owns? (:owner entry) caller))
     (answer/refusal :not-owner (str "pending result " id " was started by another caller"))

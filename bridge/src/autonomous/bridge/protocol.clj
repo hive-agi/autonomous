@@ -42,7 +42,7 @@
   "Collect: the Answer to `op` in reply body `text`, or a
    :channel/bad-answer refusal."
   [op text]
-  (message/read-answer op (try (json/read-data text) (catch Exception _not-json nil))))
+  (message/read-answer op (:ok (json/read-one (str text)))))
 
 (defn answer-of
   "Promote: the Answer to `op` that HTTP reply {:status :body} carries. A

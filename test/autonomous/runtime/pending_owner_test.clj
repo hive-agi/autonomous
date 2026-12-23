@@ -108,9 +108,31 @@
   (testing "the oldest goes first"
     (is (= #{"p2" "p3"} (set (keys (pending/bounded {"p1" {:at 1} "p2" {:at 2} "p3" {:at 3}} 2)))))
     (is (= {"p1" {:at 1}} (pending/bounded {"p1" {:at 1}} 2))))
+  (testing "one that ended before one that still runs"
+    (is (= #{"p1" "p3"} (set (keys (pending/bounded {"p1" {:at 1 :status :pending}
+                                                     "p2" {:at 2 :status :settled}
+                                                     "p3" {:at 3 :status :settled}} 2))))))
   (let [rt (registry/make-runtime)]
     (dotimes [_ (+ 5 registry/max-pending)] (parked! rt ana))
     (is (= registry/max-pending (count (:pending (registry/-snapshot rt)))))))
+
+(deftest nobody-loses-an-answer-to-the-calls-of-another
+  (testing "whoever holds the most makes the room, from any session"
+    (is (= #{"b1" "a2" "a3"}
+           (set (keys (pending/bounded {"b1" {:at 1 :owner bia}
+                                        "a1" {:at 2 :owner ana}
+                                        "a2" {:at 3 :owner (assoc ana :session "s7")}
+                                        "a3" {:at 4 :owner ana}} 3))))))
+  (testing "an actor and a session of the same name are two callers"
+    (is (= #{"a" "s2"}
+           (set (keys (pending/bounded {"a"  {:at 1 :owner {:actor "x" :session nil}}
+                                        "s1" {:at 2 :owner {:actor nil :session "x"}}
+                                        "s2" {:at 3 :owner {:actor nil :session "x"}}} 2))))))
+  (let [rt (registry/make-runtime)
+        id (settled! rt ana :hers)]
+    (dotimes [_ (+ 5 registry/max-pending)] (parked! rt bia))
+    (is (= registry/max-pending (count (:pending (registry/-snapshot rt)))))
+    (is (= (answer/ok :hers) (take! rt id ana)))))
 
 (def ^:private takers 16)
 (def ^:private rounds 200)

@@ -9,6 +9,7 @@
             [autonomous.config :as config]
             [autonomous.conformance :as conformance]
             [autonomous.conformance.kit :as kit]
+            [autonomous.conformance.report :as report]
             [autonomous.domain.answer :as answer]
             [autonomous.mcp.json :as json]
             [autonomous.ring.protocol :as endpoint]
@@ -183,6 +184,6 @@
         url  (str "http://127.0.0.1:" (:local-port (meta stop)) "/autonomous")]
     (try
       (let [report (conformance/run-suite (conformance/channel-send (channel/make (assoc target :url url)) nil))]
-        (is (conformance/conformant? report) (str/join "\n" (conformance/report-lines report)))
+        (is (report/conformant? report) (str/join "\n" (report/lines report)))
         (is (every? #{:passed} (map :status report)) "every level, async and lease included"))
       (finally (stop)))))
