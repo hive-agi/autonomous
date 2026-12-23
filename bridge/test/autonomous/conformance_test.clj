@@ -118,7 +118,9 @@
    ["leaves the value of a resource bare"
     (fn [send r] (let [a (send r)] (if (= "read" (get r "op")) (update a "ok" #(get % "value")) a)))]
    ["does not stop at a lease"
-    (fn [send r] (send (cond-> r (= "lease" (get r "op")) (assoc "ttl-ms" 1))))]
+    (fn [send r] (let [a (send r)]
+                   (when (= "lease" (get r "op")) (send (assoc r "op" "release")))
+                   a))]
    ["lets anyone collect"
     (fn [send r] (if (= "poll" (get r "op")) (send (assoc r "actor" "ada")) (send r)))]
    ["knows every op"
