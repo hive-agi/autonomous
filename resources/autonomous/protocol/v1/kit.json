@@ -43,7 +43,7 @@
       "annotations": {"readOnlyHint": true},
       "scopes": ["read"],
       "input-schema": {"type": "object", "properties": {}},
-      "does": "Answers {\"actor\": the actor of the grant the handler is given}."
+      "does": "Answers {\"actor\": the actor of the grant the handler is given}. For a request without one that is null or the runtime's own word for nobody."
     },
     {
       "name": "kit_set",
@@ -83,7 +83,7 @@
       "annotations": {"readOnlyHint": true},
       "scopes": ["read"],
       "input-schema": {"type": "object", "properties": {}},
-      "does": "Throws (or panics, or fails) with the message \"kit failure\", one line and no stack trace. It does not build a refusal itself."
+      "does": "Throws (or panics, or fails) with the message \"kit failure\", one line and no stack trace, and with nothing else: an array in its answer can only be the trace. It does not build a refusal itself."
     },
     {
       "name": "kit_slow",

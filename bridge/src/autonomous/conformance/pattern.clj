@@ -113,6 +113,14 @@
 (defmethod operator-problem "$lacks" [bound path [op patterns] v]
   (unless (and (sequential? v) (not-any? #(held? bound % v) patterns)) path {op patterns} v))
 
+(defn- values-in
+  "L0 Promote: JSON value `v` and every value inside it, at any depth."
+  [v]
+  (tree-seq coll? #(if (map? %) (vals %) (seq %)) v))
+
+(defmethod operator-problem "$without" [bound path [op p] v]
+  (unless (not-any? #(matches? bound p %) (values-in v)) path {op p} v))
+
 ;; =============================================================================
 ;; Operators that look at the value itself
 ;; =============================================================================

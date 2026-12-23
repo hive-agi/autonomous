@@ -438,7 +438,7 @@ declare for the test: `kit_echo`, `kit_add`, `kit_refuse` and eight more, each
 a line or two, and two resources. Its `does` says what each must do. Two of
 them ask something of the runtime as well: `kit_slow` is answered `pending` by
 one that has level async, and what `kit_fail` throws reaches the caller as one
-line, without a stack trace. While the suite runs, nothing else uses the app.
+line, without a stack trace in any form. While the suite runs, nothing else uses the app.
 
 From a clone of this repository, with [babashka](https://babashka.org) and
 nothing else:
@@ -459,7 +459,7 @@ lease: unsupported
 http: passed
   ok      http/no-browser  a request with an Origin header is refused, whatever its token
   ..
-40 of 40 cases passed: conformant
+42 of 42 cases passed: conformant
 ```
 
 A case that fails says what was sent, what came back, and where the two
@@ -482,6 +482,7 @@ listed and everything else matches exactly, except:
 | `{"$each": p}` | an array whose elements all match `p` |
 | `{"$distinct": "name"}` | an array of objects, no two with the same `name` |
 | `{"$nowhere": "text"}` | a value with `text` in no string and no key, at any depth |
+| `{"$without": p}` | a value in which nothing, at any depth, matches `p` |
 | `{"$near": [m, n]}` | a number at most `n` away from `m` |
 | `{"$ascending": "seq"}` | an array of objects whose numbers under `seq` grow from each to the next |
 | `{"$get": "name"}` | what an earlier step bound |

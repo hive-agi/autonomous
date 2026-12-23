@@ -1,6 +1,6 @@
 {
   "protocol": 1,
-  "about": "Conformance cases of the autonomous protocol. Run them with `autonomous conformance` against a runtime that registered kit.json. `expect` is a pattern: an object matches when every key it names matches, an array when every element does, any other value when it is equal. {\"$type\": t} matches any value of JSON type t (string, number, integer, boolean, object, array, null, any). {\"$has\": [p, ..]} matches an array holding an element for every p, {\"$lacks\": [p, ..]} one holding none. {\"$or\": [p, ..]} matches when any p does. {\"$all\": [p, ..]} when every p does. {\"$each\": p} matches an array whose every element matches p, {\"$distinct\": key} one whose objects all hold another value under key. {\"$type\": \"tool-name\"} matches 1 to 64 of [A-Za-z0-9_-]. {\"$nowhere\": text} matches a value in which no string and no key contains text. {\"$near\": [m, n]} matches a number at most n away from m. {\"$ascending\": key} matches an array of objects whose numbers under key grow from each to the next. {\"$get\": name} stands for a value an earlier step of the same case bound with \"bind\": {name: [path..]}. A step with \"within-ms\" is repeated until it matches or the time is up. A request without actor and scopes is sent as {\"actor\": \"kit-agent\", \"scopes\": [\"read\", \"write\"]}, unless its step says \"bare\". Only the core level is required: a runtime that answers unknown-op to the probe of another level does not support it, and its cases are skipped. So is a case that \"needs\" a level the runtime does not support.",
+  "about": "Conformance cases of the autonomous protocol. Run them with `autonomous conformance` against a runtime that registered kit.json. `expect` is a pattern: an object matches when every key it names matches, an array when every element does, any other value when it is equal. {\"$type\": t} matches any value of JSON type t (string, number, integer, boolean, object, array, null, any). {\"$has\": [p, ..]} matches an array holding an element for every p, {\"$lacks\": [p, ..]} one holding none. {\"$or\": [p, ..]} matches when any p does. {\"$all\": [p, ..]} when every p does. {\"$each\": p} matches an array whose every element matches p, {\"$distinct\": key} one whose objects all hold another value under key. {\"$type\": \"tool-name\"} matches 1 to 64 of [A-Za-z0-9_-]. {\"$nowhere\": text} matches a value in which no string and no key contains text. {\"$without\": p} matches a value in which nothing, at any depth, matches p. {\"$near\": [m, n]} matches a number at most n away from m. {\"$ascending\": key} matches an array of objects whose numbers under key grow from each to the next. {\"$get\": name} stands for a value an earlier step of the same case bound with \"bind\": {name: [path..]}. A step with \"within-ms\" is repeated until it matches or the time is up. A request without actor and scopes is sent as {\"actor\": \"kit-agent\", \"scopes\": [\"read\", \"write\"]}, unless its step says \"bare\". Only the core level is required: a runtime that answers unknown-op to the probe of another level does not support it, and its cases are skipped. So is a case that \"needs\" a level the runtime does not support.",
   "levels": [
     {"level": "core", "says": "Every runtime: declared tools, argument validation, scopes, refusals."},
     {
@@ -150,6 +150,24 @@
         {
           "request": {"op": "call", "tool": "kit_whoami", "actor": "ada", "scopes": ["read"]},
           "expect": {"ok": {"actor": "ada"}}
+        }
+      ]
+    },
+    {
+      "id": "core/a-null-actor-is-nobody",
+      "level": "core",
+      "says": "an actor that is null is one that was left out, not a caller of the name null",
+      "steps": [
+        {
+          "bare": true,
+          "request": {"op": "call", "tool": "kit_whoami"},
+          "expect": {"$all": [{"ok": {"actor": {"$type": "any"}}}, {"$nowhere": "null"}]},
+          "bind": {"nobody": ["ok", "actor"]}
+        },
+        {
+          "bare": true,
+          "request": {"op": "call", "tool": "kit_whoami", "actor": null},
+          "expect": {"ok": {"actor": {"$get": "nobody"}}}
         }
       ]
     },
@@ -351,7 +369,13 @@
       "steps": [
         {
           "request": {"op": "call", "tool": "kit_fail"},
-          "expect": {"$all": [{"error": {"type": "tool-threw", "message": {"$type": "string"}}}, {"$nowhere": "\n"}]}
+          "expect": {
+            "$all": [
+              {"error": {"type": "tool-threw", "message": {"$type": "string"}}},
+              {"$nowhere": "\n"},
+              {"$without": {"$type": "array"}}
+            ]
+          }
         },
         {"request": {"op": "ping"}, "expect": {"ok": {"pong": true}}}
       ]
@@ -957,28 +981,30 @@
     }
   ],
   "http": {
-    "says": "The HTTP binding: whom the endpoint serves, and that a refusal is an Answer. Each case is one exchange. It starts from a good one (POST, content-type application/json, the bearer token, body {\"op\":\"ping\"}); a header replaces that one or, when null, removes it. The reply body is an error Answer, or what the case expects. A case that needs token is for an endpoint that has one, a case that needs no-token for one that serves its own host alone.",
+    "says": "The HTTP binding: whom the endpoint serves, and that a refusal is an Answer. Each case is one exchange. It starts from a good one (POST, content-type application/json, the bearer token, body {\"op\":\"ping\"}); a header replaces that one or, when null, removes it, and scheme replaces the word before the token. A case that needs token is for an endpoint that has one, a case that needs no-token for one that serves its own host alone.",
     "cases": [
       {"id": "http/post-only", "says": "another method is refused",
-       "method": "GET", "status": 405},
+       "method": "GET", "status": 405, "expect": {"error": {"type": "bad-request", "message": {"$type": "string"}}}},
       {"id": "http/no-browser", "says": "a request with an Origin header is refused, whatever its token",
-       "headers": {"origin": "https://evil.example"}, "status": 403},
+       "headers": {"origin": "https://evil.example"}, "status": 403, "expect": {"error": {"type": "auth/forbidden", "message": {"$type": "string"}}}},
       {"id": "http/json-only", "says": "a content type any web page may send is refused",
-       "headers": {"content-type": "text/plain"}, "status": 415},
+       "headers": {"content-type": "text/plain"}, "status": 415, "expect": {"error": {"type": "bad-request", "message": {"$type": "string"}}}},
       {"id": "http/json-with-a-charset", "says": "a content type may carry parameters",
        "headers": {"content-type": "application/json; charset=utf-8"}, "status": 200, "expect": {"ok": {"pong": true}}},
       {"id": "http/own-host-only", "says": "an endpoint without a token refuses a request that came through a proxy",
-       "needs": "no-token", "headers": {"x-forwarded-for": "203.0.113.9"}, "status": 403},
+       "needs": "no-token", "headers": {"x-forwarded-for": "203.0.113.9"}, "status": 403, "expect": {"error": {"type": "auth/forbidden", "message": {"$type": "string"}}}},
       {"id": "http/token-required", "says": "a request without the token is refused",
-       "needs": "token", "headers": {"authorization": null}, "status": 401},
+       "needs": "token", "headers": {"authorization": null}, "status": 401, "expect": {"error": {"type": "auth/unauthorized", "message": {"$type": "string"}}}},
       {"id": "http/token-checked", "says": "a request with another token is refused",
-       "needs": "token", "headers": {"authorization": "Bearer not-the-token"}, "status": 401},
+       "needs": "token", "headers": {"authorization": "Bearer not-the-token"}, "status": 401, "expect": {"error": {"type": "auth/unauthorized", "message": {"$type": "string"}}}},
+      {"id": "http/bearer-in-any-case", "says": "the word before the token is matched in any case",
+       "needs": "token", "scheme": "bEARER", "status": 200, "expect": {"ok": {"pong": true}}},
       {"id": "http/not-json", "says": "a body that is not JSON is refused",
-       "body": "{\"op\":", "status": 400},
+       "body": "{\"op\":", "status": 400, "expect": {"error": {"type": "bad-request", "message": {"$type": "string"}}}},
       {"id": "http/one-request", "says": "a body is one JSON value, with nothing after it",
-       "body": "{\"op\": \"ping\"} {\"op\": \"ping\"}", "status": 400},
+       "body": "{\"op\": \"ping\"} {\"op\": \"ping\"}", "status": 400, "expect": {"error": {"type": "bad-request", "message": {"$type": "string"}}}},
       {"id": "http/refusals-are-200", "says": "a refusal of the protocol is not an HTTP error",
-       "body": "{\"op\": \"kit/nope\"}", "status": 200}
+       "body": "{\"op\": \"kit/nope\"}", "status": 200, "expect": {"error": {"type": "unknown-op", "message": {"$type": "string"}}}}
     ]
   }
 }
