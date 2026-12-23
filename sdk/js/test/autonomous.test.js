@@ -427,6 +427,8 @@ test('stop is the last word, whichever status it is called from', async () => {
 })
 
 const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms) })
+/** `x`, whose property `k` cannot be read. */
+const trapped = (x, k) => Object.defineProperty(x, k, { get() { throw new Error('trap') } })
 const circular = () => { const c = {}; c.self = c; return c }
 const nested = (depth) => JSON.parse('['.repeat(depth) + ']'.repeat(depth))
 
@@ -435,6 +437,13 @@ test('whatever a tool throws, and whenever, its caller gets an answer', async ()
     circular: [() => refuse('shop/down', 'try later', circular()), { type: 'shop/down', message: 'try later' }],
     bigint: [() => refuse('shop/down', 'try later', { id: 10n }), { type: 'shop/down', message: 'try later' }],
     textless: [() => Object.create(null), { type: 'tool-threw', message: 'it failed, and its error has no text' }],
+    'a type without text': [() => refuse(Object.create(null), 'm'), { type: 'tool-threw', message: 'm' }],
+    'a type that throws': [() => trapped(refuse('a/b', 'm'), 'type'), { type: 'tool-threw', message: 'm' }],
+    'a message that throws': [() => trapped(refuse('a/b', 'm'), 'message'),
+      { type: 'a/b', message: 'it failed, and its error has no text' }],
+    'data that throws': [() => trapped(refuse('a/b', 'm'), 'data'), { type: 'a/b', message: 'm' }],
+    'a proxy that throws': [() => new Proxy({}, { getPrototypeOf() { throw new Error('trap') } }),
+      { type: 'tool-threw', message: 'it failed, and its error has no text' }],
   }
   for (const [name, [make, error]] of Object.entries(thrown)) {
     for (const ms of [0, 30]) { // answered at once, and after the call went pending

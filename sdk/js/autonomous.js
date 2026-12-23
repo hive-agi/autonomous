@@ -61,11 +61,12 @@ const attempt = (f, instead) => {
   try { return f() } catch { return instead }
 }
 
-/** Total: whatever was thrown has an Answer. Data that JSON cannot hold is left out. */
+/** Total: whatever was thrown has an Answer, even when reading it throws. Data that JSON cannot hold is left out. */
 function answerOfError(e) {
   const message = attempt(() => String(e instanceof Error ? e.message : e), 'it failed, and its error has no text')
-  if (!(e instanceof Refusal)) return refusal('tool-threw', message)
-  return refusal(String(e.type), message, e.data === undefined ? undefined : attempt(() => plain(e.data)))
+  if (!attempt(() => e instanceof Refusal, false)) return refusal('tool-threw', message)
+  const type = attempt(() => String(e.type), 'tool-threw')
+  return refusal(type, message, attempt(() => (e.data === undefined ? undefined : plain(e.data))))
 }
 
 /** The Answer a handler's result or error becomes. */
@@ -374,13 +375,13 @@ function createPending(epoch) {
   }
 
   return {
-    /** The id under which `running`, a promise that never rejects, waits for `grant`. */
+    /** The id under which the Answer of `running` waits for `grant`. */
     park(running, grant, onSettled) {
       makeRoom()
       const id = `p${epoch.toString(36)}-${calls += 1}`
       const cell = { owner: ownerOf(grant), at: null, answer: null }
       cells.set(id, cell)
-      running.then((answer) => {
+      running.catch(answerOfError).then((answer) => {
         Object.assign(cell, { answer, at: Date.now() })
         onSettled(id, answer)
       })

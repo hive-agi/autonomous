@@ -125,25 +125,28 @@ def _loads(text: str | bytes) -> Any:
 _FAILURES = (Exception, asyncio.CancelledError, SystemExit)
 
 
-def _text_of(x: Any, instead: str) -> str:
+def _attempt(f: Callable[[], Any], instead: Any) -> Any:
+    """What `f` returns, or `instead` when it fails."""
     try:
-        return str(x) or instead
-    except Exception:
+        return f()
+    except _FAILURES:
         return instead
 
 
+def _text_of(read: Callable[[], Any], instead: str) -> str:
+    """The text of what `read` returns, or `instead` when there is none."""
+    return _attempt(lambda: str(read()), "") or instead
+
+
 def _answer_of_error(e: BaseException) -> dict:
-    """Total: whatever was raised has an Answer. Data that JSON cannot hold is
-    left out."""
+    """Total: whatever was raised has an Answer, even when reading it raises.
+    Data that JSON cannot hold is left out."""
     if isinstance(e, asyncio.CancelledError):
         return _refusal("tool-threw", "cancelled")
     if not isinstance(e, Refusal):
-        return _refusal("tool-threw", _text_of(e, type(e).__name__))
-    type_, message = _text_of(e.type, "tool-threw"), _text_of(e.message, "refused")
-    try:
-        return _refusal(type_, message, _loads(_dumps(e.data)))
-    except (TypeError, ValueError, RecursionError):
-        return _refusal(type_, message)
+        return _refusal("tool-threw", _text_of(lambda: e, type(e).__name__))
+    return _refusal(_text_of(lambda: e.type, "tool-threw"), _text_of(lambda: e.message, "refused"),
+                    _attempt(lambda: _loads(_dumps(e.data)), None))
 
 
 def _answer_of_value(value: Any) -> dict:
@@ -888,6 +891,14 @@ def _begin(state: _State, request: Any, ops: Mapping) -> dict | _Work:
         return _answer_of_error(e)
 
 
+def _answer_of_done(done: asyncio.Future) -> dict:
+    """The Answer of a call that ended, however it did."""
+    if done.cancelled():
+        return _refusal("tool-threw", "cancelled")
+    e = done.exception()
+    return done.result() if e is None else _answer_of_error(e)
+
+
 def _parked(state: _State, running: asyncio.Future, context: Context) -> dict:
     """The pending Answer of a call that is still `running`."""
     with state.lock:
@@ -895,7 +906,7 @@ def _parked(state: _State, running: asyncio.Future, context: Context) -> dict:
 
     def settled(done: asyncio.Future) -> None:
         state.running.discard(done)
-        answer = _refusal("tool-threw", "cancelled") if done.cancelled() else done.result()
+        answer = _answer_of_done(done)
         with state.lock:
             cell.settle(answer)
         state.record({"kind": "autonomous/settled", "pending": id, "outcome": _outcome(answer)})
@@ -914,7 +925,7 @@ async def _settled(state: _State, work: _Work) -> dict:
     except asyncio.CancelledError:
         running.cancel()
         raise
-    return running.result() if done else _parked(state, running, work.context)
+    return _answer_of_done(running) if done else _parked(state, running, work.context)
 
 
 # ---------------------------------------------------------------------------

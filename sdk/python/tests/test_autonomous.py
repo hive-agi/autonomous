@@ -326,6 +326,44 @@ class AnswerTest(unittest.TestCase):
                         self.assertEqual(asyncio.run(ask(tool)), expected)
                         self.assertEqual(call(app, tool), expected)
 
+    def test_an_error_that_cannot_be_read_is_answered_too(self):
+        def trapped(name):
+            def trap(_self):
+                raise RuntimeError("trap")
+            return type("Trapped", (Refusal,), {name: property(trap, lambda _self, _value: None)})("a/b", "m", 1)
+
+        class Unusual(BaseException):
+            pass
+
+        class Leaving(Exception):
+            def __str__(self):
+                raise SystemExit(3)
+        rows = [(trapped("type"), {"type": "tool-threw", "message": "m", "data": 1}),
+                (trapped("message"), {"type": "a/b", "message": "refused", "data": 1}),
+                (trapped("data"), {"type": "a/b", "message": "m"}),
+                (Unusual("odd"), {"type": "tool-threw", "message": "odd"}),
+                (Leaving(), {"type": "tool-threw", "message": "Leaving"})]
+        for e, error in rows:
+            for seconds in (0, 0.03):  # answered at once, and after the call went pending
+                app = Autonomous("x", pending_after_ms=5)
+
+                @app.tool
+                async def t():
+                    "d"
+                    await asyncio.sleep(seconds)
+                    raise e
+
+                async def ask():
+                    answer = await app.answer_async({"op": "call", "tool": "t", **AGENT})
+                    for _ in range(100):
+                        if "pending" not in answer:
+                            break
+                        await asyncio.sleep(0.01)
+                        answer = await app.answer_async({"op": "poll", "id": answer["pending"], **AGENT})
+                    return answer
+                with self.subTest(error=error, seconds=seconds):
+                    self.assertEqual(asyncio.run(ask()), {"error": error})
+
     def test_an_op_nested_too_deep_is_refused(self):
         deep: list = []
         for _ in range(100_000):
