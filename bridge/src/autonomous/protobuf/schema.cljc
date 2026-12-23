@@ -27,8 +27,8 @@
 
    The JSON Schema is keyword-keyed like the rest of this repo's schemas
    (autonomous.domain.affordance, malli.json-schema). Values follow proto3
-   JSON: 64-bit ints accept an integer or a decimal string, bytes a base64
-   string, enums their value name, Timestamp and Duration strings, Struct
+   JSON: 64-bit ints accept an integer or a decimal string, float and double
+   a number or \"NaN\", \"Infinity\" or \"-Infinity\", bytes a base64 string, enums their value name, Timestamp and Duration strings, Struct
    and Value any JSON value, the wrappers their scalar, FieldMask a string.
 
    No property is required: proto3 has no required field and an absent
@@ -49,26 +49,23 @@
   [json malli]
   {:kind :leaf :json json :malli malli})
 
-(defn- ranged
-  "L1 Promote: the Shape of an integer from `low` to `high`."
-  [low high]
-  (leaf {:type "integer" :minimum low :maximum high} [:int {:min low :max high}]))
-
 (def ^:private text (leaf {:type "string"} :string))
 
 (def ^:private flag (leaf {:type "boolean"} :boolean))
 
 (def ^:private base64 (leaf {:type "string" :contentEncoding "base64"} :string))
 
-(def ^:private number (leaf {:type "number"} :double))
-
-(def ^:private int32 (ranged -2147483648 2147483647))
-
-(def ^:private uint32 (ranged 0 4294967295))
-
 (def ^:private signed "How a signed integer is spelled." "^-?[0-9]+$")
 
 (def ^:private unsigned "How an unsigned integer is spelled." "^[0-9]+$")
+
+(def ^:private decimal
+  "How JSON spells a number."
+  "^-?(0|[1-9][0-9]*)([.][0-9]+)?([eE][+-]?[0-9]+)?$")
+
+(def ^:private non-finite
+  "The doubles JSON has no number for, by their proto3 JSON names."
+  ["NaN" "Infinity" "-Infinity"])
 
 (defn- spelled?
   "L1 Promote: true when `x` is text that `pattern` matches to its end. A
@@ -83,18 +80,46 @@
   [pattern ->text]
   [:fn {:error/message (str "should match " pattern)} #(spelled? pattern (->text %))])
 
+;; A leaf reads text by its own :decode/string: malli's reads what the host's
+;; parser takes, "+5" and "1d" among it, which is no number in proto3 JSON.
+
+(defn- text->integer
+  "L1 Promote: the integer text `x` spells, else `x`."
+  [x]
+  (or (when (spelled? signed x) (parse-long x)) x))
+
+(defn- text->double
+  "L1 Promote: the double text `x` spells or names, else `x`."
+  [x]
+  (if (or (spelled? decimal x) (some #{x} non-finite)) (parse-double x) x))
+
+(def ^:private number
+  (leaf {:oneOf [{:type "number"} {:type "string" :enum non-finite}]}
+        [:double {:decode/string text->double}]))
+
+(defn- ranged
+  "L1 Promote: the Shape of an integer from `low` to `high`."
+  [low high]
+  (leaf {:type "integer" :minimum low :maximum high}
+        [:int {:min low :max high :decode/string text->integer}]))
+
+(def ^:private int32 (ranged -2147483648 2147483647))
+
+(def ^:private uint32 (ranged 0 4294967295))
+
 (defn- wide
   "L1 Promote: the Shape of a 64-bit integer from `low` to `high`: a number,
-   or text spelled as `pattern`. The text form comes first, so that decoding
-   leaves text as the text it is; :int stops at the host's long, integer?
-   does not."
+   or text spelled as `pattern`, which stays the text it is. integer? takes
+   what :int, which stops at the host's long, does not."
   [low high pattern]
   (leaf {:oneOf [{:type "integer" :minimum low :maximum high}
                  {:type "string" :pattern pattern}]}
         [:or
          (spelled pattern identity)
-         [:and 'integer? [:fn {:error/message (str "should be from " low " to " high)}
-                          #(<= low % high)]]]))
+         [:and
+          ['integer? {:decode/string identity}]
+          [:fn {:error/message (str "should be from " low " to " high)}
+           #(<= low % high)]]]))
 
 (def ^:private int64 (wide -9223372036854775808 9223372036854775807 signed))
 
