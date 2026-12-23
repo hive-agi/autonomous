@@ -21,6 +21,7 @@
             [autonomous.bridge.port :as port]
             [autonomous.config :as config]
             [autonomous.conformance :as conformance]
+            [autonomous.conformance.pattern :as pattern]
             [autonomous.conformance.report :as report]
             [autonomous.domain.answer :as answer]
             [autonomous.runtime.registry :as registry]
@@ -138,14 +139,24 @@
       (answer/ok [row]))
     (answer/ok [])))
 
+(defn- known-suite
+  "L1 Collect: Ok of the conformance data, or a refusal naming the operators
+   in it that this runner does not know."
+  []
+  (let [suite   (conformance/load-json "conformance.json")
+        unknown (pattern/unknown suite)]
+    (if (seq unknown)
+      (answer/refusal :conformance/unknown-operator (str "conformance.json asks what this runner cannot: " (pr-str unknown)))
+      (answer/ok suite))))
+
 (defn- judged
   "L4 Pipeline: Ok of the Report on the runtime `args` name."
   [args own]
-  (let [suite  (conformance/load-json "conformance.json")
-        levels (into #{} (config/split-on (:level own) ","))]
-    (answer/let-answer [cfg  (configured args)
-                        ch   (opened cfg own)
-                        rows (binding-rows cfg suite levels)]
+  (let [levels (into #{} (config/split-on (:level own) ","))]
+    (answer/let-answer [suite (known-suite)
+                        cfg   (configured args)
+                        ch    (opened cfg own)
+                        rows  (binding-rows cfg suite levels)]
       (answer/ok (into (conformance/run-suite (conformance/channel-send ch nil) {:levels levels :suite suite})
                        rows)))))
 

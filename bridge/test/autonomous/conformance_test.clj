@@ -62,6 +62,8 @@
            [{"$distinct" "n"} [{"n" 1} {"n" 1}] false]
            [{"$distinct" "n"} [{"n" 1} {}] false]
            [{"$distinct" "n"} [] true]
+           [{"$distinct" "n"} ["kit_echo" "kit_add"] false]
+           [{"$distinct" "n"} [["n"] nil 1] false]
            [{"$nowhere" "x"} {"a" ["b" {"c" nil}] "n" 1} true]
            [{"$nowhere" "x"} {"a" [{"c" "axb"}]} false]
            [{"$nowhere" "x"} {"a" [{"ax" 1}]} false]
@@ -88,6 +90,16 @@
            [{"$get" "id"} "p1" true]
            [{"$get" "id"} "p2" false]]]
     (is (= holds? (matches? p v)) (pr-str p v))))
+
+(deftest a-case-this-runner-cannot-judge-is-told-from-a-runtime-that-fails
+  (is (= [] (pattern/unknown (conformance/load-json "conformance.json"))))
+  (is (= [{"$tpye" "string"} {"$type" "strnig"}]
+         (pattern/unknown {"cases" [{"expect" {"ok" {"$tpye" "string"}}}
+                                    {"expect" {"$all" [{"$type" "strnig"} {"$type" "string"}]}}]})))
+  (let [err (java.io.StringWriter.)]
+    (with-redefs [conformance/load-json (constantly {"levels" [] "cases" [{"expect" {"$tpye" "string"}}]})]
+      (is (= 2 (binding [*err* err] (cli/run ["--url" "http://127.0.0.1:1/autonomous"])))))
+    (is (str/includes? (str err) "$tpye"))))
 
 (deftest a-mismatch-says-where
   (is (= {:path ["ok" "n" 1] :expected 2 :actual 3}

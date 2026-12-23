@@ -144,7 +144,7 @@
 (defn- distinct-at?
   "L0 Promote: does every object of `rows` hold a value of its own under `k`?"
   [k rows]
-  (and (every? #(contains? % k) rows)
+  (and (every? #(and (map? %) (contains? % k)) rows)
        (or (empty? rows) (apply distinct? (map #(get % k) rows)))))
 
 (defn- ascending-at?
@@ -181,3 +181,20 @@
 
 (defmethod operator-problem "$nowhere" [_ path [op text] v]
   (unless (not (mentions? text v)) path {op text} v))
+
+;; =============================================================================
+;; What is no pattern here
+;; =============================================================================
+
+(defn- known?
+  "L2 Promote: can operator [name operand] be asked here?"
+  [[op operand]]
+  (and (contains? (methods operator-problem) op)
+       (or (not= "$type" op) (contains? json-types operand))))
+
+(defn unknown
+  "L3 Promote: every operator inside JSON value `x`, a file of cases, that
+   this runner does not know: a mistake of the file or a later version's,
+   and no fault of the runtime."
+  [x]
+  (into [] (remove #(if-let [o (operator %)] (known? o) true)) (values-in x)))
