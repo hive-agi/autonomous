@@ -339,12 +339,6 @@
   [held name]
   (contains? (reachable held (held name)) name))
 
-(defn recursive?
-  "L1 Promote: true when message full name `name` reaches itself through
-   fields, so its schema needs a definition and a reference."
-  [index name]
-  (reaches-itself? #(held-messages index %) name))
-
 (defn- holdings
   "L1 Promote: {name held-names} of message `root` and all it reaches."
   [index root]
