@@ -22,7 +22,7 @@ asks people for approval and joins many applications into one fleet.
 | Clojure, ClojureScript, babashka | `autonomous.core`, which speaks it already; [re-frame](re-frame.md) apps call one function |
 | Rust, C, Go, Zig | [`libautonomous`](cabi.md), or this page |
 | a service with an OpenAPI or a protobuf description | nothing to write: [OpenAPI](openapi.md), [Protobuf](protobuf.md) |
-| any other language | this page: about 200 lines, and a suite that says when you are done |
+| any other language | this page: about 200 lines for level core, 800 for everything on it, and a suite that says when you are done |
 
 The words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119.
 [`schema.json`](../resources/autonomous/protocol/v1/schema.json) is the JSON
@@ -57,6 +57,10 @@ An application in any language, served over HTTP:
 Messages are JSON values in UTF-8. Names are case-sensitive and written
 exactly as on this page, hyphens and slashes included (`input-schema`,
 `run/task-id`).
+
+Numbers are JSON numbers, and many readers keep only a double: an integer
+beyond 2^53 loses its last digits in JavaScript. Declare such a value as a
+string.
 
 A receiver MUST ignore a field it does not know. A sender MUST NOT rely on
 one being understood. That is how version 1 grows.
@@ -108,6 +112,9 @@ An application refuses with types of its own, which SHOULD carry a namespace:
 Every Request gets an Answer. A failure of the runtime is an `error` answer
 too, never a dropped connection or a missing reply.
 
+Requests come from several agents at once. A runtime MUST be safe when the
+next one arrives before the last is answered.
+
 ## Operations
 
 Version 1 has five levels. **core** is REQUIRED. The others are optional, each
@@ -133,8 +140,10 @@ and agents still have everything else.
 ```
 
 `protocol` is the protocol's version, the integer `1`. `version` is an
-integer that changes whenever the manifest does. The bridge polls it to tell
-agents that the tools changed, so it SHOULD be there and MUST change.
+integer, the same one as in the manifest. It MUST change whenever the
+manifest does while the runtime lives; counting registrations is enough. A
+new build may start again at the same number: the bridge compares the
+manifests it reads, tools included, and tells agents when they differ.
 
 ### manifest
 
@@ -153,17 +162,25 @@ agents that the tools changed, so it SHOULD be there and MUST change.
                        "description": "The cart as JSON", "mime": "application/json"}]}}
 ```
 
-- The manifest MUST list only what the request's scopes allow.
+- The manifest MUST list only what the request's scopes allow. A refusal
+  MUST NOT name the rest either: `unknown-tool` may list the tools there
+  are, but only those the caller would see here.
 - `name` MUST match `[A-Za-z0-9_-]{1,64}` and be unique in the application.
 - `input-schema` is a JSON Schema whose `type` is `object`. Optional:
   `output-schema`, `title`, `annotations` (MCP tool annotations).
+- An agent believes the schema it is shown. A runtime that cannot check one
+  of its keywords SHOULD refuse the tool when it is declared, not ignore the
+  keyword when it is called.
 - `app.description` and each tool's `description` are what an agent knows of
   the application. Say what a tool changes, and when to use it.
 
 **Scopes.** A tool needs every scope in its `scopes`. `read` and `write` are
 the two that everyone knows; an application adds its own (`shop/refund`).
 `admin` in a request covers every scope. A tool that names none needs `write`,
-unless its annotations say `readOnlyHint: true`, and then `read`.
+unless its annotations say `readOnlyHint: true`, and then `read`. A resource
+that names none needs `read`. Scopes say **who** may call a tool. Whether it
+changes anything is what `readOnlyHint` says, and a [lease](#lease-and-release)
+goes by that alone.
 
 ### call
 
@@ -176,13 +193,15 @@ The runtime checks in this order, and the first that fails is the answer:
 
 1. the tool is declared, else `unknown-tool`
 2. the scopes cover it, else `forbidden`
-3. no other actor holds the lease, else `leased` (level lease; a tool that
-   needs only `read` is never held up)
+3. no other actor holds the lease, else `leased` (level lease; a tool whose
+   annotations say `readOnlyHint: true` is never held up)
 4. the arguments satisfy `input-schema`, else `invalid-args`, and the tool
    MUST NOT run
 
 Absent or null `args` are `{}`. The tool runs on behalf of `actor`, and the
-application SHOULD be able to see who that is.
+application SHOULD be able to see who that is. A runtime MAY convert an
+argument whose meaning is plain, such as `"3"` for an integer, and refuses it
+otherwise.
 
 `caller` is optional and says which step of which agent run issued the call:
 `{"chat-point": {"run-id", "seq", "turn"}, "run/task-id", "run/attempt",
@@ -196,11 +215,15 @@ continue the W3C trace if it traces.
 {"ok": {"uri": "shop://cart", "mime": "application/json", "value": {"items": 1}}}
 ```
 
-`value` is the resource itself, any JSON value, not a string of JSON.
+`value` is the resource itself, any JSON value, not a string of JSON. The
+scopes are checked as for a tool: `unknown-resource`, then `forbidden`. A
+resource that fails to read is `tool-threw`.
 
 ### poll
 
-A call MAY be answered `{"pending": "p-81"}` when the tool takes long. Then:
+A call MAY be answered `{"pending": "p-81"}` when the tool takes long. Which
+calls are is the runtime's choice: by a flag on the tool, or, as the SDKs do,
+when it has not answered within a few milliseconds. Then:
 
 ```json
 {"op": "poll", "id": "p-81", "actor": "ada"}
@@ -211,8 +234,12 @@ A call MAY be answered `{"pending": "p-81"}` when the tool takes long. Then:
 - While it runs, the answer is the same `pending`. Then it is the tool's own
   answer, `ok` or `error`, once: a second poll finds `unknown-pending`.
 - Only the actor who made the call may collect it. Another gets `not-owner`,
-  or `unknown-pending` from a runtime that prefers not to tell.
-- A runtime SHOULD keep a settled answer for 10 minutes and MAY then drop it.
+  or `unknown-pending` from a runtime that prefers not to tell, and the
+  answer stays for its owner. Scopes are not checked again. Calls without an
+  actor belong to their `session`.
+- A runtime SHOULD keep a settled answer for 10 minutes, counted from the end
+  of the call, and MAY then drop it. A call that still runs is never dropped
+  for its age. A runtime SHOULD bound how many it keeps; 1000 is a good number.
 - An application whose requests share no memory (one process per request,
   several replicas behind a balancer) MUST NOT answer `pending` unless every
   one of them can answer the poll. It answers when the tool is done.
@@ -227,15 +254,17 @@ A call MAY be answered `{"pending": "p-81"}` when the tool takes long. Then:
                     {"seq": 43, "at": 1782000002000, "kind": "shop/checkout", "actor": null}]}}
 ```
 
+- Needs scope `read`, else `forbidden`.
 - `seq` counts from 1 and never goes back while the runtime lives. `epoch`
   is when this life began: another epoch means the count started again.
-- The answer holds entries after `since`, oldest first, at most `limit`
-  (default 100). The top-level `seq` is the newest there is, so a reader that
+- The answer holds entries after `since` (default 0, everything), oldest
+  first, at most `limit` (default 100). The top-level `seq` is the newest there is, so a reader that
   is behind knows it.
 - A runtime records every call as `autonomous/call` with its `tool`, `actor`
-  and `outcome` (`ok`, `pending` or the error type). A call that was answered
-  `pending` carries that id, and `autonomous/settled` with the same id
-  records its end. Leases are `autonomous/lease` and `autonomous/release`.
+  and `outcome` (`ok`, `pending` or the error type), the ones it refused
+  included. A call that was answered `pending` carries that id as `pending`,
+  and `autonomous/settled` with the same `pending` and an `outcome` records
+  its end. Leases are `autonomous/lease` and `autonomous/release`.
 - Arguments and results MUST NOT be recorded unless the application asked for
   it: they may hold secrets, and every agent with `read` sees the journal.
 - The application adds entries of its own, under a namespaced kind. What the
@@ -249,15 +278,19 @@ A call MAY be answered `{"pending": "p-81"}` when the tool takes long. Then:
 {"ok": {"actor": "ada", "until": 1782000030000}}
 ```
 
-While the lease lasts, a call by another actor to a tool that needs more than
-`read` is answered `leased`. Everyone may read. The holder renews by asking
-again.
+While the lease lasts, a call by another actor to any tool is answered
+`leased`, unless the tool's annotations say `readOnlyHint: true`. Its scopes do
+not matter: a tool that needs only `read` and does not say that it changes
+nothing is held up. Resources, the journal and polls never are. The holder
+renews by asking again.
 
-- Needs scope `write`, else `forbidden`. Held by another: `leased`.
+- Needs scope `write`, else `forbidden`. Held by another: `leased`, whose
+  `data` MAY be the lease, `{"actor", "until"}`.
 - Default 60 000 ms. A runtime grants at most 300 000 ms, so that an agent
-  that died does not stop the others for long.
-- `release` gives it back and answers `ok`. Releasing what one does not hold
-  changes nothing.
+  that died does not stop the others for long. Asked for more, it grants that.
+- `release` gives it back and answers `{"ok": {"released": true}}`. It needs
+  no scope. Releasing what one does not hold changes nothing, and the answer is
+  the same.
 
 ## Transports
 
@@ -274,12 +307,16 @@ For anything that serves requests. The application exposes one URL.
 
 | status | when |
 |---|---|
-| 400 | the body is not JSON |
-| 401 | the bearer token is missing or wrong |
-| 403 | the request carries an `Origin` header, or comes from elsewhere to an endpoint with no token |
 | 405 | not a `POST` |
+| 403 | the request carries an `Origin` header, or comes from elsewhere to an endpoint with no token |
+| 415 | the content type is not `application/json`; parameters such as `charset=utf-8` are fine |
+| 401 | the bearer token is missing or wrong; the word `Bearer` is matched in any case |
 | 413 | the body is larger than the endpoint accepts (4 MiB is a good limit) |
-| 415 | the content type is not `application/json` |
+| 400 | the body is not exactly one JSON value |
+
+This is also a good order to check in: nothing of the body is read for a
+caller who may not send one. The error's `type` is `auth/unauthorized` with
+401, `auth/forbidden` with 403 and `bad-request` with the others.
 
 The endpoint MUST authenticate the bridge, MUST refuse an `Origin` header and
 MUST refuse other content types. The last two keep a web page from reaching
@@ -313,9 +350,13 @@ bridge -> app   {"ws/type": "refused", "error": {"type": "auth/unauthorized", "m
   application it belongs to is the token's own, never something the
   application says.
 - `runtime/id` matches `[A-Za-z0-9._-]{1,64}`. Keep it across redials, so that
-  agents attached to this instance stay attached. Absent: the bridge picks one.
+  agents attached to this instance stay attached. When it is absent or does
+  not match, the bridge picks one, and `welcome` says which.
 - `protocol` MAY be left out, and then means `1`.
 - Requests may overlap. Each is answered once, in any order, with its `id`.
+- A frame holds at most 4 MiB, in either direction. A longer one closes the
+  connection, and every request in flight on it is lost. A runtime SHOULD
+  measure an answer first and send `tool-threw` in place of one too long.
 - A frame the application does not know is ignored.
 - The connection drops when networks do. Redial with exponential backoff and
   jitter (500 ms doubling to 30 s) and the same `runtime/id`.
@@ -346,8 +387,13 @@ function without a transport: Request in, Answer out.
 - **The runtime trusts the bridge completely.** The Request names the actor
   and the scopes, so whoever can send one can be anyone. Over HTTP, the bearer
   token is all that stands in between: keep it secret, compare it in constant
-  time, use TLS beyond localhost. An endpoint whose token is not configured
-  MUST refuse everyone but its own host, or refuse to start.
+  time, use TLS beyond localhost.
+- **An endpoint whose token is not configured MUST refuse to start**, or, when
+  its author asked for that, serve its own host alone. The second trusts every
+  process on the host. It MUST refuse a request with a `forwarded` or
+  `x-forwarded-for` header, and it is still not safe behind a reverse proxy on
+  the same host: one that adds no such header makes everyone look local. So
+  it is for development, and never a default.
 - **There is nothing here to evaluate.** A runtime runs declared tools and
   nothing else. An op that evaluates code or reads arbitrary state MUST NOT be
   added.
@@ -367,8 +413,8 @@ other level it implements, and, when it is served over HTTP, those of the
 endpoint. [`conformance.json`](../resources/autonomous/protocol/v1/conformance.json)
 holds the cases as data, and
 [`kit.json`](../resources/autonomous/protocol/v1/kit.json) the tools to
-declare for the test: `kit_echo`, `kit_add`, `kit_refuse` and five more, each
-a line or two.
+declare for the test: `kit_echo`, `kit_add`, `kit_refuse` and six more, each a
+line or two, and two resources.
 
 From a clone of this repository, with [babashka](https://babashka.org) and
 nothing else:
@@ -389,7 +435,7 @@ lease: unsupported
 http: passed
   ok      http/no-browser  a request with an Origin header is refused, whatever its token
   ..
-27 of 27 cases passed: conformant
+34 of 34 cases passed: conformant
 ```
 
 A case that fails says what was sent, what came back, and where the two
@@ -404,16 +450,39 @@ listed and everything else matches exactly, except:
 
 | pattern | matches |
 |---|---|
-| `{"$type": "string"}` | any value of that JSON type; `any` is any value |
+| `{"$type": "string"}` | any value of that JSON type; `any` is any value, `tool-name` a legal tool name |
+| `{"$or": [..]}` | what one of them matches |
+| `{"$all": [..]}` | what every one of them matches |
 | `{"$has": [..]}` | an array holding a match for each |
 | `{"$lacks": [..]}` | an array holding a match for none |
-| `{"$or": [..]}` | what one of them matches |
+| `{"$each": p}` | an array whose elements all match `p` |
+| `{"$distinct": "name"}` | an array of objects, no two with the same `name` |
+| `{"$nowhere": "text"}` | a value with `text` in no string and no key, at any depth |
+| `{"$until": ms}` | a time in epoch milliseconds, at most that far from now |
 | `{"$get": "name"}` | what an earlier step bound |
 
 `bind` keeps a part of the answer by path, `within-ms` repeats the step until
 it matches, and `bare` sends the request exactly as written; otherwise
 `actor` and `scopes` are filled in. A level whose `probe` is answered
-`unknown-op` is unsupported, and its cases are skipped.
+`unknown-op` is unsupported, and its cases are skipped. So is a case whose
+`needs` names a level that is.
+
+### What the suite cannot see
+
+It asks over the wire, for a few seconds. These rules are the runtime's own to
+test:
+
+- `version` changes when a tool comes, goes or changes;
+- a request that is too large is a 413, and a token is compared in constant
+  time;
+- an endpoint without a token refuses another host (the suite sees this only
+  when it runs without `--token-env`, and then by a forwarded request);
+- a settled answer waits 10 minutes, and a call that runs longer than that is
+  still collected;
+- the websocket's side of things: the same `runtime/id` when redialing,
+  backing off, stopping for good when told to, and an answer too long for a
+  frame;
+- no secret and no stack trace in a message.
 
 ## Versions
 

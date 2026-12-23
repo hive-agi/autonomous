@@ -223,8 +223,12 @@ authenticated them, so whoever can post to that endpoint can be anyone:
   but `application/json`, so a web page cannot reach it through a visitor's
   browser.
 - `autonomous.ring.protocol` and the [SDKs](../sdk/README.md) do this, and
-  refuse to start with a blank token. For an endpoint of your own,
+  refuse to start with a missing or blank token. For an endpoint of your own,
   `bb conformance --url ..` checks each of them.
+- For development they serve their own host without a token when told to
+  (`:loopback? true`, `{ loopback: true }`, `loopback=True`). Every process on
+  the host can then be anyone. Never do it behind a reverse proxy on the same
+  host: one that adds no `X-Forwarded-For` makes the whole network look local.
 
 ## What to check before exposing an app
 

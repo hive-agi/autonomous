@@ -16,7 +16,7 @@ Neither package is on npm or PyPI yet. Both are a single file without
 dependencies: copy it, or install from this repository.
 
 ```sh
-bb test-sdk            # unit tests and conformance of each, over every transport
+bb test-sdk            # unit tests and conformance of each, over every transport, with a token and without
 bb test-sdk js         # one of them
 ```
 

@@ -5,7 +5,8 @@
 
    A kit program takes a mode: `connect URL` dials a bridge, any other mode
    serves the protocol over HTTP and prints its URL as the first line. The
-   token is in KIT_TOKEN."
+   token is in KIT_TOKEN. The :open-modes are judged a second time with none,
+   when the endpoint must serve its own host alone."
   (:require [babashka.process :as p]
             [clojure.string :as str])
   (:import (java.net ServerSocket)
@@ -17,12 +18,20 @@
 
 (def sdks
   {"js"     {:dir "sdk/js" :unit ["node" "--test"]
-             :kit ["node" "conformance/kit.js"] :modes ["serve" "serve-fetch" "connect"]}
+             :kit ["node" "conformance/kit.js"] :modes ["serve" "serve-fetch" "connect"]
+             :open-modes ["serve"]} ; a fetch handler cannot see where its caller is
    "python" {:dir "sdk/python" :unit [python "-W" "error" "-m" "unittest" "discover" "-s" "tests"]
-             :kit [python "conformance/kit.py"] :modes ["serve" "serve-asgi" "connect"]}})
+             :kit [python "conformance/kit.py"] :modes ["serve" "serve-asgi" "connect"]
+             :open-modes ["serve" "serve-asgi"]}})
 
-(def ^:private kit-env
-  {"KIT_TOKEN" "conformance-kit-token" "PYTHONDONTWRITEBYTECODE" "1"})
+(defn- kit-env
+  "The environment of a kit whose endpoint takes `token`, \"\" for none."
+  [token]
+  {"KIT_TOKEN" token "PYTHONDONTWRITEBYTECODE" "1"})
+
+(def ^:private a-token "conformance-kit-token")
+
+(def ^:private no-token "")
 
 (def ^:private patience-ms 60000)
 
@@ -37,18 +46,19 @@
     (do (p/destroy-tree proc) 124)))
 
 (defn- run
-  "Exit code of `cmd` run in `dir`, its output passed through."
-  [dir cmd]
-  (bounded-exit (p/process {:cmd cmd :dir dir :extra-env kit-env :out :inherit :err :inherit
+  "Exit code of `cmd` run in `dir` with `token`, its output passed through."
+  [dir token cmd]
+  (bounded-exit (p/process {:cmd cmd :dir dir :extra-env (kit-env token) :out :inherit :err :inherit
                             :shutdown p/destroy-tree})))
 
-(defn- conformance [& args]
-  (run "." (into ["bb" "conformance" "--token-env" "KIT_TOKEN"] args)))
+(defn- conformance [token & args]
+  (run "." token (cond-> (into ["bb" "conformance"] args)
+                   (not= no-token token) (conj "--token-env" "KIT_TOKEN"))))
 
 (defn- with-kit
-  "(f kit-process) while the kit of `sdk` runs with `args`."
-  [{:keys [dir kit]} args f]
-  (let [proc (p/process {:cmd (into kit args) :dir dir :extra-env kit-env :err :inherit
+  "(f kit-process) while the kit of `sdk` runs with `token` and `args`."
+  [{:keys [dir kit]} token args f]
+  (let [proc (p/process {:cmd (into kit args) :dir dir :extra-env (kit-env token) :err :inherit
                          :shutdown p/destroy-tree})]
     (try (f proc) (finally (p/destroy-tree proc)))))
 
@@ -57,26 +67,28 @@
          patience-ms nil))
 
 (defn- judge
-  "Exit code of the conformance run of `sdk` over binding `mode`."
-  [sdk mode]
+  "Exit code of the conformance run of `sdk` over binding `mode` with `token`."
+  [sdk mode token]
   (if (= "connect" mode)
     (let [port (str (free-port))]
-      (with-kit sdk ["connect" (str "ws://127.0.0.1:" port "/autonomous/ws")]
-        (fn [_] (conformance "--ws" port))))
-    (with-kit sdk [mode]
+      (with-kit sdk token ["connect" (str "ws://127.0.0.1:" port "/autonomous/ws")]
+        (fn [_] (conformance token "--ws" port))))
+    (with-kit sdk token [mode]
       (fn [proc]
         (let [url (first-line proc)]
-          (if (str/blank? url) 1 (conformance "--url" url)))))))
+          (if (str/blank? url) 1 (conformance token "--url" url)))))))
 
 (defn check
   "Rows [what exit-code] of every check of SDK `id`."
   [id]
-  (let [{:keys [dir unit modes] :as sdk} (sdks id)]
-    (into [[(str id " unit tests") (run dir unit)]]
-          (map (fn [mode]
-                 (println (str "\n== " id " " mode))
-                 [(str id " conformance, " mode) (judge sdk mode)]))
-          modes)))
+  (let [{:keys [dir unit modes open-modes] :as sdk} (sdks id)
+        row (fn [token suffix]
+              (fn [mode]
+                (println (str "\n== " id " " mode suffix))
+                [(str id " conformance, " mode suffix) (judge sdk mode token)]))]
+    (-> [[(str id " unit tests") (run dir a-token unit)]]
+        (into (map (row a-token "")) modes)
+        (into (map (row no-token " without a token")) open-modes))))
 
 (defn -main [& ids]
   (let [ids  (or (seq ids) (sort (keys sdks)))

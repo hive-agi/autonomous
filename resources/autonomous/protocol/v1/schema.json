@@ -123,7 +123,7 @@
       "required": ["op"]
     },
     "ReleaseRequest": {
-      "description": "Level lease. Give the lease back. Releasing what one does not hold changes nothing.",
+      "description": "Level lease. Give the lease back; needs no scope. Releasing what one does not hold changes nothing. Answers Released.",
       "type": "object",
       "properties": {
         "op": {"const": "release"},
@@ -278,7 +278,7 @@
         },
         "output-schema": {"type": "object"},
         "annotations": {
-          "description": "MCP tool annotations. readOnlyHint true: the tool changes nothing.",
+          "description": "MCP tool annotations. readOnlyHint true: the tool changes nothing, and no lease holds it up.",
           "type": "object"
         },
         "scopes": {"description": "What a caller needs, all of it.", "type": "array", "items": {"type": "string"}}
@@ -313,6 +313,12 @@
         "until": {"description": "Milliseconds since the Unix epoch.", "type": "integer"}
       },
       "required": ["actor", "until"]
+    },
+    "Released": {
+      "description": "The ok of release, also when the caller held nothing.",
+      "type": "object",
+      "properties": {"released": {"const": true}},
+      "required": ["released"]
     },
     "JournalPage": {
       "description": "The ok of journal.",
@@ -363,7 +369,7 @@
         "protocol": {"description": "Absent: 1.", "const": 1},
         "token": {"description": "A runtime token: its actor names the app.", "type": "string"},
         "runtime/id": {
-          "description": "Kept across redials, so that agents attached to this runtime stay attached.",
+          "description": "Kept across redials, so that agents attached to this runtime stay attached. Absent or malformed: the bridge picks one, which welcome names.",
           "type": "string",
           "pattern": "^[A-Za-z0-9._-]{1,64}$"
         },
