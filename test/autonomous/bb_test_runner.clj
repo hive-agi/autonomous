@@ -57,6 +57,7 @@
     autonomous.openapi-invoke-test
     autonomous.openapi-boundary-strata-test
     autonomous.openapi-pure-strata-test
+    autonomous.jdk-http-test
     autonomous.protobuf-test
     autonomous.asyncapi-core-test
     autonomous.asyncapi-source-test
