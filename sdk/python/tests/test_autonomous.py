@@ -475,12 +475,14 @@ class FakeSocket:
     def __init__(self, frames, closes=True):
         self.frames, self.closes, self.sent, self.left = list(frames), closes, [], False
 
-    async def __aenter__(self):
-        await asyncio.sleep(0)
+    def __await__(self):
+        yield from asyncio.sleep(0).__await__()
         return self
 
-    async def __aexit__(self, *_):
+    async def close(self):
         self.left = True
+        if not self.closes:
+            await asyncio.sleep(self.close_timeout)
 
     async def send(self, text):
         self.sent.append(json.loads(text))
@@ -506,8 +508,9 @@ class ConnectTest(unittest.TestCase):
         """Let `connect` be given `sockets`, one for each dial, and wait little between them."""
         dialed = []
 
-        def connect(_url, **_options):
+        def connect(_url, close_timeout=10, **_options):
             dialed.append(sockets[len(dialed)])
+            dialed[-1].close_timeout = close_timeout
             return dialed[-1]
         for name, fake in (("_websockets", lambda: (connect, (OSError,))), ("_backoff", lambda _attempt: 0.001)):
             self.addCleanup(setattr, autonomous, name, getattr(autonomous, name))
@@ -535,6 +538,51 @@ class ConnectTest(unittest.TestCase):
                 self.assertEqual((seen[-1], seen.count(status)), (status, 1))
                 self.assertEqual(len(dialed), 1, "it does not dial again")
                 self.assertTrue(status == "connecting" or dialed[0].left, "no socket is left open")
+
+
+    def statuses(self, *sockets, until=2):
+        """What `connect` reports until it dialed `until` times or returned, and how long that took."""
+        dialed, seen = self.dial(*sockets), []
+
+        async def scenario():
+            enough = asyncio.Event()
+
+            def on_status(status, info):
+                if enough.is_set():
+                    return
+                seen.append((status, info.get("reason") or info.get("message")))
+                if len([s for s, _ in seen if s == "connecting"]) == until:
+                    enough.set()
+            task = asyncio.ensure_future(Autonomous("x").connect("ws://b/", "t", on_status=on_status))
+            waiting = asyncio.ensure_future(enough.wait())
+            await asyncio.wait({task, waiting}, timeout=5, return_when=asyncio.FIRST_COMPLETED)
+            task.cancel(), waiting.cancel()
+            await asyncio.wait({task, waiting})
+        started = time.monotonic()
+        asyncio.run(scenario())
+        self.assertTrue(all(s.left for s in dialed[:1]))
+        return seen, time.monotonic() - started
+
+    def test_a_refusal_is_enough_to_dial_again_whether_a_close_follows_or_not(self):
+        for closes in (True, False):
+            with self.subTest(closes=closes):
+                seen, seconds = self.statuses(FakeSocket([refused("ws/bad-frame", "not a frame")], closes),
+                                              FakeSocket([]))
+                self.assertEqual(seen, [("connecting", None), ("reconnecting", "not a frame"), ("connecting", None)])
+                self.assertLess(seconds, 2)
+
+    def test_a_refusal_dialing_again_would_only_repeat_ends_the_connection(self):
+        for type_ in sorted(autonomous._FATAL):
+            with self.subTest(type=type_):
+                seen, seconds = self.statuses(FakeSocket([refused(type_)], closes=False))
+                self.assertEqual(seen, [("connecting", None), ("refused", "no")])
+                self.assertLess(seconds, 2)
+
+    def test_a_refusal_that_says_nothing_is_no_reason_to_stop(self):
+        for error in (None, "no", {"type": ["ws/replaced"]}):
+            with self.subTest(error=error):
+                seen, _ = self.statuses(FakeSocket([{"ws/type": "refused", "error": error}]), FakeSocket([]))
+                self.assertEqual([s for s, _ in seen], ["connecting", "reconnecting", "connecting"])
 
 
 JSON = {"content-type": "application/json"}

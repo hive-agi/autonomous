@@ -56,6 +56,7 @@ JOURNAL_CAP = 500
 MAX_BODY_BYTES = 4 * 1024 * 1024
 MAX_FRAME_BYTES = 4 * 1024 * 1024  # a bridge closes the socket on a longer one
 MAX_FRAME_DEPTH = 128  # a bridge reads none that nests deeper
+CLOSE_SECONDS = 1  # how long a bridge may take to confirm that a socket closes
 
 
 def _now_ms() -> int:
@@ -1040,7 +1041,7 @@ class Autonomous:
         again whenever the socket closes. Returns when the bridge refuses for
         good; cancel it to stop. Needs the `websockets` package."""
         hello = _hello(token, runtime_id or f"py-{random.getrandbits(32):08x}", label, kind)
-        await _connect(self, url, hello, on_status)
+        await _Link(self, url, hello, on_status).run()
 
     def connect_in_background(self, url: str, token: str, **options: Any) -> threading.Thread:
         """`connect` on a daemon thread with a loop of its own, for an app
@@ -1239,28 +1240,12 @@ def _response_frame(id: Any, answer: dict) -> str:
     return text if why is None else frame(_refusal("tool-threw", why))
 
 
-async def _serve_socket(runtime: Autonomous, socket: Any, say: Callable, running: set) -> Optional[dict]:
-    """Answer the bridge until the socket closes; the error of a refusal that
-    dialing again would only repeat, else None."""
-    async def answer(frame: dict) -> None:
-        reply = await runtime.answer_async(frame.get("request"))
-        await socket.send(_response_frame(frame.get("id"), reply))
-
-    async for text in socket:
-        try:
-            frame = _loads(text)
-        except (ValueError, RecursionError):
-            continue
-        kind = frame.get("ws/type") if isinstance(frame, dict) else None
-        if kind == "welcome":
-            say("open", {"target": frame.get("target"), "runtime_id": frame.get("runtime/id")})
-        elif kind == "refused" and (frame.get("error") or {}).get("type") in _FATAL:
-            return frame["error"]
-        elif kind == "request":
-            task = asyncio.ensure_future(answer(frame))
-            running.add(task)
-            task.add_done_callback(lambda t: (running.discard(t), t.cancelled() or t.exception()))
-    return None
+def _keep(tasks: set, work: Awaitable) -> None:
+    """Run `work` in the background, in `tasks` until it ends. Its socket may
+    be gone by then, and that harms nobody."""
+    task = asyncio.ensure_future(work)
+    tasks.add(task)
+    task.add_done_callback(lambda t: (tasks.discard(t), t.cancelled() or t.exception()))
 
 
 def _websockets() -> tuple:
@@ -1283,31 +1268,105 @@ def _hello(token: str, runtime_id: str, label: str, kind: str) -> dict:
             "runtime/kind": kind, "runtime/label": label}
 
 
-async def _connect(runtime: Autonomous, url: str, hello: dict, on_status: Callable[[str, dict], Any]) -> None:
-    connect, failures = _websockets()
-    attempt, running = 0, set()
+def _is_fatal(error: dict) -> bool:
+    """Would dialing again only repeat the refusal `error`?"""
+    return isinstance(error.get("type"), str) and error["type"] in _FATAL
 
-    def say(status: str, info: dict) -> None:
-        nonlocal attempt
-        attempt = 0 if status == "open" else attempt
+
+def _frame_in(text: str | bytes) -> dict:
+    """The frame in `text`; an empty one, which says nothing, when there is none."""
+    try:
+        frame = _loads(text)
+    except (ValueError, RecursionError):
+        return {}
+    return frame if isinstance(frame, dict) else {}
+
+
+class _Link:
+    """The connection of one runtime to one bridge, over one socket after
+    another."""
+
+    def __init__(self, runtime: Autonomous, url: str, hello: dict, on_status: Callable[[str, dict], Any]):
+        self.runtime, self.url, self.hello, self.on_status = runtime, url, hello, on_status
+        self.attempt = 0  # dials since the last welcome
+        self.answering: set[asyncio.Future] = set()  # an event loop keeps only weak references
+        self.closing: set[asyncio.Future] = set()
+
+    # -- what is told ---------------------------------------------------------
+
+    def say(self, status: str, info: dict) -> None:
         try:
-            on_status(status, info)
+            self.on_status(status, info)
         except Exception:  # an observer must not break the link
             pass
 
-    while True:
-        say("connecting", {"url": url})
-        why = "closed"
+    def lost(self, reason: str) -> float:
+        """Tell that the socket is gone, and answer the seconds until the next dial."""
+        delay = _backoff(self.attempt)
+        self.attempt += 1
+        self.say("reconnecting", {"reason": reason, "in_seconds": delay, "attempt": self.attempt})
+        return delay
+
+    # -- one frame ------------------------------------------------------------
+
+    def welcomed(self, frame: dict) -> None:
+        self.attempt = 0
+        self.say("open", {"target": frame.get("target"), "runtime_id": frame.get("runtime/id")})
+
+    async def answer(self, socket: Any, frame: dict) -> None:
+        reply = await self.runtime.answer_async(frame.get("request"))
+        await socket.send(_response_frame(frame.get("id"), reply))
+
+    # -- one socket -----------------------------------------------------------
+
+    async def refusal_on(self, socket: Any) -> Optional[dict]:
+        """Answer the bridge until it refuses this runtime, and return that
+        error, or until the socket closes, and return None. A refusal is
+        enough: not every server closes the socket after it."""
+        async for text in socket:
+            frame = _frame_in(text)
+            kind = frame.get("ws/type")
+            if kind == "welcome":
+                self.welcomed(frame)
+            elif kind == "request":
+                _keep(self.answering, self.answer(socket, frame))
+            elif kind == "refused":
+                error = frame.get("error")
+                return error if isinstance(error, dict) else {}
+        return None
+
+    async def serve(self, dial: Callable) -> Optional[dict]:
+        """Dial one socket and serve it to its end: what `refusal_on` returns.
+        Nobody waits for it to close."""
+        socket = await dial(self.url, max_size=MAX_FRAME_BYTES, close_timeout=CLOSE_SECONDS)
         try:
-            async with connect(url, max_size=MAX_BODY_BYTES) as socket:
-                await socket.send(_wire(hello))
-                refused = await _serve_socket(runtime, socket, say, running)
-            if refused:
-                say("refused", refused)
+            await socket.send(_wire(self.hello))
+            return await self.refusal_on(socket)
+        finally:
+            _keep(self.closing, socket.close())
+
+    # -- all of them ----------------------------------------------------------
+
+    async def keep(self) -> None:
+        """Serve one socket after another until a refusal that dialing again
+        would only repeat."""
+        dial, failures = _websockets()
+        while True:
+            self.say("connecting", {"url": self.url})
+            try:
+                error = await self.serve(dial)
+                why = "closed" if error is None else _text_of(lambda: error["message"], "refused")
+            except failures as e:
+                error, why = None, str(e) or type(e).__name__
+            if error and _is_fatal(error):
+                self.say("refused", error)
                 return
-        except failures as e:
-            why = str(e) or type(e).__name__
-        delay = _backoff(attempt)
-        attempt += 1
-        say("reconnecting", {"reason": why, "in_seconds": delay, "attempt": attempt})
-        await asyncio.sleep(delay)
+            await asyncio.sleep(self.lost(why))
+
+    async def run(self) -> None:
+        """`keep`, and however that ends, wait for the sockets that still close."""
+        try:
+            await self.keep()
+        finally:
+            if self.closing:
+                await asyncio.wait(self.closing)
