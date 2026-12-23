@@ -9,7 +9,7 @@
             [autonomous.bridge.ledger :as ledger]
             [autonomous.bridge.port :as port]
             [autonomous.bridge.session :as s]
-            [autonomous.domain.fleet]
+            [autonomous.domain.fleet :as fleet]
             [autonomous.mcp.server :as server]
             [clojure.test :refer [deftest is testing]]
             [autonomous.mcp.stdio :as stdio]))
@@ -140,6 +140,25 @@
       (is (contains? (set (map :name (server/list-tools srv rw))) "api__refund"))
       (is (not= fp-down (server/tools-fingerprint srv rw))))))
 
+(deftest a-target-that-goes-down-is-reported-once
+  (let [state  (atom down)
+        api    (app-responder "api" ["refund"])
+        srv    (server/server (second (member "api" (fn [req rt] (@state req rt)) (ledger/open {:ledger/kind :memory}))))
+        report (fn [] (let [w (java.io.StringWriter.)]
+                        (binding [*err* w] (server/list-tools srv rw))
+                        (str w)))]
+    (is (= (str "[autonomous] app api is down, none of its tools are listed: "
+                ":channel/connect-failed cannot reach nREPL")
+           (clojure.string/trim (report)))
+        "an app that is down must not look like an app without tools")
+    (is (= "" (report)) "said once, not at every look")
+    (reset! state (fn [_ _] {:error {:type :tool-threw :message "bad manifest"}}))
+    (is (clojure.string/includes? (report) ":tool-threw bad manifest") "another reason is news")
+    (reset! state api)
+    (is (= "" (report)))
+    (reset! state down)
+    (is (clojure.string/includes? (report) ":channel/connect-failed") "and so is a second fall")))
+
 (deftest single-mode-names-stay-as-they-were
   (let [l   (ledger/open {:ledger/kind :memory})
         srv (server/server (second (member "todo" (app-responder "todo" ["todo_add"]) l)))
@@ -147,7 +166,13 @@
     (is (contains? names "todo_add"))
     (is (not (contains? names "autonomous_apps")))
     (is (= {:ok {:app "todo" :tool "todo_add" :runtime nil}} (:answer (call srv rw "todo_add" {}))))
-    (is (= [1 ["todo_add"]] (server/tools-fingerprint srv rw)))))
+    (is (= [1 ["todo_add"]] (subvec (server/tools-fingerprint srv rw) 0 2)))))
+
+(deftest a-redeploy-that-kept-its-version-and-names-moves-the-fingerprint
+  (let [described (fn [text] [{:target "todo" :status :up
+                               :manifest {:version 3 :tools [{:name "todo_add" :description text}]}}])]
+    (is (= (fleet/fingerprint (described "Add")) (fleet/fingerprint (described "Add"))))
+    (is (not= (fleet/fingerprint (described "Add")) (fleet/fingerprint (described "Add a todo"))))))
 
 (deftest single-mode-never-lists-an-invalid-name
   (let [l   (ledger/open {:ledger/kind :memory})

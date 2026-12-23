@@ -2,31 +2,15 @@
   "EDN to JSON and back, for MCP. Keywords keep their namespace
    (:todo/add is \"todo/add\"), sets become arrays, non-finite numbers
    become strings (JSON has none). Pure."
-  (:require [clojure.data.json :as json]))
+  (:require [autonomous.domain.answer :as answer]
+            [autonomous.domain.wire :as wire]
+            [clojure.data.json :as json])
+  (:import (java.io PushbackReader StringReader)))
 
-(defn- key->str [k]
-  (cond (keyword? k) (subs (str k) 1)
-        :else        (str k)))
-
-(defn- non-finite? [x]
-  (and (double? x) (or (not= x x) (= x ##Inf) (= x ##-Inf))))
-
-(defn ->json-data
-  "`x` as data any JSON writer accepts unchanged: keywords keep their
-   namespace (:todo/add is \"todo/add\"), sets and seqs become vectors,
-   uuids and insts become strings, non-finite numbers become strings (JSON
-   has none). All shaping happens here, so the codec runs with no options:
-   ClojureWasm's write-str takes none and refuses lists and sets."
-  [x]
-  (cond
-    (nil? x)                   nil
-    (keyword? x)               (key->str x)
-    (or (symbol? x) (uuid? x)) (str x)
-    (inst? x)                  (let [s (pr-str x)] (subs s 7 (dec (count s))))   ; #inst "..." -> ISO-8601
-    (non-finite? x)            (str x)
-    (map? x)                   (into {} (map (fn [[k v]] [(key->str k) (->json-data v)])) x)
-    (coll? x)                  (mapv ->json-data x)
-    :else                      x))
+(def ->json-data
+  "`x` as data any JSON writer accepts unchanged
+   (autonomous.domain.wire/->json-data)."
+  wire/->json-data)
 
 (defn write
   "JSON text of EDN `x`."
@@ -43,3 +27,30 @@
    For JSON documents read as documents (a JSON tool spec, a JSON Schema)."
   [s]
   (json/read-str s))
+
+(defn- unreadable
+  "L0 Promote: the refusal of text that is not one JSON value, and `why`."
+  [why]
+  (answer/refusal :json/unreadable why))
+
+(defn- first-value
+  "L1 Collect: Ok of the JSON value text `s` begins with, when nothing but
+   space follows it."
+  [s]
+  (let [in    (PushbackReader. (StringReader. s) 64)
+        value (json/read in)]
+    (if (= ::end (json/read in :eof-error? false :eof-value ::end))
+      (answer/ok value)
+      (unreadable "more than one JSON value"))))
+
+(defn read-one
+  "L2 Collect: Ok of the one JSON value text `s` is, object keys as strings,
+   or a :json/unreadable refusal: not JSON, more after the value, or nested
+   deeper than anything here walks. For text from a peer, which may be
+   anything."
+  [s]
+  (try
+    (answer/let-answer [value (first-value s)]
+      (if (wire/nested-within? wire/max-depth value) (answer/ok value) (unreadable "nested too deep")))
+    (catch Exception _not-json (unreadable "not JSON"))
+    (catch StackOverflowError _too-deep (unreadable "nested too deep"))))

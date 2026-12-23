@@ -187,14 +187,15 @@
 
 (defn- single-fingerprint
   "L1 Promote: a single-mode fingerprint from the one target's
-   [_ status version names]: version and names while up, else nothing."
-  [[[_ status version names]]]
-  (if (= :up status) [version names] [nil []]))
+   [_ status version names tools-hash]: the last three while up, else
+   nothing."
+  [[[_ status version names tools-hash]]]
+  (if (= :up status) [version names tools-hash] [nil [] nil]))
 
 (defn tools-fingerprint
   "L2 Pipeline: what changes when the tool list a session sees changes.
-   Single mode: the app's manifest version and tool names. Fleet: per
-   target its status and, when up, its version and tool names."
+   Single mode: the app's manifest version, tool names and a hash of its
+   tools. Fleet: per target its status and, when up, the same."
   [srv session]
   (let [{:keys [fingerprint]} (app-surface srv session)]
     (if (= :single (get-in srv [:fleet :mode]))

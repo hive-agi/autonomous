@@ -227,11 +227,13 @@
 
 (defn fingerprint
   "What changes when the fleet surface changes: per target its status and,
-   when up, its manifest version and tool names."
+   when up, its manifest version, its tool names and a hash of the tools as
+   listed. The hash is for a runtime whose version starts over at every
+   deploy: another schema under the same version and names is a change."
   [probes]
   (mapv (fn [{:keys [target status manifest]}]
           (if (= :up status)
-            [target status (:version manifest) (mapv :name (:tools manifest))]
+            [target status (:version manifest) (mapv :name (:tools manifest)) (hash (:tools manifest))]
             [target status]))
         probes))
 
@@ -291,8 +293,9 @@
 (defmethod surface :single [_ [p]]
   (let [m      (when (= :up (:status p)) (:manifest p))
         valid? #(naming/valid-tool-name? (:name %))
-        kept   (filterv valid? (:tools m))
-        bad    (vec (remove valid? (:tools m)))
+        listed (distinct-by-name (:tools m))
+        kept   (filterv valid? listed)
+        bad    (vec (remove valid? listed))
         apps   (:apps (merge-probes [p]))]
     {:app       (:app m)
      :tools     kept

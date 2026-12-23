@@ -18,6 +18,12 @@
                   (str what " requires scopes " (scope/names required))
                   {:granted (scope/names granted)}))
 
+(defn- known-to
+  "The sorted keys of `affordances` ({name affordance}) that `grant` covers:
+   what its manifest lists. A refusal must not name the others."
+  [affordances grant]
+  (vec (sort (keep (fn [[k a]] (when (scope/allowed? (:scopes a) (:scopes grant)) k)) affordances))))
+
 (defn plan-call
   "Plan a call of tool `tool-name` with `args` by `grant` at `now`.
    Checks, in order: the tool exists, the grant's scopes cover it, no other
@@ -28,7 +34,7 @@
     (cond
       (nil? tool)
       (refuse (answer/refusal :unknown-tool (str "no tool named " tool-name)
-                              {:known (vec (sort (keys (:tools snapshot))))}))
+                              {:known (known-to (:tools snapshot) grant)}))
 
       (not (scope/allowed? (:scopes tool) (:scopes grant)))
       (refuse (forbidden tool-name (:scopes tool) (:scopes grant)))
@@ -53,7 +59,7 @@
     (cond
       (nil? r)
       (refuse (answer/refusal :unknown-resource (str "no resource " uri)
-                              {:known (vec (sort (keys (:resources snapshot))))}))
+                              {:known (known-to (:resources snapshot) grant)}))
 
       (not (scope/allowed? (:scopes r) (:scopes grant)))
       (refuse (forbidden uri (:scopes r) (:scopes grant)))

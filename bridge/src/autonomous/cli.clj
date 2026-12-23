@@ -6,9 +6,13 @@
             --dir PATH         app directory (finds shadow-cljs.edn / port files)
             --build ID         shadow build (default: the first in shadow-cljs.edn)
             --port N | --port-file PATH | --host H | --clj
+            --url URL          an app that serves the autonomous protocol
+                               itself, in any language (doc/protocol.md)
+            --token-env NAME   with --url: the environment variable holding
+                               the bearer token the app expects
             --target-id ID     app id (default: the dir name)
-                               repeat --dir / --port / --port-file to serve a
-                               fleet: tools are named <app>__<tool>
+                               repeat --dir / --port / --port-file / --url to
+                               serve a fleet: tools are named <app>__<tool>
             --fleet            fleet naming even for one target
             --probe-ms N       how long a fleet waits for an app (default 1500)
             --http [HOST:]PORT serve MCP over HTTP instead of stdio
@@ -31,6 +35,8 @@
             --actor NAME --scopes read,write
      plan   compile one workflow EDN file to canonical plan EDN
      graph  emit a stable-ID graph from the same compiled plan
+     conformance  judge a runtime that speaks the autonomous protocol, in
+            any language (autonomous.conformance.cli, doc/protocol.md)
 
    Only stdout carries MCP in stdio mode; everything else goes to stderr."
   (:require [autonomous.bridge.client :as client]
@@ -300,7 +306,8 @@
     "token" (token args)
     "plan" (plan-command args)
     "graph" (graph-command args)
-    (do (err "usage: autonomous serve|token|plan|graph [options]") 2)))
+    "conformance" ((requiring-resolve 'autonomous.conformance.cli/run) args)
+    (do (err "usage: autonomous serve|token|plan|graph|conformance [options]") 2)))
 
 (defn -main [& [command & args]]
   (let [code (dispatch command args)]

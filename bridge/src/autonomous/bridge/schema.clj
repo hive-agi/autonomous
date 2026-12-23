@@ -89,12 +89,29 @@
    [:fn {:error/message "a bearer token rides https, or plain http to this host only"}
     bearer-transport-ok?]])
 
+(def ProtocolTarget
+  "An app that serves the autonomous protocol itself at :url
+   (autonomous.bridge.protocol). Credentials as in HttpTarget: they prove
+   the bridge to the app."
+  [:and
+   [:map
+    [:target/kind [:= :protocol]]
+    [:target/id :string]
+    [:url CleanUrl]
+    [:token-env {:optional true} :string]
+    [:token {:optional true} no-literal-token]
+    [:credentials {:optional true} CredentialPolicy]
+    [:timeout-ms {:optional true} [:int {:min 100}]]]
+   [:fn {:error/message "a bearer token rides https, or plain http to this host only"}
+    bearer-transport-ok?]])
+
 (def Target
   [:multi {:dispatch :target/kind}
    [:nrepl NreplTarget]
    [:local LocalTarget]
    [:ws WsTarget]
-   [:http HttpTarget]])
+   [:http HttpTarget]
+   [:protocol ProtocolTarget]])
 
 (def TargetId
   [:and :string [:fn {:error/message "a target id is 1..48 of [A-Za-z0-9._-]"}

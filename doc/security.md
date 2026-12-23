@@ -210,6 +210,26 @@ away cannot be detected: with stderr redirected to `/dev/null` the ask
 still goes out and the operator sees nothing. Run the gate with its stderr
 on a terminal or a log the operator reads.
 
+## An app that the bridge calls over HTTP
+
+A `--url` target ([protocol](protocol.md)) is an app that serves one endpoint
+to the bridge. Each request names the agent and its scopes, as the bridge
+authenticated them, so whoever can post to that endpoint can be anyone:
+
+- The bearer token (`--token-env NAME`) is what makes the bridge the only one.
+  It is a secret between the two, not an agent's token. The bridge refuses to
+  send it over plain HTTP beyond this host.
+- The endpoint refuses a request with an `Origin` header and any content type
+  but `application/json`, so a web page cannot reach it through a visitor's
+  browser.
+- `autonomous.ring.protocol` and the [SDKs](../sdk/README.md) do this, and
+  refuse to start with a missing or blank token. For an endpoint of your own,
+  `bb conformance --url ..` checks each of them.
+- For development they serve their own host without a token when told to
+  (`:loopback? true`, `{ loopback: true }`, `loopback=True`). Every process on
+  the host can then be anyone. Never do it behind a reverse proxy on the same
+  host: one that adds no `X-Forwarded-For` makes the whole network look local.
+
 ## What to check before exposing an app
 
 - The nREPL port is bound to localhost and not forwarded anywhere.

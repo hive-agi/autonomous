@@ -1,7 +1,7 @@
 ;; The bridge on babashka: `bb serve --dir ../todo`, one cheap process per
 ;; agent (or one per fleet), the same code as the JVM bridge. ClojureWasm runs
 ;; the same namespaces (`cljw -cp ... -m autonomous.cli serve`), stdio only.
-{:paths ["src" "test" "test-cljc" "bridge/src" "bridge/test" "example/sim/src" "example/sim/test" "bb-mcp/src" "bb-mcp/test"]
+{:paths ["src" "resources" "test" "test-cljc" "bridge/src" "bridge/test" "example/sim/src" "example/sim/test" "bb-mcp/src" "bb-mcp/test"]
  :deps {metosin/malli                {:mvn/version "0.20.3"}
         io.github.hive-agi/bb-mcp    {:mvn/version "1.4.3"}
         io.github.hive-agi/hive-addon {:mvn/version "1.1.14"}
@@ -18,6 +18,12 @@
 
   token {:doc  "Mint a bearer token: --actor NAME --scopes read,write"
          :task (apply (requiring-resolve 'autonomous.cli/-main) "token" *command-line-args*)}
+
+  conformance {:doc  "Judge a runtime that speaks the autonomous protocol: --url URL | --ws PORT [--token-env NAME] [--level core,lease] (doc/protocol.md)"
+               :task (apply (requiring-resolve 'autonomous.cli/-main) "conformance" *command-line-args*)}
+
+  test-sdk {:doc  "The SDKs in other languages: unit tests, then the conformance suite over every binding: [js] [python] (sdk/README.md)"
+            :task (apply (requiring-resolve 'autonomous.e2e.sdk-runner/-main) *command-line-args*)}
 
   test  {:doc  "Every unit suite on babashka, from bridge/ (the datahike ledger contract is JVM-only)"
          :task (shell {:dir "bridge"} "bb" "--config" "../bb.edn" "-m" "autonomous.bb-test-runner")}

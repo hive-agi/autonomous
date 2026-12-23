@@ -8,6 +8,7 @@
             [autonomous.domain.decision :as decision]
             [autonomous.domain.journal :as journal]
             [autonomous.domain.manifest :as manifest]
+            [autonomous.domain.message :as message]
             [autonomous.domain.pending :as pending]
             [autonomous.domain.schema :as s]
             [autonomous.domain.scope :as scope]
@@ -92,6 +93,17 @@
       (handle req (decision/grant-of req)))
     (catch #?(:clj Throwable :cljs :default) e
       (answer/from-exception e))))
+
+(defn rpc-json
+  "`rpc` over the protocol's JSON form: a Request as JSON data (string
+   keys), its Answer as JSON data. The platform's own JSON codec turns
+   either into text. Never throws."
+  [json]
+  (message/write
+   (let [req (message/read-request json)]
+     (if (map? req)
+       (rpc req)
+       (answer/refusal :bad-request "a request is a JSON object")))))
 
 (defn ^:export rpc-str
   "`rpc` over text: read an EDN Request, answer printed EDN. A bridge

@@ -18,6 +18,59 @@ Load `autonomous.re-frame` or `autonomous.re-frame2`, never both: each needs
 its own re-frame on the classpath. Loading either one registers the effect
 and the coeffect, as requiring http-fx registers `:http-xhrio`.
 
+## Start here: one call
+
+An app that knows nothing of agents becomes operable with one call, after the
+namespaces that register handlers are loaded. Nothing in its registrations
+changes:
+
+```clojure no-run
+(ns todo.agentic
+  (:require [autonomous.re-frame :as arf]))
+
+(arf/start!
+  {:app    {:name "todo" :description "A todo list. Add with todo_add."}
+   :tools  {:events {:todo/add {:description "Add a todo item. Answers the visible todos."
+                                :input [:map [:text [:string {:min 1 :max 200}]]]
+                                :event-args [:text]      ; {:text "milk"} -> [:todo/add "milk"]
+                                :result-sub [:todos/visible]}}
+            :subs   {:todos/visible {:description "The visible todos"}}}
+   :db     {:paths [[:todos] [:filter]] :redact [[:user :email]]}
+   :bridge {:url "wss://bridge.example/autonomous/ws" :token "aut_..."}})
+```
+
+re-frame2, whose frame names the observer and is made after the call:
+
+```clojure no-run
+(adapter/start!
+  {:app   {:name "todo" :description "A todo list. Add with todo_add."}
+   :frame :app/main                       ; of :db and of every tool that names none
+   :tools {:events {:todo/add {:description "Add a todo item" :event-args [:text]
+                               :result-sub [:todos/visible]}}}
+   :db    {:paths [[:todos]]}})
+(rf/make-frame {:id :app/main :interceptors [adapter/journal-interceptor-id]})
+```
+
+| option | what it does | default |
+|---|---|---|
+| `:app` | `{:name :description :version}`. The description is the first thing an agent reads | required |
+| `:tools` | `{:events {id spec} :subs {id spec}}`, beside the tools [declared at registration](#declaring-tools) | none |
+| `:frame` | re-frame2 only: the frame of `:db` and of every tool that names none | the ambient frame |
+| `:db` | shows app-db as a resource: `:paths`, `:redact`, `:uri`, `:scopes`, `:description`. Without `:paths`, all of it | not shown |
+| `:observe` | journals every event, so agents see what the human did: `:payloads?`, `:ignore`, or `false` | event ids, no arguments |
+| `:trace` | records spans: `true` or the options of `install-tracing!`. re-frame 1 only | off |
+| `:dev?` | installs the `:admin` development tools: pass `goog.DEBUG`. re-frame 1 only | off |
+| `:bridge` | dials a bridge ([websocket](websocket.md)): `:url`, `:token` and the other options of `autonomous.ws/connect!`. In development the bridge can reach the page through shadow-cljs's nREPL instead | off |
+
+The call answers `{:tools ["todo_add" ...] :bridge handle}`. It checks
+everything first and throws at the first mistake with nothing installed: an
+unknown option (a misspelled `:redact` would otherwise show what it meant to
+hide), a tool for an event nobody handles, a tool without a description, a
+bad schema. Calling it again (hot reload) replaces what it installed, and
+keeps the connection to the bridge, so attached agents stay attached.
+
+Everything below is what `start!` is made of. Each part can be used alone.
+
 ## The journal effect
 
 A handler tells the agent what happened by returning data:
@@ -103,7 +156,8 @@ there `:db` is not an fx and cannot be stubbed.
 There are two styles, and both produce the same tools.
 
 **Explicit, in one namespace.** Every tool an agent may use is listed in one
-file, which a security review reads alone. This is the default:
+file, which a security review reads alone. This is the default: the `:tools`
+of `start!`, or the calls it stands for:
 
 ```clojure no-run
 (arf/reg-event-tool :todo/add
@@ -148,10 +202,11 @@ the map:
   (fn [{:keys [db]} [_ text]] ...))
 ```
 
-Then, once all handlers are registered, one call installs every declared
-tool. It is `(arf/install-declared-tools!)` on re-frame 1 and
-`(adapter/install-declared-tools!)` on re-frame2. The call checks every
-declaration first, with the checks `reg-event-tool` and `reg-sub-tool` make.
+`start!` installs every declared tool. To install them alone, once all
+handlers are registered, call `(arf/install-declared-tools!)` on re-frame 1 and
+`(adapter/install-declared-tools!)` on re-frame2. The call checks and compiles
+every declaration first, with the checks `reg-event-tool` and `reg-sub-tool`
+make.
 It answers `{:ok [tool-names]}`, or the first refusal as a value with nothing
 installed. Calling it again (hot reload) replaces each tool in place. Without
 `:autonomous/tool`, a mirrored registration is exactly re-frame's own.
@@ -165,6 +220,6 @@ A declaration takes the keys of a tool spec (`:description`, `:input`,
 turns them into `destructiveHint` and the rest. So the same declaration can
 later be projected to other agent protocols. The todo example
 ([example/src/todo/model.cljs](../example/src/todo/model.cljs)) declares its
-tools this way. [todo.agentic](../example/src/todo/agentic.cljs) keeps what
-has no registration site: the app description, the app-db resource, the
-observer, tracing and the dev tools.
+tools this way. [todo.agentic](../example/src/todo/agentic.cljs) is one
+`start!` call with what has no registration site: the app description, the
+app-db resource, the observer, tracing and the dev tools.

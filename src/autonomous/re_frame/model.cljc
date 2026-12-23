@@ -108,6 +108,27 @@
       (answer/ok (cond-> (apply dissoc spec (keys hint-annotations))
                    (seq hints) (assoc :annotations (into {} hints)))))))
 
+(defn explicit-declarations
+  "L3 Promote: the declarations of `tools`, {:events {id spec} :subs {id
+   spec}}, in the shape a Host's :declared-tools port answers:
+   [{:kind :event|:sub :id id :spec spec}]."
+  [{:keys [events subs]}]
+  (into (mapv (fn [[id spec]] {:kind :event :id id :spec spec}) events)
+        (map (fn [[id spec]] {:kind :sub :id id :spec spec}))
+        subs))
+
+(defn merge-declarations
+  "L3 Promote: `declared` followed by `explicit` declarations, one per
+   [kind id]: an explicit one replaces the one declared at registration.
+   With `frame`, a spec that names no :frame gets it, so an app with one
+   frame names it once."
+  [declared explicit frame]
+  (let [framed (fn [{:keys [spec] :as d}]
+                 (if (and frame (map? spec) (nil? (:frame spec)))
+                   (assoc-in d [:spec :frame] frame)
+                   d))]
+    (vec (vals (into {} (map (juxt (juxt :kind :id) framed)) (concat declared explicit))))))
+
 (defn db-view
   "The DbView of `db`: only `paths` when given (each kept at its place),
    then every present path in `redact` replaced by the redaction marker."

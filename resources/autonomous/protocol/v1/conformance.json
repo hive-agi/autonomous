@@ -1,0 +1,969 @@
+{
+  "protocol": 1,
+  "about": "Conformance cases of the autonomous protocol. Run them with `autonomous conformance` against a runtime that registered kit.json. `expect` is a pattern: an object matches when every key it names matches, an array when every element does, any other value when it is equal. {\"$type\": t} matches any value of JSON type t (string, number, integer, boolean, object, array, null, any). {\"$has\": [p, ..]} matches an array holding an element for every p, {\"$lacks\": [p, ..]} one holding none. {\"$or\": [p, ..]} matches when any p does. {\"$all\": [p, ..]} when every p does. {\"$each\": p} matches an array whose every element matches p, {\"$distinct\": key} one whose objects all hold another value under key. {\"$type\": \"tool-name\"} matches 1 to 64 of [A-Za-z0-9_-]. {\"$nowhere\": text} matches a value in which no string and no key contains text. {\"$near\": [m, n]} matches a number at most n away from m. {\"$ascending\": key} matches an array of objects whose numbers under key grow from each to the next. {\"$get\": name} stands for a value an earlier step of the same case bound with \"bind\": {name: [path..]}. A step with \"within-ms\" is repeated until it matches or the time is up. A request without actor and scopes is sent as {\"actor\": \"kit-agent\", \"scopes\": [\"read\", \"write\"]}, unless its step says \"bare\". Only the core level is required: a runtime that answers unknown-op to the probe of another level does not support it, and its cases are skipped. So is a case that \"needs\" a level the runtime does not support.",
+  "levels": [
+    {"level": "core", "says": "Every runtime: declared tools, argument validation, scopes, refusals."},
+    {
+      "level": "resources",
+      "says": "Runtimes that declare resources.",
+      "probe": {"op": "read", "uri": "kit://note"}
+    },
+    {
+      "level": "async",
+      "says": "Runtimes whose tools may answer later.",
+      "probe": {"op": "poll", "id": "kit-no-such-id"}
+    },
+    {
+      "level": "journal",
+      "says": "Runtimes that keep a journal of what happened.",
+      "probe": {"op": "journal", "limit": 1}
+    },
+    {
+      "level": "lease",
+      "says": "Runtimes that honour an exclusive write lease.",
+      "probe": {"op": "release"}
+    }
+  ],
+  "cases": [
+    {
+      "id": "core/ping",
+      "level": "core",
+      "says": "ping answers the protocol version, and the manifest's own version",
+      "steps": [
+        {
+          "request": {"op": "manifest"},
+          "expect": {"ok": {"version": {"$type": "integer"}}},
+          "bind": {"version": ["ok", "version"]}
+        },
+        {"request": {"op": "ping"}, "expect": {"ok": {"pong": true, "protocol": 1, "version": {"$get": "version"}}}}
+      ]
+    },
+    {
+      "id": "core/manifest-describes-the-app",
+      "level": "core",
+      "says": "the manifest names the app and describes each tool with a JSON Schema object",
+      "steps": [
+        {
+          "request": {"op": "manifest"},
+          "expect": {
+            "ok": {
+              "protocol": 1,
+              "version": {"$type": "integer"},
+              "app": {"name": "autonomous-kit"},
+              "tools": {
+                "$has": [
+                  {
+                    "name": "kit_echo",
+                    "description": "Answer the text it is given",
+                    "input-schema": {
+                      "type": "object",
+                      "properties": {"text": {"type": "string"}, "mood": {"enum": ["calm", "loud"]}},
+                      "required": ["text"]
+                    }
+                  },
+                  {"name": "kit_set", "input-schema": {"type": "object"}}
+                ]
+              },
+              "resources": {"$type": "array"}
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "core/tool-names",
+      "level": "core",
+      "says": "every tool has a name of its own that an agent can use",
+      "steps": [
+        {
+          "request": {"op": "manifest", "actor": "root", "scopes": ["admin"]},
+          "expect": {
+            "ok": {
+              "tools": {
+                "$all": [
+                  {"$distinct": "name"},
+                  {"$each": {"name": {"$type": "tool-name"}, "description": {"$type": "string"}, "input-schema": {"type": "object"}}}
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "core/manifest-shows-only-what-the-grant-allows",
+      "level": "core",
+      "says": "a tool the caller's scopes do not cover is not listed",
+      "steps": [
+        {
+          "request": {"op": "manifest", "actor": "reader", "scopes": ["read"]},
+          "expect": {
+            "ok": {
+              "tools": {
+                "$has": [{"name": "kit_echo"}]
+              }
+            }
+          }
+        },
+        {
+          "request": {"op": "manifest", "actor": "reader", "scopes": ["read"]},
+          "expect": {
+            "ok": {
+              "tools": {
+                "$lacks": [{"name": "kit_set"}, {"name": "kit_admin"}]
+              }
+            }
+          }
+        },
+        {
+          "request": {"op": "manifest", "actor": "root", "scopes": ["admin"]},
+          "expect": {
+            "ok": {
+              "tools": {
+                "$has": [{"name": "kit_admin", "scopes": ["kit/danger"]}, {"name": "kit_echo"}]
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "core/call",
+      "level": "core",
+      "says": "a call answers what the tool returned",
+      "steps": [
+        {
+          "request": {"op": "call", "tool": "kit_echo", "args": {"text": "hello, wörld ☀"}},
+          "expect": {"ok": {"text": "hello, wörld ☀"}}
+        },
+        {
+          "request": {"op": "call", "tool": "kit_add", "args": {"a": 2, "b": 40}},
+          "expect": {"ok": {"sum": 42}}
+        }
+      ]
+    },
+    {
+      "id": "core/call-carries-the-actor",
+      "level": "core",
+      "says": "a handler is told who is calling",
+      "steps": [
+        {
+          "request": {"op": "call", "tool": "kit_whoami", "actor": "ada", "scopes": ["read"]},
+          "expect": {"ok": {"actor": "ada"}}
+        }
+      ]
+    },
+    {
+      "id": "core/unknown-tool",
+      "level": "core",
+      "says": "a tool that was never declared is refused by type",
+      "steps": [
+        {
+          "request": {"op": "call", "tool": "kit_nope", "args": {}},
+          "expect": {"error": {"type": "unknown-tool", "message": {"$type": "string"}}}
+        }
+      ]
+    },
+    {
+      "id": "core/a-refusal-names-no-hidden-tool",
+      "level": "core",
+      "says": "what the manifest hides from a caller, a refusal does not tell either",
+      "steps": [
+        {
+          "request": {"op": "call", "tool": "kit_nope", "actor": "reader", "scopes": ["read"]},
+          "expect": {"$all": [{"error": {"type": "unknown-tool"}}, {"$nowhere": "kit_admin"}, {"$nowhere": "kit_set"}]}
+        }
+      ]
+    },
+    {
+      "id": "core/invalid-args",
+      "level": "core",
+      "says": "arguments that do not match the input schema are refused before the handler runs",
+      "steps": [
+        {
+          "request": {"op": "call", "tool": "kit_echo", "args": {}},
+          "expect": {"error": {"type": "invalid-args", "message": {"$type": "string"}}}
+        },
+        {
+          "request": {"op": "call", "tool": "kit_echo", "args": {"text": ""}},
+          "expect": {"error": {"type": "invalid-args"}}
+        },
+        {
+          "request": {"op": "call", "tool": "kit_echo", "args": {"text": "x", "mood": "angry"}},
+          "expect": {"error": {"type": "invalid-args"}}
+        },
+        {
+          "request": {"op": "call", "tool": "kit_add", "args": {"a": 1, "b": {"no": "number"}}},
+          "expect": {"error": {"type": "invalid-args"}}
+        }
+      ]
+    },
+    {
+      "id": "core/invalid-args-run-nothing",
+      "level": "core",
+      "says": "a tool that changes something is not run with arguments it refuses",
+      "steps": [
+        {
+          "request": {"op": "call", "tool": "kit_count", "args": {"by": 2}},
+          "expect": {"ok": {"count": {"$type": "integer"}}},
+          "bind": {"count": ["ok", "count"]}
+        },
+        {
+          "request": {"op": "call", "tool": "kit_count", "args": {"by": -1}},
+          "expect": {"error": {"type": "invalid-args"}}
+        },
+        {
+          "request": {"op": "call", "tool": "kit_count", "args": {"by": 0}},
+          "expect": {"ok": {"count": {"$get": "count"}}}
+        }
+      ]
+    },
+    {
+      "id": "core/valid-args-are-accepted",
+      "level": "core",
+      "says": "arguments the input schema allows reach the handler as they were sent",
+      "steps": [
+        {
+          "request": {"op": "call", "tool": "kit_echo", "args": {"text": "é☀ \"\\\n", "mood": "calm"}},
+          "expect": {"ok": {"text": "é☀ \"\\\n"}}
+        },
+        {"request": {"op": "call", "tool": "kit_set", "args": {"value": ""}}, "expect": {"ok": {"value": ""}}},
+        {"request": {"op": "call", "tool": "kit_add", "args": {"a": -1, "b": 1}}, "expect": {"ok": {"sum": 0}}},
+        {
+          "request": {"op": "call", "tool": "kit_count", "args": {"by": 0}},
+          "expect": {"ok": {"count": {"$type": "integer"}}}
+        }
+      ]
+    },
+    {
+      "id": "core/missing-args-are-an-empty-object",
+      "level": "core",
+      "says": "a call may leave args out, or send null",
+      "steps": [
+        {"request": {"op": "call", "tool": "kit_whoami"}, "expect": {"ok": {"actor": "kit-agent"}}},
+        {"request": {"op": "call", "tool": "kit_whoami", "args": null}, "expect": {"ok": {"actor": "kit-agent"}}}
+      ]
+    },
+    {
+      "id": "core/scopes",
+      "level": "core",
+      "says": "a call beyond the caller's scopes is forbidden; admin covers every scope",
+      "steps": [
+        {
+          "request": {"op": "call", "tool": "kit_set", "args": {"value": "x"}, "actor": "reader", "scopes": ["read"]},
+          "expect": {"error": {"type": "forbidden", "message": {"$type": "string"}}}
+        },
+        {
+          "request": {"op": "call", "tool": "kit_admin", "actor": "writer", "scopes": ["read", "write"]},
+          "expect": {"error": {"type": "forbidden"}}
+        },
+        {
+          "request": {"op": "call", "tool": "kit_admin", "actor": "owner", "scopes": ["kit/danger"]},
+          "expect": {"ok": {"did": true}}
+        },
+        {
+          "request": {"op": "call", "tool": "kit_admin", "actor": "root", "scopes": ["admin"]},
+          "expect": {"ok": {"did": true}}
+        }
+      ]
+    },
+    {
+      "id": "core/every-scope-is-needed",
+      "level": "core",
+      "says": "a tool that names two scopes needs both",
+      "steps": [
+        {
+          "request": {"op": "call", "tool": "kit_both", "actor": "writer", "scopes": ["read", "write"]},
+          "expect": {"error": {"type": "forbidden"}}
+        },
+        {
+          "request": {"op": "call", "tool": "kit_both", "actor": "owner", "scopes": ["kit/danger"]},
+          "expect": {"error": {"type": "forbidden"}}
+        },
+        {
+          "request": {"op": "manifest", "actor": "owner", "scopes": ["kit/danger"]},
+          "expect": {"ok": {"tools": {"$lacks": [{"name": "kit_both"}]}}}
+        },
+        {
+          "request": {"op": "call", "tool": "kit_both", "actor": "owner", "scopes": ["kit/danger", "write"]},
+          "expect": {"ok": {"did": "both"}}
+        }
+      ]
+    },
+    {
+      "id": "core/scopes-before-arguments",
+      "level": "core",
+      "says": "a caller who may not call a tool learns nothing about its arguments",
+      "steps": [
+        {
+          "request": {"op": "call", "tool": "kit_set", "args": {}, "actor": "reader", "scopes": ["read"]},
+          "expect": {"error": {"type": "forbidden"}}
+        }
+      ]
+    },
+    {
+      "id": "core/no-scopes-is-least-privilege",
+      "level": "core",
+      "says": "a request that names no scopes may only read",
+      "steps": [
+        {
+          "bare": true,
+          "request": {"op": "call", "tool": "kit_echo", "args": {"text": "x"}},
+          "expect": {"ok": {"text": "x"}}
+        },
+        {
+          "bare": true,
+          "request": {"op": "call", "tool": "kit_set", "args": {"value": "x"}},
+          "expect": {"error": {"type": "forbidden"}}
+        }
+      ]
+    },
+    {
+      "id": "core/empty-scopes-are-none",
+      "level": "core",
+      "says": "a caller whose scopes are an empty array may do nothing: it is not one that names none",
+      "steps": [
+        {
+          "request": {"op": "call", "tool": "kit_echo", "args": {"text": "x"}, "actor": "nobody", "scopes": []},
+          "expect": {"error": {"type": "forbidden"}}
+        },
+        {
+          "request": {"op": "manifest", "actor": "nobody", "scopes": []},
+          "expect": {"ok": {"tools": {"$lacks": [{"name": "kit_echo"}]}}}
+        }
+      ]
+    },
+    {
+      "id": "core/an-app-refusal-keeps-its-type",
+      "level": "core",
+      "says": "a refusal the app chose crosses with its type, message and data",
+      "steps": [
+        {
+          "request": {"op": "call", "tool": "kit_refuse"},
+          "expect": {"error": {"type": "kit/closed", "message": "the shop is closed", "data": {"opens": 9}}}
+        }
+      ]
+    },
+    {
+      "id": "core/a-failing-tool-is-a-refusal",
+      "level": "core",
+      "says": "a tool that throws is answered without a stack trace, and the runtime lives on",
+      "steps": [
+        {
+          "request": {"op": "call", "tool": "kit_fail"},
+          "expect": {"$all": [{"error": {"type": "tool-threw", "message": {"$type": "string"}}}, {"$nowhere": "\n"}]}
+        },
+        {"request": {"op": "ping"}, "expect": {"ok": {"pong": true}}}
+      ]
+    },
+    {
+      "id": "core/unknown-op",
+      "level": "core",
+      "says": "an op the runtime does not know is refused as unknown-op, so a bridge can tell unsupported from broken",
+      "steps": [
+        {"request": {"op": "kit-no-such-op"}, "expect": {"error": {"type": "unknown-op"}}}
+      ]
+    },
+    {
+      "id": "core/bad-request",
+      "level": "core",
+      "says": "a request that lacks what its op needs is refused",
+      "steps": [
+        {"request": {"op": "call"}, "expect": {"error": {"type": "bad-request"}}}
+      ]
+    },
+    {
+      "id": "core/extra-fields-are-ignored",
+      "level": "core",
+      "says": "a field the runtime does not know is not an error, so the protocol can grow",
+      "steps": [
+        {"request": {"op": "ping", "from-the-future": {"x": 1}}, "expect": {"ok": {"pong": true}}}
+      ]
+    },
+    {
+      "id": "resources/listed-and-read",
+      "level": "resources",
+      "says": "a resource is listed, and reads as its value inside an envelope",
+      "steps": [
+        {
+          "request": {"op": "manifest"},
+          "expect": {"ok": {"resources": {"$has": [{"uri": "kit://note", "name": "note"}]}}}
+        },
+        {
+          "request": {"op": "call", "tool": "kit_set", "args": {"value": "milk"}},
+          "expect": {"ok": {"value": "milk"}}
+        },
+        {
+          "request": {"op": "read", "uri": "kit://note"},
+          "expect": {"ok": {"uri": "kit://note", "mime": "application/json", "value": {"value": "milk"}}}
+        }
+      ]
+    },
+    {
+      "id": "resources/unknown",
+      "level": "resources",
+      "says": "a resource that was never declared is refused by type",
+      "steps": [
+        {
+          "request": {"op": "read", "uri": "kit://nope"},
+          "expect": {"error": {"type": "unknown-resource"}}
+        },
+        {"request": {"op": "read"}, "expect": {"error": {"type": "bad-request"}}}
+      ]
+    },
+    {
+      "id": "resources/scopes",
+      "level": "resources",
+      "says": "a resource the caller's scopes do not cover is not listed, not named and not read",
+      "steps": [
+        {
+          "request": {"op": "manifest"},
+          "expect": {"ok": {"resources": {"$lacks": [{"uri": "kit://safe"}]}}}
+        },
+        {"request": {"op": "read", "uri": "kit://safe"}, "expect": {"error": {"type": "forbidden"}}},
+        {
+          "request": {"op": "read", "uri": "kit://nope"},
+          "expect": {"$all": [{"error": {"type": "unknown-resource"}}, {"$nowhere": "kit://safe"}]}
+        },
+        {
+          "request": {"op": "read", "uri": "kit://safe", "actor": "owner", "scopes": ["kit/danger"]},
+          "expect": {"ok": {"uri": "kit://safe", "value": {"open": false}}}
+        }
+      ]
+    },
+    {
+      "id": "async/pending-then-poll",
+      "level": "async",
+      "says": "a tool that is still running answers a pending id, and poll answers its result once",
+      "steps": [
+        {
+          "request": {"op": "call", "tool": "kit_slow"},
+          "expect": {"pending": {"$type": "string"}},
+          "bind": {"id": ["pending"]}
+        },
+        {
+          "request": {"op": "poll", "id": {"$get": "id"}},
+          "expect": {"ok": {"done": true}},
+          "within-ms": 5000
+        },
+        {
+          "request": {"op": "poll", "id": {"$get": "id"}},
+          "expect": {"error": {"type": "unknown-pending"}}
+        }
+      ]
+    },
+    {
+      "id": "async/unknown-pending",
+      "level": "async",
+      "says": "polling an id nobody was given is refused",
+      "steps": [
+        {
+          "request": {"op": "poll", "id": "kit-no-such-id"},
+          "expect": {"error": {"type": "unknown-pending"}}
+        }
+      ]
+    },
+    {
+      "id": "async/another-actor-cannot-collect",
+      "level": "async",
+      "says": "a pending result belongs to the actor whose call it was",
+      "steps": [
+        {
+          "request": {"op": "call", "tool": "kit_slow", "actor": "ada", "scopes": ["read"]},
+          "expect": {"pending": {"$type": "string"}},
+          "bind": {"id": ["pending"]}
+        },
+        {
+          "request": {"op": "poll", "id": {"$get": "id"}, "actor": "eve", "scopes": ["read", "write"]},
+          "expect": {"error": {"type": {"$or": ["not-owner", "unknown-pending"]}}}
+        },
+        {
+          "request": {"op": "poll", "id": {"$get": "id"}, "actor": "ada", "scopes": ["read"]},
+          "expect": {"ok": {"done": true}},
+          "within-ms": 5000
+        }
+      ]
+    },
+    {
+      "id": "async/a-settled-answer-stays-for-its-owner",
+      "level": "async",
+      "says": "a poll by another actor neither collects a settled answer nor destroys it",
+      "steps": [
+        {
+          "request": {"op": "call", "tool": "kit_slow", "actor": "ada", "scopes": ["read"]},
+          "expect": {"pending": {"$type": "string"}},
+          "bind": {"hers": ["pending"]}
+        },
+        {
+          "request": {"op": "call", "tool": "kit_slow", "actor": "bob", "scopes": ["read"]},
+          "expect": {"pending": {"$type": "string"}},
+          "bind": {"his": ["pending"]}
+        },
+        {
+          "request": {"op": "poll", "id": {"$get": "his"}, "actor": "bob", "scopes": ["read"]},
+          "expect": {"ok": {"done": true}},
+          "within-ms": 5000
+        },
+        {
+          "request": {"op": "poll", "id": {"$get": "hers"}, "actor": "eve", "scopes": ["read", "write"]},
+          "expect": {"error": {"type": {"$or": ["not-owner", "unknown-pending"]}}}
+        },
+        {
+          "request": {"op": "poll", "id": {"$get": "hers"}, "actor": "ada", "scopes": ["read"]},
+          "expect": {"ok": {"done": true}},
+          "within-ms": 5000
+        }
+      ]
+    },
+    {
+      "id": "async/without-an-actor-the-session-owns",
+      "level": "async",
+      "says": "a pending result of an anonymous call belongs to its session",
+      "steps": [
+        {
+          "request": {"op": "call", "tool": "kit_slow", "session": "s-1", "scopes": ["read"]},
+          "expect": {"pending": {"$type": "string"}},
+          "bare": true,
+          "bind": {"id": ["pending"]}
+        },
+        {
+          "request": {"op": "poll", "id": {"$get": "id"}, "session": "s-2", "scopes": ["read"]},
+          "expect": {"error": {"type": {"$or": ["not-owner", "unknown-pending"]}}},
+          "bare": true
+        },
+        {
+          "request": {"op": "poll", "id": {"$get": "id"}, "session": "s-1", "scopes": ["read"]},
+          "expect": {"ok": {"done": true}},
+          "bare": true,
+          "within-ms": 5000
+        }
+      ]
+    },
+    {
+      "id": "journal/a-call-is-recorded",
+      "level": "journal",
+      "says": "every call is an entry: who, which tool, how it ended, in sequence",
+      "steps": [
+        {
+          "request": {"op": "journal", "limit": 1},
+          "expect": {"ok": {"seq": {"$type": "integer"}, "epoch": {"$type": "integer"}}},
+          "bind": {"seq": ["ok", "seq"]}
+        },
+        {
+          "request": {"op": "call", "tool": "kit_echo", "args": {"text": "x"}, "actor": "ada", "scopes": ["read"]},
+          "expect": {"ok": {"text": "x"}}
+        },
+        {
+          "request": {"op": "call", "tool": "kit_nope", "actor": "eve", "scopes": ["read"]},
+          "expect": {"error": {"type": "unknown-tool"}}
+        },
+        {
+          "request": {"op": "journal", "since": {"$get": "seq"}},
+          "expect": {
+            "ok": {
+              "entries": {
+                "$has": [
+                  {
+                    "kind": "autonomous/call",
+                    "actor": "ada",
+                    "tool": "kit_echo",
+                    "outcome": "ok",
+                    "seq": {"$type": "integer"},
+                    "at": {"$type": "integer"}
+                  },
+                  {"kind": "autonomous/call", "actor": "eve", "tool": "kit_nope", "outcome": "unknown-tool"}
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "journal/a-refused-call-is-recorded",
+      "level": "journal",
+      "says": "a call the runtime refused is an entry too, with the type of its error",
+      "steps": [
+        {
+          "request": {"op": "journal", "limit": 1},
+          "expect": {"ok": {"seq": {"$type": "integer"}}},
+          "bind": {"seq": ["ok", "seq"]}
+        },
+        {
+          "request": {"op": "call", "tool": "kit_set", "args": {"value": "x"}, "actor": "eve", "scopes": ["read"]},
+          "expect": {"error": {"type": "forbidden"}}
+        },
+        {
+          "request": {"op": "call", "tool": "kit_add", "args": {}, "actor": "ada", "scopes": ["read"]},
+          "expect": {"error": {"type": "invalid-args"}}
+        },
+        {
+          "request": {"op": "journal", "since": {"$get": "seq"}},
+          "expect": {
+            "ok": {
+              "entries": {
+                "$has": [
+                  {"kind": "autonomous/call", "actor": "eve", "tool": "kit_set", "outcome": "forbidden"},
+                  {"kind": "autonomous/call", "actor": "ada", "tool": "kit_add", "outcome": "invalid-args"}
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "journal/args-stay-out",
+      "level": "journal",
+      "says": "arguments and results are not journaled unless the app asked for it",
+      "steps": [
+        {
+          "request": {"op": "journal", "limit": 1},
+          "expect": {"ok": {"seq": {"$type": "integer"}}},
+          "bind": {"seq": ["ok", "seq"]}
+        },
+        {
+          "request": {"op": "call", "tool": "kit_echo", "args": {"text": "kit-secret-7c1"}},
+          "expect": {"ok": {"text": "kit-secret-7c1"}}
+        },
+        {
+          "request": {"op": "journal", "since": {"$get": "seq"}},
+          "expect": {"ok": {"entries": {"$all": [{"$has": [{"tool": "kit_echo"}]}, {"$nowhere": "kit-secret-7c1"}]}}}
+        }
+      ]
+    },
+    {
+      "id": "journal/a-page-is-the-oldest-first",
+      "level": "journal",
+      "says": "a reader that is behind gets the next entries after since, oldest first, at most limit, and the newest seq",
+      "steps": [
+        {
+          "request": {"op": "journal", "limit": 1},
+          "expect": {"ok": {"seq": {"$type": "integer"}}},
+          "bind": {"seq": ["ok", "seq"]}
+        },
+        {"request": {"op": "call", "tool": "kit_echo", "args": {"text": "x"}}, "expect": {"ok": {"text": "x"}}},
+        {"request": {"op": "call", "tool": "kit_add", "args": {"a": 1, "b": 1}}, "expect": {"ok": {"sum": 2}}},
+        {"request": {"op": "call", "tool": "kit_whoami"}, "expect": {"ok": {}}},
+        {
+          "request": {"op": "journal", "since": {"$get": "seq"}, "limit": 2},
+          "expect": {"ok": {"entries": {"$all": [{"$ascending": "seq"}, {"$lacks": [{"tool": "kit_whoami"}]}]}}},
+          "bind": {"next": ["ok", "entries", 1, "seq"], "newest": ["ok", "seq"]}
+        },
+        {
+          "request": {"op": "journal", "since": {"$get": "next"}},
+          "expect": {"ok": {"entries": {"$all": [{"$ascending": "seq"}, {"$has": [{"tool": "kit_whoami"}]}]}}}
+        },
+        {
+          "request": {"op": "journal", "since": {"$get": "newest"}},
+          "expect": {"ok": {"entries": {"$lacks": [{"tool": "kit_whoami"}]}}}
+        }
+      ]
+    },
+    {
+      "id": "journal/needs-read",
+      "level": "journal",
+      "says": "the journal is for callers who may read",
+      "steps": [
+        {
+          "request": {"op": "journal", "actor": "owner", "scopes": ["kit/danger"]},
+          "expect": {"error": {"type": "forbidden"}}
+        }
+      ]
+    },
+    {
+      "id": "journal/a-pending-call-is-settled",
+      "level": "journal",
+      "needs": "async",
+      "says": "a call answered pending is an entry with that id, and so is its end",
+      "steps": [
+        {
+          "request": {"op": "journal", "limit": 1},
+          "expect": {"ok": {"seq": {"$type": "integer"}}},
+          "bind": {"seq": ["ok", "seq"]}
+        },
+        {
+          "request": {"op": "call", "tool": "kit_slow"},
+          "expect": {"pending": {"$type": "string"}},
+          "bind": {"id": ["pending"]}
+        },
+        {
+          "request": {"op": "journal", "since": {"$get": "seq"}},
+          "expect": {
+            "ok": {
+              "entries": {
+                "$has": [
+                  {"kind": "autonomous/call", "tool": "kit_slow", "outcome": "pending", "pending": {"$get": "id"}},
+                  {"kind": "autonomous/settled", "outcome": "ok", "pending": {"$get": "id"}}
+                ]
+              }
+            }
+          },
+          "within-ms": 5000
+        }
+      ]
+    },
+    {
+      "id": "lease/excludes-other-writers",
+      "level": "lease",
+      "says": "while one actor holds the lease, another may read but not write",
+      "steps": [
+        {
+          "request": {"op": "lease", "ttl-ms": 5000, "actor": "ada", "scopes": ["read", "write"]},
+          "expect": {"ok": {"actor": "ada", "until": {"$type": "integer"}}}
+        },
+        {
+          "request": {"op": "call", "tool": "kit_set", "args": {"value": "eve"}, "actor": "eve", "scopes": ["read", "write"]},
+          "expect": {"error": {"type": "leased", "message": {"$type": "string"}}}
+        },
+        {
+          "request": {"op": "call", "tool": "kit_echo", "args": {"text": "x"}, "actor": "eve", "scopes": ["read", "write"]},
+          "expect": {"ok": {"text": "x"}}
+        },
+        {
+          "request": {"op": "lease", "actor": "eve", "scopes": ["read", "write"]},
+          "expect": {"error": {"type": "leased"}}
+        },
+        {"request": {"op": "release", "actor": "eve", "scopes": ["read", "write"]}, "expect": {"ok": {"released": true}}},
+        {
+          "request": {"op": "call", "tool": "kit_set", "args": {}, "actor": "eve", "scopes": ["read", "write"]},
+          "expect": {"error": {"type": "leased"}}
+        },
+        {
+          "request": {"op": "call", "tool": "kit_set", "args": {"value": "ada"}, "actor": "ada", "scopes": ["read", "write"]},
+          "expect": {"ok": {"value": "ada"}}
+        },
+        {
+          "request": {"op": "release", "actor": "ada", "scopes": ["read", "write"]},
+          "expect": {"ok": {"released": true}}
+        },
+        {
+          "request": {"op": "call", "tool": "kit_set", "args": {"value": "eve"}, "actor": "eve", "scopes": ["read", "write"]},
+          "expect": {"ok": {"value": "eve"}}
+        }
+      ]
+    },
+    {
+      "id": "lease/the-holder-renews",
+      "level": "lease",
+      "says": "the actor who holds the lease gets it again, and others still wait",
+      "steps": [
+        {
+          "request": {"op": "lease", "ttl-ms": 5000, "actor": "ada", "scopes": ["read", "write"]},
+          "expect": {"ok": {"actor": "ada"}}
+        },
+        {
+          "request": {"op": "lease", "ttl-ms": 5000, "actor": "ada", "scopes": ["read", "write"]},
+          "expect": {"ok": {"actor": "ada"}}
+        },
+        {
+          "request": {
+            "op": "call",
+            "tool": "kit_set",
+            "args": {"value": "eve"},
+            "actor": "eve",
+            "scopes": ["read", "write"]
+          },
+          "expect": {"error": {"type": "leased"}}
+        },
+        {
+          "request": {"op": "release", "actor": "ada", "scopes": ["read", "write"]},
+          "expect": {"ok": {"released": true}}
+        }
+      ]
+    },
+    {
+      "id": "lease/holds-up-all-but-read-only-tools",
+      "level": "lease",
+      "says": "readOnlyHint decides who a lease holds up, whatever scopes the tool needs",
+      "steps": [
+        {
+          "request": {"op": "lease", "ttl-ms": 5000, "actor": "ada", "scopes": ["read", "write"]},
+          "expect": {"ok": {"actor": "ada"}}
+        },
+        {
+          "request": {"op": "call", "tool": "kit_count", "args": {"by": 1}, "actor": "eve", "scopes": ["read"]},
+          "expect": {"error": {"type": "leased"}}
+        },
+        {
+          "request": {"op": "call", "tool": "kit_admin", "actor": "owner", "scopes": ["kit/danger"]},
+          "expect": {"ok": {"did": true}}
+        },
+        {"request": {"op": "release", "actor": "ada", "scopes": ["read", "write"]}, "expect": {"ok": {"released": true}}}
+      ]
+    },
+    {
+      "id": "lease/resources-are-still-read",
+      "level": "lease",
+      "needs": "resources",
+      "says": "a lease does not hold up reading",
+      "steps": [
+        {
+          "request": {"op": "lease", "ttl-ms": 5000, "actor": "ada", "scopes": ["read", "write"]},
+          "expect": {"ok": {"actor": "ada"}}
+        },
+        {
+          "request": {"op": "read", "uri": "kit://note", "actor": "eve", "scopes": ["read", "write"]},
+          "expect": {"ok": {"uri": "kit://note"}}
+        },
+        {
+          "request": {"op": "release", "actor": "ada", "scopes": ["read", "write"]},
+          "expect": {"ok": {"released": true}}
+        }
+      ]
+    },
+    {
+      "id": "lease/polls-are-still-answered",
+      "level": "lease",
+      "needs": "async",
+      "says": "a lease does not hold up the answer of a call made before",
+      "steps": [
+        {
+          "request": {"op": "call", "tool": "kit_slow", "actor": "eve", "scopes": ["read", "write"]},
+          "expect": {"pending": {"$type": "string"}},
+          "bind": {"id": ["pending"]}
+        },
+        {
+          "request": {"op": "lease", "ttl-ms": 10000, "actor": "ada", "scopes": ["read", "write"]},
+          "expect": {"ok": {"actor": "ada"}}
+        },
+        {
+          "request": {"op": "poll", "id": {"$get": "id"}, "actor": "eve", "scopes": ["read", "write"]},
+          "expect": {"ok": {"done": true}},
+          "within-ms": 5000
+        },
+        {
+          "request": {"op": "release", "actor": "ada", "scopes": ["read", "write"]},
+          "expect": {"ok": {"released": true}}
+        }
+      ]
+    },
+    {
+      "id": "lease/the-journal-is-still-read",
+      "level": "lease",
+      "needs": "journal",
+      "says": "a lease does not hold up the journal",
+      "steps": [
+        {
+          "request": {"op": "lease", "ttl-ms": 5000, "actor": "ada", "scopes": ["read", "write"]},
+          "expect": {"ok": {"actor": "ada"}}
+        },
+        {
+          "request": {"op": "journal", "limit": 1, "actor": "eve", "scopes": ["read", "write"]},
+          "expect": {"ok": {"seq": {"$type": "integer"}}}
+        },
+        {
+          "request": {"op": "release", "actor": "ada", "scopes": ["read", "write"]},
+          "expect": {"ok": {"released": true}}
+        }
+      ]
+    },
+    {
+      "id": "lease/is-short",
+      "level": "lease",
+      "says": "a lease ends within five minutes, whatever was asked for",
+      "steps": [
+        {
+          "request": {"op": "lease", "ttl-ms": 1, "actor": "ada", "scopes": ["read", "write"]},
+          "expect": {"ok": {"actor": "ada"}},
+          "bind": {"soon": ["ok", "until"]}
+        },
+        {
+          "request": {"op": "lease", "ttl-ms": 86400000, "actor": "ada", "scopes": ["read", "write"]},
+          "expect": {"ok": {"actor": "ada", "until": {"$near": [{"$get": "soon"}, 330000]}}}
+        },
+        {
+          "request": {"op": "release", "actor": "ada", "scopes": ["read", "write"]},
+          "expect": {"ok": {"released": true}}
+        }
+      ]
+    },
+    {
+      "id": "lease/is-recorded",
+      "level": "lease",
+      "needs": "journal",
+      "says": "taking the lease and giving it back are entries of the journal, whose times are in milliseconds as those of a lease are",
+      "steps": [
+        {
+          "request": {"op": "journal", "limit": 1},
+          "expect": {"ok": {"seq": {"$type": "integer"}}},
+          "bind": {"seq": ["ok", "seq"]}
+        },
+        {
+          "request": {"op": "lease", "actor": "ada", "scopes": ["read", "write"]},
+          "expect": {"ok": {"actor": "ada"}},
+          "bind": {"until": ["ok", "until"]}
+        },
+        {
+          "request": {"op": "release", "actor": "ada", "scopes": ["read", "write"]},
+          "expect": {"ok": {"released": true}}
+        },
+        {
+          "request": {"op": "journal", "since": {"$get": "seq"}},
+          "expect": {
+            "ok": {
+              "entries": {
+                "$has": [
+                  {"kind": "autonomous/lease", "actor": "ada", "at": {"$near": [{"$get": "until"}, 330000]}},
+                  {"kind": "autonomous/release", "actor": "ada"}
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "lease/expires",
+      "level": "lease",
+      "says": "a lease ends by itself when its time is up",
+      "steps": [
+        {
+          "request": {"op": "lease", "ttl-ms": 100, "actor": "ada", "scopes": ["read", "write"]},
+          "expect": {"ok": {"actor": "ada"}}
+        },
+        {
+          "request": {"op": "call", "tool": "kit_set", "args": {"value": "later"}, "actor": "eve", "scopes": ["read", "write"]},
+          "expect": {"ok": {"value": "later"}},
+          "within-ms": 5000
+        }
+      ]
+    },
+    {
+      "id": "lease/needs-write",
+      "level": "lease",
+      "says": "only an actor that may write can hold the lease",
+      "steps": [
+        {
+          "request": {"op": "lease", "actor": "reader", "scopes": ["read"]},
+          "expect": {"error": {"type": "forbidden"}}
+        }
+      ]
+    }
+  ],
+  "http": {
+    "says": "The HTTP binding: whom the endpoint serves, and that a refusal is an Answer. Each case is one exchange. It starts from a good one (POST, content-type application/json, the bearer token, body {\"op\":\"ping\"}); a header replaces that one or, when null, removes it. The reply body is an error Answer, or what the case expects. A case that needs token is for an endpoint that has one, a case that needs no-token for one that serves its own host alone.",
+    "cases": [
+      {"id": "http/post-only", "says": "another method is refused",
+       "method": "GET", "status": 405},
+      {"id": "http/no-browser", "says": "a request with an Origin header is refused, whatever its token",
+       "headers": {"origin": "https://evil.example"}, "status": 403},
+      {"id": "http/json-only", "says": "a content type any web page may send is refused",
+       "headers": {"content-type": "text/plain"}, "status": 415},
+      {"id": "http/json-with-a-charset", "says": "a content type may carry parameters",
+       "headers": {"content-type": "application/json; charset=utf-8"}, "status": 200, "expect": {"ok": {"pong": true}}},
+      {"id": "http/own-host-only", "says": "an endpoint without a token refuses a request that came through a proxy",
+       "needs": "no-token", "headers": {"x-forwarded-for": "203.0.113.9"}, "status": 403},
+      {"id": "http/token-required", "says": "a request without the token is refused",
+       "needs": "token", "headers": {"authorization": null}, "status": 401},
+      {"id": "http/token-checked", "says": "a request with another token is refused",
+       "needs": "token", "headers": {"authorization": "Bearer not-the-token"}, "status": 401},
+      {"id": "http/not-json", "says": "a body that is not JSON is refused",
+       "body": "{\"op\":", "status": 400},
+      {"id": "http/one-request", "says": "a body is one JSON value, with nothing after it",
+       "body": "{\"op\": \"ping\"} {\"op\": \"ping\"}", "status": 400},
+      {"id": "http/refusals-are-200", "says": "a refusal of the protocol is not an HTTP error",
+       "body": "{\"op\": \"kit/nope\"}", "status": 200}
+    ]
+  }
+}

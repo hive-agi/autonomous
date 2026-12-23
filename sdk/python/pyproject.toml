@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "autonomous-runtime"
+version = "0.1.0"
+description = "The autonomous protocol for Python: let agents operate your app through the tools it declares"
+license = {text = "MIT"}
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+websocket = ["websockets>=13"]
+
+[tool.setuptools]
+py-modules = ["autonomous"]

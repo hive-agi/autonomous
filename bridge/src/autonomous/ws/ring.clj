@@ -41,6 +41,13 @@
   "How long a frame waits for the link `on-open` creates."
   5000)
 
+(defn- kit-close!
+  "Close http-kit channel `ch` with websocket close code `code`. Babashka's
+   http-kit offers only `close`, which always says 1000."
+  [close ch code]
+  (try (.serverClose ch (int code))
+       (catch Exception _not-offered (close ch))))
+
 (defn- kit-response
   "http-kit: take over the request's channel. http-kit may hand the first
    frame to :on-receive before :on-open has run (a runtime sends :hello the
@@ -54,7 +61,7 @@
     (as-channel req
                 {:on-open    (fn [ch]
                                (deliver link (ws/open-link lopts {:send!  (fn [text] (send! ch text false))
-                                                                  :close! (fn [_code _reason] (close ch))})))
+                                                                  :close! (fn [code _reason] (kit-close! close ch code))})))
                  :on-receive (fn [_ch msg]
                                (when-let [l (and (string? msg) (deref link open-wait-ms nil))]
                                  (ws/on-text! lopts l msg)))

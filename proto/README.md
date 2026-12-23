@@ -25,6 +25,12 @@ brief `20261127161621-4586b84e` and the precedent recipe
 | `autonomous/v1/call_detail.proto` | `CallDetail` | `autonomous.domain.schema/CallDetail` |
 | `autonomous/v1/caller.proto` | `Caller` (flat, S7), `ChatPoint` | `autonomous.domain.schema/Caller` + `ChatPoint` (S7, card `20261127155655-4ebda860`) |
 
+`autonomous/v1/options.proto` is not a message contract and mirrors nothing. It
+declares the method option `autonomous.v1.tool` (field 50871), with which an
+author marks an rpc as an agent tool. `autonomous.protobuf` reads it
+([doc/protobuf.md](../doc/protobuf.md)). Applications copy the file, so its
+field numbers and `json_name`s are frozen like the others.
+
 ## Fixtures
 
 `fixtures/v1/` holds a redacted good/bad twin (EDN and JSON) per message, plus
@@ -34,6 +40,11 @@ absent vs present false, zero vs sentinel, a large int64 as a string, unknown
 fields) are listed per fixture. `autonomous.contracts.v1.drift-test` loads the
 Answer twin and checks it against the hand malli schema; its generator half is
 `^:integration` until the transform lands.
+
+The messages between an app and the bridge (requests, frames, the manifest) are
+not here: they are JSON with a JSON Schema
+(`resources/autonomous/protocol/v1/schema.json`, [doc/protocol.md](../doc/protocol.md)).
+`MAPPING.md` says why.
 
 The source of truth is the **existing code**. `MAPPING.md` lists, one row per
 proto field, the Clojure key it mirrors and whether it is mirrored, renamed,

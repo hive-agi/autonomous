@@ -47,6 +47,26 @@
       (is (= :invalid-tool (get-in r [:error :type])))
       (is (= {:tool ":todo/add" :declared :event} (get-in r [:error :data]))))))
 
+(deftest explicit-tools-are-declarations-too
+  (is (= [{:kind :event :id :todo/add :spec {:description "Add"}}
+          {:kind :sub :id :todos/all :spec {:description "All"}}]
+         (model/explicit-declarations {:events {:todo/add {:description "Add"}}
+                                       :subs   {:todos/all {:description "All"}}})))
+  (is (= [] (model/explicit-declarations nil) (model/explicit-declarations {:events nil}))))
+
+(deftest declarations-merge-to-one-per-handler
+  (let [d (fn [kind id spec] {:kind kind :id id :spec spec})]
+    (is (= #{(d :event :a {:description "explicit"}) (d :sub :a {:description "the sub"})}
+           (set (model/merge-declarations [(d :event :a {:description "declared"}) (d :sub :a {:description "the sub"})]
+                                          [(d :event :a {:description "explicit"})] nil)))
+        "an explicit declaration replaces the one at the registration; an event and a sub may share an id")
+    (testing "one frame named once"
+      (is (= #{(d :event :a {:frame :app/main}) (d :event :b {:frame :app/other})}
+             (set (model/merge-declarations [(d :event :a {})] [(d :event :b {:frame :app/other})] :app/main)))
+          "a spec that names its frame keeps it"))
+    (is (= [(d :event :a "not a map")] (model/merge-declarations [(d :event :a "not a map")] [] :app/main))
+        "a malformed spec is left for declaration->spec to refuse")))
+
 (deftest registration-metadata-is-split-from-the-handler
   (is (= [{:doc "d"} '[(fn [db _] db)]] (model/split-metadata '[{:doc "d"} (fn [db _] db)])))
   (is (= [{:autonomous/tool {}} '[[trim-v] h]] (model/split-metadata '[{:autonomous/tool {}} [trim-v] h])))

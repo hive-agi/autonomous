@@ -1,0 +1,419 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/hive-agi/autonomous/protocol/v1/schema.json",
+  "title": "The autonomous protocol, version 1",
+  "description": "Every message of doc/protocol.md. An object may hold keys that are not listed here: a reader ignores what it does not know.",
+  "$ref": "#/$defs/Request",
+  "$defs": {
+    "Request": {
+      "description": "What the bridge asks of a runtime, selected by op.",
+      "oneOf": [
+        {"$ref": "#/$defs/PingRequest"},
+        {"$ref": "#/$defs/ManifestRequest"},
+        {"$ref": "#/$defs/CallRequest"},
+        {"$ref": "#/$defs/ReadRequest"},
+        {"$ref": "#/$defs/PollRequest"},
+        {"$ref": "#/$defs/JournalRequest"},
+        {"$ref": "#/$defs/LeaseRequest"},
+        {"$ref": "#/$defs/ReleaseRequest"},
+        {"$ref": "#/$defs/TraceRequest"},
+        {"$ref": "#/$defs/TraceMarkRequest"},
+        {"$ref": "#/$defs/TraceConfigRequest"}
+      ]
+    },
+    "Actor": {
+      "description": "Who is asking, as the bridge authenticated them. Absent: anonymous.",
+      "type": ["string", "null"]
+    },
+    "Scopes": {
+      "description": "What the actor may do: read, write, admin (covers every scope) or names of the app's own. Absent: read alone.",
+      "type": "array",
+      "items": {"type": "string"}
+    },
+    "Session": {
+      "description": "The agent's session on the bridge.",
+      "type": ["string", "null"]
+    },
+    "PingRequest": {
+      "description": "Core. Answers Pong.",
+      "type": "object",
+      "properties": {
+        "op": {"const": "ping"},
+        "actor": {"$ref": "#/$defs/Actor"},
+        "scopes": {"$ref": "#/$defs/Scopes"},
+        "session": {"$ref": "#/$defs/Session"}
+      },
+      "required": ["op"]
+    },
+    "ManifestRequest": {
+      "description": "Core. Answers the Manifest of what these scopes allow.",
+      "type": "object",
+      "properties": {
+        "op": {"const": "manifest"},
+        "actor": {"$ref": "#/$defs/Actor"},
+        "scopes": {"$ref": "#/$defs/Scopes"},
+        "session": {"$ref": "#/$defs/Session"}
+      },
+      "required": ["op"]
+    },
+    "CallRequest": {
+      "description": "Core. Answers what the tool returned.",
+      "type": "object",
+      "properties": {
+        "op": {"const": "call"},
+        "tool": {"type": "string"},
+        "args": {"description": "Absent or null: an empty object.", "type": ["object", "null"]},
+        "caller": {"anyOf": [{"$ref": "#/$defs/Caller"}, {"type": "null"}]},
+        "actor": {"$ref": "#/$defs/Actor"},
+        "scopes": {"$ref": "#/$defs/Scopes"},
+        "session": {"$ref": "#/$defs/Session"}
+      },
+      "required": ["op", "tool"]
+    },
+    "ReadRequest": {
+      "description": "Level resources. Answers a ResourceValue.",
+      "type": "object",
+      "properties": {
+        "op": {"const": "read"},
+        "uri": {"type": "string"},
+        "actor": {"$ref": "#/$defs/Actor"},
+        "scopes": {"$ref": "#/$defs/Scopes"},
+        "session": {"$ref": "#/$defs/Session"}
+      },
+      "required": ["op", "uri"]
+    },
+    "PollRequest": {
+      "description": "Level async. Answers the call that was answered pending with this id, once.",
+      "type": "object",
+      "properties": {
+        "op": {"const": "poll"},
+        "id": {"type": "string"},
+        "actor": {"$ref": "#/$defs/Actor"},
+        "scopes": {"$ref": "#/$defs/Scopes"},
+        "session": {"$ref": "#/$defs/Session"}
+      },
+      "required": ["op", "id"]
+    },
+    "JournalRequest": {
+      "description": "Level journal. Answers a JournalPage.",
+      "type": "object",
+      "properties": {
+        "op": {"const": "journal"},
+        "since": {"description": "Only entries whose seq is above this.", "type": ["integer", "null"]},
+        "limit": {"description": "At most this many, the oldest first. Default 100.", "type": ["integer", "null"]},
+        "actor": {"$ref": "#/$defs/Actor"},
+        "scopes": {"$ref": "#/$defs/Scopes"},
+        "session": {"$ref": "#/$defs/Session"}
+      },
+      "required": ["op"]
+    },
+    "LeaseRequest": {
+      "description": "Level lease. Take the exclusive right to write, or renew it. Answers a Lease.",
+      "type": "object",
+      "properties": {
+        "op": {"const": "lease"},
+        "ttl-ms": {
+          "description": "How long. Default 60000; a runtime grants at most 300000.",
+          "anyOf": [{"type": "integer", "minimum": 1}, {"type": "null"}]
+        },
+        "actor": {"$ref": "#/$defs/Actor"},
+        "scopes": {"$ref": "#/$defs/Scopes"},
+        "session": {"$ref": "#/$defs/Session"}
+      },
+      "required": ["op"]
+    },
+    "ReleaseRequest": {
+      "description": "Level lease. Give the lease back; needs no scope. Releasing what one does not hold changes nothing. Answers Released.",
+      "type": "object",
+      "properties": {
+        "op": {"const": "release"},
+        "actor": {"$ref": "#/$defs/Actor"},
+        "scopes": {"$ref": "#/$defs/Scopes"},
+        "session": {"$ref": "#/$defs/Session"}
+      },
+      "required": ["op"]
+    },
+    "TraceRequest": {
+      "description": "Extension trace (doc/telemetry.md): the spans recorded after since.",
+      "type": "object",
+      "properties": {
+        "op": {"const": "trace"},
+        "since": {"type": ["integer", "null"]},
+        "limit": {"type": ["integer", "null"]},
+        "actor": {"$ref": "#/$defs/Actor"},
+        "scopes": {"$ref": "#/$defs/Scopes"},
+        "session": {"$ref": "#/$defs/Session"}
+      },
+      "required": ["op"]
+    },
+    "TraceMarkRequest": {
+      "description": "Extension trace: put a mark on the timeline.",
+      "type": "object",
+      "properties": {
+        "op": {"const": "trace-mark"},
+        "label": {"type": "string", "minLength": 1, "maxLength": 200},
+        "attrs": {"type": ["object", "null"]},
+        "actor": {"$ref": "#/$defs/Actor"},
+        "scopes": {"$ref": "#/$defs/Scopes"},
+        "session": {"$ref": "#/$defs/Session"}
+      },
+      "required": ["op", "label"]
+    },
+    "TraceConfigRequest": {
+      "description": "Extension trace: switch recording. Needs scope admin.",
+      "type": "object",
+      "properties": {
+        "op": {"const": "trace-config"},
+        "enabled?": {"type": "boolean"},
+        "payloads?": {"type": "boolean"},
+        "cap": {"type": "integer", "minimum": 1, "maximum": 100000},
+        "actor": {"$ref": "#/$defs/Actor"},
+        "scopes": {"$ref": "#/$defs/Scopes"},
+        "session": {"$ref": "#/$defs/Session"}
+      },
+      "required": ["op"]
+    },
+    "Caller": {
+      "description": "Which step of which agent run issued the call. Every field is optional; a runtime may ignore all of it.",
+      "type": "object",
+      "properties": {
+        "chat-point": {
+          "type": "object",
+          "properties": {
+            "run-id": {"type": "string"},
+            "seq": {"type": "integer", "minimum": 0},
+            "turn": {"type": "integer", "minimum": 0}
+          },
+          "required": ["run-id", "seq", "turn"]
+        },
+        "run/task-id": {"type": "string"},
+        "run/attempt": {"type": "integer", "minimum": 0},
+        "trace/traceparent": {
+          "description": "W3C Trace Context.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$"
+        },
+        "trace/tracestate": {"type": "string"}
+      }
+    },
+    "Answer": {
+      "description": "What a runtime replies: exactly one of ok, pending and error.",
+      "oneOf": [
+        {"$ref": "#/$defs/Ok"},
+        {"$ref": "#/$defs/Pending"},
+        {"$ref": "#/$defs/Refused"}
+      ]
+    },
+    "Ok": {
+      "description": "It was done; ok holds the result, which may be null.",
+      "type": "object",
+      "properties": {"ok": true, "pending": false, "error": false},
+      "required": ["ok"]
+    },
+    "Pending": {
+      "description": "It is being done; poll with this id.",
+      "type": "object",
+      "properties": {"pending": {"type": "string"}, "ok": false, "error": false},
+      "required": ["pending"]
+    },
+    "Refused": {
+      "description": "It was not done, or it failed.",
+      "type": "object",
+      "properties": {"error": {"$ref": "#/$defs/Refusal"}, "ok": false, "pending": false},
+      "required": ["error"]
+    },
+    "Refusal": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "description": "For code. unknown-op, bad-request, unknown-tool, invalid-args, forbidden, leased, tool-threw, unknown-resource, unknown-pending, not-owner, or a namespaced type of the app's own such as shop/closed.",
+          "type": "string"
+        },
+        "message": {"description": "For the agent: what to change.", "type": "string"},
+        "data": {"description": "Whatever helps to correct the request."}
+      },
+      "required": ["type", "message"]
+    },
+    "Pong": {
+      "description": "The ok of ping.",
+      "type": "object",
+      "properties": {
+        "pong": {"const": true},
+        "protocol": {"const": 1},
+        "version": {"description": "Changes when the manifest does.", "type": "integer"}
+      },
+      "required": ["pong", "protocol"]
+    },
+    "Manifest": {
+      "description": "The ok of manifest: what the asking scopes allow, and nothing else.",
+      "type": "object",
+      "properties": {
+        "protocol": {"const": 1},
+        "version": {"description": "Changes when a tool or a resource does.", "type": "integer"},
+        "app": {"$ref": "#/$defs/App"},
+        "tools": {"type": "array", "items": {"$ref": "#/$defs/Tool"}},
+        "resources": {"type": "array", "items": {"$ref": "#/$defs/Resource"}}
+      },
+      "required": ["protocol", "version", "app", "tools", "resources"]
+    },
+    "App": {
+      "type": "object",
+      "properties": {
+        "name": {"type": "string"},
+        "description": {"type": "string"},
+        "version": {"type": "string"}
+      }
+    },
+    "Tool": {
+      "type": "object",
+      "properties": {
+        "name": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$"},
+        "title": {"type": "string"},
+        "description": {"description": "All an agent knows of the tool.", "type": "string"},
+        "input-schema": {
+          "description": "A JSON Schema of type object.",
+          "type": "object",
+          "properties": {"type": {"const": "object"}},
+          "required": ["type"]
+        },
+        "output-schema": {"type": "object"},
+        "annotations": {
+          "description": "MCP tool annotations. readOnlyHint true: the tool changes nothing, and no lease holds it up.",
+          "type": "object"
+        },
+        "scopes": {"description": "What a caller needs, all of it.", "type": "array", "items": {"type": "string"}}
+      },
+      "required": ["name", "description", "input-schema"]
+    },
+    "Resource": {
+      "type": "object",
+      "properties": {
+        "uri": {"type": "string"},
+        "name": {"type": "string"},
+        "description": {"type": "string"},
+        "mime": {"type": "string"}
+      },
+      "required": ["uri", "name"]
+    },
+    "ResourceValue": {
+      "description": "The ok of read.",
+      "type": "object",
+      "properties": {
+        "uri": {"type": "string"},
+        "mime": {"type": "string"},
+        "value": {"description": "What the resource reads as, any JSON value."}
+      },
+      "required": ["uri", "mime", "value"]
+    },
+    "Lease": {
+      "description": "The ok of lease.",
+      "type": "object",
+      "properties": {
+        "actor": {"type": "string"},
+        "until": {"description": "Milliseconds since the Unix epoch.", "type": "integer"}
+      },
+      "required": ["actor", "until"]
+    },
+    "Released": {
+      "description": "The ok of release, also when the caller held nothing.",
+      "type": "object",
+      "properties": {"released": {"const": true}},
+      "required": ["released"]
+    },
+    "JournalPage": {
+      "description": "The ok of journal.",
+      "type": "object",
+      "properties": {
+        "seq": {"description": "The number of the newest entry there is.", "type": "integer", "minimum": 0},
+        "epoch": {
+          "description": "When this life of the runtime began, in milliseconds. Another epoch: seq started again.",
+          "type": "integer"
+        },
+        "entries": {"type": "array", "items": {"$ref": "#/$defs/JournalEntry"}}
+      },
+      "required": ["seq", "epoch", "entries"]
+    },
+    "JournalEntry": {
+      "description": "One thing that happened. A kind of the app's own is namespaced and may carry more keys.",
+      "type": "object",
+      "properties": {
+        "seq": {"type": "integer", "minimum": 1},
+        "at": {"description": "Milliseconds since the Unix epoch.", "type": "integer"},
+        "kind": {
+          "description": "autonomous/call, autonomous/settled, autonomous/lease, autonomous/release, or the app's own.",
+          "type": "string"
+        },
+        "actor": {"type": ["string", "null"]},
+        "tool": {"type": "string"},
+        "outcome": {"description": "ok, pending, or the type of the refusal.", "type": "string"},
+        "ms": {"description": "How long the call took.", "type": "number"},
+        "pending": {"description": "Joins a call that was answered pending to the entry that settled it.", "type": "string"}
+      },
+      "required": ["seq", "at", "kind"]
+    },
+    "Frame": {
+      "description": "One text message of the websocket binding.",
+      "oneOf": [
+        {"$ref": "#/$defs/HelloFrame"},
+        {"$ref": "#/$defs/WelcomeFrame"},
+        {"$ref": "#/$defs/RefusedFrame"},
+        {"$ref": "#/$defs/RequestFrame"},
+        {"$ref": "#/$defs/ResponseFrame"}
+      ]
+    },
+    "HelloFrame": {
+      "description": "Runtime to bridge, first.",
+      "type": "object",
+      "properties": {
+        "ws/type": {"const": "hello"},
+        "protocol": {"description": "Absent: 1.", "const": 1},
+        "token": {"description": "A runtime token: its actor names the app.", "type": "string"},
+        "runtime/id": {
+          "description": "Kept across redials, so that agents attached to this runtime stay attached. Absent or malformed: the bridge picks one, which welcome names.",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-]{1,64}$"
+        },
+        "runtime/kind": {"description": "browser, node, python, ..", "type": "string"},
+        "runtime/label": {"description": "For people.", "type": "string"}
+      },
+      "required": ["ws/type", "token"]
+    },
+    "WelcomeFrame": {
+      "description": "Bridge to runtime: the runtime is in the directory.",
+      "type": "object",
+      "properties": {
+        "ws/type": {"const": "welcome"},
+        "protocol": {"const": 1},
+        "target": {"type": "string"},
+        "runtime/id": {"type": "string"}
+      },
+      "required": ["ws/type", "target", "runtime/id"]
+    },
+    "RefusedFrame": {
+      "description": "Bridge to runtime, followed by a close.",
+      "type": "object",
+      "properties": {"ws/type": {"const": "refused"}, "error": {"$ref": "#/$defs/Refusal"}},
+      "required": ["ws/type", "error"]
+    },
+    "RequestFrame": {
+      "description": "Bridge to runtime.",
+      "type": "object",
+      "properties": {
+        "ws/type": {"const": "request"},
+        "id": {"type": "integer"},
+        "request": {"$ref": "#/$defs/Request"}
+      },
+      "required": ["ws/type", "id", "request"]
+    },
+    "ResponseFrame": {
+      "description": "Runtime to bridge, in any order.",
+      "type": "object",
+      "properties": {
+        "ws/type": {"const": "response"},
+        "id": {"description": "The id of the request it answers.", "type": "integer"},
+        "answer": {"$ref": "#/$defs/Answer"}
+      },
+      "required": ["ws/type", "id", "answer"]
+    }
+  }
+}

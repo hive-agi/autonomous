@@ -23,13 +23,18 @@ re-frame adapter; the bridge runs on the JVM, babashka and ClojureWasm.
 
 The app does not have to be Clojure, and it does not have to open a port:
 
-- **Any language.** `libautonomous` is the runtime as a C library. A Rust,
+- **Any language, any framework.** One small protocol connects an app to the
+  bridge: a JSON request in, a JSON answer out, over HTTP or a websocket.
+  There is an SDK file for JavaScript and one for Python, and a conformance
+  suite for every other language ([doc/protocol.md](doc/protocol.md)).
+- **Or a C library.** `libautonomous` is the runtime as a C library. A Rust,
   C, Go or Zig app declares its tools and keeps validation, scopes and the
   journal in process ([doc/cabi.md](doc/cabi.md)).
 - **Production without a REPL.** The app dials the bridge over a websocket
   with a runtime token ([doc/websocket.md](doc/websocket.md)).
 - **No code change at all.** An OpenAPI 3 service becomes agent tools from
-  its spec ([doc/openapi.md](doc/openapi.md)), and a Ring/reitit app opts
+  its spec ([doc/openapi.md](doc/openapi.md)), a protobuf service from its
+  descriptors ([doc/protobuf.md](doc/protobuf.md)), and a Ring/reitit app opts
   routes in with route data, like a logging middleware
   ([doc/middleware.md](doc/middleware.md)).
 - **Many apps, one bridge.** A fleet serves UI builds and services side by
@@ -114,34 +119,37 @@ comes along; re-frame and datahike stay your choice):
 io.github.hive-agi/autonomous {:mvn/version "0.2.0"}
 ```
 
-Second, a namespace that registers its surface, called from your init. With
-the explicit style, every tool an agent may use is listed in that one file:
+Second, one call from your init, once the namespaces that register handlers
+are loaded. Your registrations stay as they are, and every tool an agent may
+use is listed in that one file:
 
 ```clojure no-run
 (ns todo.agentic
-  (:require [autonomous.core :as a]
-            [autonomous.re-frame :as arf]))
+  (:require [autonomous.re-frame :as arf]))   ; autonomous.re-frame2 on re-frame2
 
-(defn install! [dev?]
-  (a/set-app-info! {:name "todo"
-                    :description "A todo list. Add with todo_add, read todos_visible."})
-  (arf/reg-event-tool :todo/add
-    {:description "Add a todo item. Answers the visible todos."
-     :input [:map [:text [:string {:min 1 :max 200}]]]
-     :args->event (fn [{:keys [text]}] [:todo/add text])
-     :result-sub [:todos/visible]})
-  (arf/reg-sub-tool :todos/visible
-    {:description "The todos currently visible under the active filter."})
-  (arf/expose-db! {:paths [[:todos] [:filter]]})
-  (arf/observe-events! {:payloads? true})
-  (when dev? (arf/install-dev-tools!)))
+(defn install! []
+  (arf/start!
+    {:app   {:name "todo" :description "A todo list. Add with todo_add, read todos_visible."}
+     :tools {:events {:todo/add {:description "Add a todo item. Answers the visible todos."
+                                 :input [:map [:text [:string {:min 1 :max 200}]]]
+                                 :event-args [:text]              ; {:text "milk"} -> [:todo/add "milk"]
+                                 :result-sub [:todos/visible]}}
+             :subs   {:todos/visible {:description "The todos currently visible under the active filter."}}}
+     :db    {:paths [[:todos] [:filter]]}                       ; the part of app-db an agent may read
+     :dev?  goog.DEBUG}))
 ```
 
+The bridge reaches a development build through shadow-cljs's nREPL. A
+deployed app adds `:bridge {:url "wss://..." :token "aut_..."}` and dials it
+([doc/websocket.md](doc/websocket.md)). A misspelled option, an event nobody
+handles or a bad schema throws at once, with nothing installed. A hot reload
+calls it again safely.
+
 Or declare each tool where its event or subscription is registered. Swap
-`re-frame.core` for the mirror `autonomous.re-frame.core`, put the spec under
-`:autonomous/tool` in the registration's metadata map, and call
-`(arf/install-declared-tools!)` once from your init. The example app does it
-this way ([example/src/todo/model.cljs](example/src/todo/model.cljs)):
+`re-frame.core` for the mirror `autonomous.re-frame.core` and put the spec
+under `:autonomous/tool` in the registration's metadata map; `start!` then
+needs no `:tools`. The example app does it this way
+([example/src/todo/model.cljs](example/src/todo/model.cljs)):
 
 ```clojure no-run
 (ns todo.model
@@ -192,8 +200,11 @@ run, and declared tools are described for both generations in
 | [fleet](doc/fleet.md) | one bridge over many apps: UI builds and microservices, each with its own tools and nREPL |
 | [fleet demo](doc/fleet-demo.md) | one bridge drives the todo UI, a JVM orders service and a bb inventory service |
 | [websocket](doc/websocket.md) | production: the app dials the bridge with a runtime token, no nREPL, no inbound port |
-| [any language](doc/cabi.md) | `libautonomous`, the runtime as a C library: apps in Rust, C, Go, Zig dial the bridge and keep validation, scopes and the journal |
+| [protocol](doc/protocol.md) | the standard between an app and the bridge, for any language: messages, HTTP and websocket transports, JSON Schema, conformance |
+| [SDKs](sdk/README.md) | the protocol in one file for [JavaScript](sdk/js/README.md) and [Python](sdk/python/README.md) |
+| [C library](doc/cabi.md) | `libautonomous`, the runtime as a C library: apps in Rust, C, Go, Zig dial the bridge and keep validation, scopes and the journal |
 | [OpenAPI](doc/openapi.md) | an OpenAPI 3 service's operations as agent tools, with no change to the service |
+| [Protobuf](doc/protobuf.md) | a protobuf service's unary methods as agent tools: annotate a method, or name it |
 | [telemetry](doc/telemetry.md) | OpenTelemetry spans of a run: clicks, re-frame events, requests, server spans, agent calls and errors, one trace per cause; findings, metrics, OTLP export |
 | [middleware](doc/middleware.md) | `autonomous.ring`: MCP from the app's own Ring/reitit stack, routes opted in by route data |
 | [sim](doc/sim.md) | provider allowlist on money-moving tools; agents pay a simulated bank over a port-forward |
@@ -231,6 +242,7 @@ bb e2e                                                   # live swarm story from
 bb cabi && bb cabi-rust && bb cabi-e2e                   # libautonomous, C smoke, Rust app live (needs jolt)
 bb test-cljs                                             # ClojureScript suite on re-frame 1 (node)
 bb test-rf2                                              # autonomous.re-frame2 against real re-frame2 (node)
+bb test-sdk                                              # JavaScript and Python SDKs, with conformance (node 22, pip install websockets)
 ```
 
 `bb test-cljs` and `bb test-rf2` are the ClojureScript gate; both run

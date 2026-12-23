@@ -104,10 +104,13 @@
                (wire/print-edn {:error {:type :bad-request :message "a request is EDN text"}}))}))
 
 (defn fatal?
-  "True for a :refused frame a redial would only repeat."
+  "True for a :refused frame a redial would only repeat. :ws/replaced is one:
+   told to the current connection, it means another instance uses the same
+   :runtime-id, and each redial would take the id back from the other."
   [frame]
   (and (= :refused (:ws/type frame))
-       (contains? #{:auth/unauthorized :ws/unknown-target} (get-in frame [:error :type]))))
+       (contains? #{:auth/unauthorized :ws/unknown-target :ws/unsupported-protocol :ws/replaced}
+                  (get-in frame [:error :type]))))
 
 (defn read-frame
   "The frame map in `text`, or nil."
@@ -256,7 +259,7 @@
                            :welcome (do (swap! state assoc :attempt 0)
                                         (status! state opts :open (select-keys f [:target :runtime/id])))
                            :request (answer! (:send! @sock) f)
-                           :refused (when (fatal? f)
+                           :refused (when (and (mine) (fatal? f))
                                       (swap! state assoc :stopped? true)
                                       (status! state opts :refused (:error f)))
                            nil)))
@@ -285,3 +288,30 @@
   "Stop the connection `handle` (from `connect!`); it is not redialed."
   [handle]
   ((:stop! handle)))
+
+(defonce ^{:private true
+           :doc "The one connection `keep-connected!` holds: {:opts :handle}, or nil."}
+  kept
+  (atom nil))
+
+(defn- same-link?
+  "True when `held` ({:opts :handle}) still dials what `opts` asks for: equal
+   options, fns aside (a reload makes new ones), and not stopped or refused."
+  [held opts]
+  (let [data (fn [o] (into {} (remove (comp fn? val)) o))]
+    (and (some? held)
+         (= (data opts) (data (:opts held)))
+         (not (contains? #{:stopped :refused} ((:status (:handle held))))))))
+
+(defn keep-connected!
+  "`connect!` for code that runs again on every hot reload: this process
+   holds one connection. Called with the options the held connection was
+   made with, it answers that connection's handle and agents stay attached;
+   with other options, or after a refusal, it stops the old connection and
+   dials anew. nil stops it. Answers the handle, or nil."
+  [opts]
+  (let [held @kept]
+    (if (and opts (same-link? held opts))
+      (:handle held)
+      (do (some-> held :handle disconnect!)
+          (:handle (reset! kept (when opts {:opts opts :handle (connect! opts)})))))))

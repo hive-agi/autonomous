@@ -52,10 +52,11 @@
 
 (defn authenticate
   "Ok grant {:actor :scopes} for `presented` token against TokenEntry
-   `entries`, or an :auth/unauthorized refusal. Every entry is compared, so
-   the time taken does not reveal which one matched."
+   `entries`, or an :auth/unauthorized refusal, also for a token that is no
+   string. Every entry is compared, so the time taken does not reveal which
+   one matched."
   [entries presented]
-  (if (str/blank? presented)
+  (if (or (not (string? presented)) (str/blank? presented))
     (answer/refusal :auth/unauthorized "missing bearer token")
     (let [h   (sha256-hex presented)
           hit (reduce (fn [found e] (if (same-hash? h (:sha256 e)) e found)) nil entries)]
