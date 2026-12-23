@@ -211,7 +211,7 @@ class AnswerTest(unittest.TestCase):
         async def scenario():
             self.assertEqual(await app.answer_async({"op": "call", "tool": "gives_up", **AGENT}), cancelled)
             self.assertEqual(await app.answer_async({"op": "read", "uri": "x://gives-up", **AGENT}), cancelled)
-            app._pending_after = 60
+            app._state.patience = 60
             asking = asyncio.ensure_future(app.answer_async({"op": "call", "tool": "waits", **AGENT}))
             await asyncio.sleep(0.05)
             asking.cancel()
@@ -268,9 +268,79 @@ class AnswerTest(unittest.TestCase):
         asyncio.run(scenario())
 
     def test_an_answer_no_frame_can_hold_is_refused(self):
-        text = autonomous._response_frame(7, {"ok": "x" * autonomous.MAX_FRAME_CHARS})
+        text = autonomous._response_frame(7, {"ok": "x" * autonomous.MAX_FRAME_BYTES})
         self.assertEqual((json.loads(text)["id"], json.loads(text)["answer"]["error"]["type"]), (7, "tool-threw"))
         self.assertEqual(json.loads(autonomous._response_frame(7, {"ok": "\ud800"}))["answer"], {"ok": "\ud800"})
+
+    def test_a_frame_is_measured_in_the_bytes_the_socket_counts(self):
+        answer = {"ok": "\u2600" * 1_450_000}  # 1.45 M characters, 4.35 MB
+        reply = json.loads(autonomous._response_frame(7, answer))
+        self.assertEqual((reply["id"], reply["ws/type"]), (7, "response"))
+        self.assertRegex(reply["answer"]["error"]["message"], r"has 43500\d\d bytes")
+
+    def test_a_runtime_id_the_bridge_would_not_take_is_refused_here(self):
+        with self.assertRaisesRegex(ValueError, "runtime_id"):
+            asyncio.run(Autonomous("x").connect("ws://x.example", "t", runtime_id="a:1"))
+
+    def test_whatever_a_tool_raises_and_whenever_its_caller_gets_an_answer(self):
+        class Textless(Exception):
+            def __str__(self):
+                raise RuntimeError
+        rows = [(SystemExit(2), "tool-threw", "2"), (Textless(), "tool-threw", "Textless"),
+                (Refusal(Textless, "try later"), str(Textless), "try later"), (Refusal("shop/down", 7), "shop/down", "7")]
+        for e, type_, message in rows:
+            for seconds in (0, 0.03):  # answered at once, and after the call went pending
+                app = Autonomous("x", pending_after_ms=5)
+
+                def plain():
+                    time.sleep(seconds)
+                    raise e
+
+                async def on_the_loop():
+                    await asyncio.sleep(seconds)
+                    raise e
+                app.tool(plain, description="d")
+                app.tool(on_the_loop, description="d")
+
+                async def ask(tool):
+                    answer = await app.answer_async({"op": "call", "tool": tool, **AGENT})
+                    while "pending" in answer:
+                        await asyncio.sleep(0.01)
+                        answer = await app.answer_async({"op": "poll", "id": answer["pending"], **AGENT})
+                    return answer
+                for tool in ("plain", "on_the_loop"):
+                    with self.subTest(e=type(e), seconds=seconds, tool=tool):
+                        expected = {"error": {"type": type_, "message": message}}
+                        self.assertEqual(asyncio.run(ask(tool)), expected)
+                        self.assertEqual(call(app, tool), expected)
+
+    def test_an_op_nested_too_deep_is_refused(self):
+        deep: list = []
+        for _ in range(100_000):
+            deep = [deep]
+        self.assertEqual(Autonomous("x").answer({"op": deep})["error"]["type"], "unknown-op")
+
+    def test_a_full_store_takes_from_the_caller_who_holds_the_most(self):
+        app = Autonomous("x", pending_after_ms=0)
+
+        @app.tool(read_only=True)
+        async def slow():
+            "d"
+            await asyncio.sleep(0.02)
+            return "done"
+
+        async def scenario():
+            async def ask(actor, **request):
+                return await app.answer_async({**request, "actor": actor})
+            hers = (await ask("ada", op="call", tool="slow"))["pending"]
+            theirs = [(await ask("eve", op="call", tool="slow"))["pending"] for _ in range(autonomous.MAX_PENDING + 5)]
+            await asyncio.sleep(0.1)
+            self.assertEqual(await ask("ada", op="poll", id=hers), {"ok": "done"})
+            self.assertEqual(await ask("eve", op="poll", id=theirs[-1]), {"ok": "done"})
+            gone = await ask("eve", op="poll", id=theirs[0])
+            self.assertEqual(gone["error"]["type"], "unknown-pending")
+            self.assertIn("dropped for newer ones of the same caller", gone["error"]["message"])
+        asyncio.run(scenario())
 
     def test_scopes_that_are_not_a_list_of_names_are_never_a_grant(self):
         app = create_kit()

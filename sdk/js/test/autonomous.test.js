@@ -366,3 +366,89 @@ test('a refusal dialing again would only repeat ends the connection', async () =
     link.stop()
   }
 })
+
+const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms) })
+const circular = () => { const c = {}; c.self = c; return c }
+const nested = (depth) => JSON.parse('['.repeat(depth) + ']'.repeat(depth))
+
+test('whatever a tool throws, and whenever, its caller gets an answer', async () => {
+  const thrown = {
+    circular: [() => refuse('shop/down', 'try later', circular()), { type: 'shop/down', message: 'try later' }],
+    bigint: [() => refuse('shop/down', 'try later', { id: 10n }), { type: 'shop/down', message: 'try later' }],
+    textless: [() => Object.create(null), { type: 'tool-threw', message: 'it failed, and its error has no text' }],
+  }
+  for (const [name, [make, error]] of Object.entries(thrown)) {
+    for (const ms of [0, 30]) { // answered at once, and after the call went pending
+      const app = createAutonomous({ name: 'x', pendingAfterMs: 5 })
+        .tool('t', { description: 'd' }, async () => { if (ms) await sleep(ms); throw make() })
+      let answer = await app.answer({ op: 'call', tool: 't', ...agent })
+      while (answer.pending) { await sleep(10); answer = await app.answer({ op: 'poll', id: answer.pending, ...agent }) }
+      assert.deepEqual(answer, { error }, `${name} after ${ms} ms`)
+    }
+  }
+})
+
+test('an op or an answer nested too deep is refused, and the server lives on', async () => {
+  const deep = `{"op":${'['.repeat(5000)}${']'.repeat(5000)}}`
+  const app = createAutonomous({ name: 'x' }).tool('t', { description: 'd' }, () => nested(20000))
+  assert.equal((await app.answer(JSON.parse(deep))).error.type, 'unknown-op')
+  assert.equal((await app.answer({ op: 'call', tool: 't', ...agent })).error.type, 'tool-threw')
+  const server = createServer(app.nodeHandler({ loopback: true }))
+  await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve) })
+  const url = `http://127.0.0.1:${server.address().port}`
+  const post = async (body) => (await fetch(url, { method: 'POST', headers: JSON_TYPE, body })).json()
+  assert.equal((await post(deep)).error.type, 'unknown-op')
+  assert.equal((await post('{"op":"ping"}')).ok.pong, true)
+  server.closeAllConnections()
+  server.close()
+})
+
+test('a body already set to text is read as it is', async () => {
+  const handle = createAutonomous({ name: 'x' }).tool('t', { description: 'd' }, ({ s }) => s).nodeHandler({ loopback: true })
+  const server = createServer((req, res) => { req.setEncoding('utf8'); return handle(req, res) })
+  await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve) })
+  const reply = await fetch(`http://127.0.0.1:${server.address().port}`, {
+    method: 'POST', headers: JSON_TYPE, body: JSON.stringify({ op: 'call', tool: 't', args: { s: 'é☀' }, ...agent }),
+  })
+  assert.deepEqual(await reply.json(), { ok: 'é☀' })
+  server.closeAllConnections()
+  server.close()
+})
+
+test('a full store takes from the caller who holds the most, and never what another waits for', async () => {
+  const app = createAutonomous({ name: 'x', pendingAfterMs: 0 })
+    .tool('t', { description: 'd', readOnly: true }, () => sleep(20).then(() => 'done'))
+  const start = (actor) => app.answer({ op: 'call', tool: 't', actor })
+  const { pending: hers } = await start('ada')
+  const theirs = await Promise.all(Array.from({ length: 1005 }, () => start('eve')))
+  await sleep(60)
+  assert.deepEqual(await app.answer({ op: 'poll', id: hers, actor: 'ada' }), { ok: 'done' })
+  const last = await app.answer({ op: 'poll', id: theirs.at(-1).pending, actor: 'eve' })
+  assert.deepEqual(last, { ok: 'done' })
+  const first = await app.answer({ op: 'poll', id: theirs[0].pending, actor: 'eve' })
+  assert.equal(first.error.type, 'unknown-pending')
+  assert.match(first.error.message, /dropped for newer ones of the same caller/)
+})
+
+test('a frame is measured in the bytes the socket counts', async () => {
+  const sent = []
+  class Socket {
+    constructor() { this.readyState = 1; Socket.last = this }
+    send(text) { sent.push(text) }
+    close() {}
+  }
+  const link = createAutonomous({ name: 'x' })
+    .tool('t', { description: 'd', readOnly: true }, () => '☀'.repeat(1_450_000)) // 1.45 M characters, 4.35 MB
+    .connect({ url: 'ws://x.example', token: 't', WebSocket: Socket })
+  Socket.last.onmessage({ data: JSON.stringify({ 'ws/type': 'request', id: 7, request: { op: 'call', tool: 't' } }) })
+  while (!sent.length) await sleep(5)
+  const frame = JSON.parse(sent[0])
+  assert.deepEqual([frame.id, frame['ws/type'], frame.answer.error?.type], [7, 'response', 'tool-threw'])
+  assert.match(frame.answer.error.message, /has 43500\d\d bytes/)
+  link.stop()
+})
+
+test('a runtimeId the bridge would not take is refused here, not renamed at every dial', () => {
+  const app = createAutonomous({ name: 'x' })
+  assert.throws(() => app.connect({ url: 'ws://x.example', token: 't', runtimeId: 'tab:1', WebSocket: class {} }), /runtimeId/)
+})

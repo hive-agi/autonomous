@@ -24,6 +24,7 @@ export function createKit(options = {}) {
     kit_fail: () => { throw new Error('kit failure') },
     kit_slow: () => new Promise((resolve) => { setTimeout(resolve, 200, { done: true }) }),
     kit_admin: () => ({ did: true }),
+    kit_both: () => ({ did: 'both' }),
   }
   const app = createAutonomous({ ...kit.app, ...options })
   for (const t of kit.tools) {
@@ -38,11 +39,15 @@ export function createKit(options = {}) {
 
 /** A node:http listener over fetch handler `handle`. */
 const overFetch = (handle) => async (req, res) => {
-  const body = req.method === 'GET' ? undefined : req
-  const reply = await handle(new Request(`http://127.0.0.1${req.url}`,
-    { method: req.method, headers: req.headers, body, duplex: 'half' }))
-  res.writeHead(reply.status, Object.fromEntries(reply.headers))
-  res.end(await reply.text())
+  try {
+    const body = req.method === 'GET' ? undefined : req
+    const reply = await handle(new Request(`http://127.0.0.1${req.url}`,
+      { method: req.method, headers: req.headers, body, duplex: 'half' }))
+    res.writeHead(reply.status, Object.fromEntries(reply.headers))
+    res.end(await reply.text())
+  } catch {
+    res.destroy()
+  }
 }
 
 function main([mode, url]) {

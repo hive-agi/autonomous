@@ -38,6 +38,7 @@ import threading
 import time
 import types
 import typing
+from collections import Counter
 from dataclasses import dataclass, field
 from fractions import Fraction
 from functools import cached_property
@@ -53,7 +54,7 @@ PENDING_TTL_MS = 10 * 60_000  # counted from the end of the call
 MAX_PENDING = 1000
 JOURNAL_CAP = 500
 MAX_BODY_BYTES = 4 * 1024 * 1024
-MAX_FRAME_CHARS = 4 * 1024 * 1024  # a bridge closes the socket on a longer one
+MAX_FRAME_BYTES = 4 * 1024 * 1024  # a bridge closes the socket on a longer one
 
 
 def _now_ms() -> int:
@@ -118,15 +119,30 @@ def _loads(text: str | bytes) -> Any:
     return json.loads(text, parse_constant=_no_constant)
 
 
+# What a handler may end with and still be answered. SystemExit too: a tool
+# that calls a command line's main() must not take the server with it.
+_FAILURES = (Exception, asyncio.CancelledError, SystemExit)
+
+
+def _text_of(x: Any, instead: str) -> str:
+    try:
+        return str(x) or instead
+    except Exception:
+        return instead
+
+
 def _answer_of_error(e: BaseException) -> dict:
-    if isinstance(e, Refusal):
-        try:
-            return _refusal(e.type, e.message, _loads(_dumps(e.data)))
-        except (TypeError, ValueError, RecursionError):
-            return _refusal(e.type, e.message)
+    """Total: whatever was raised has an Answer. Data that JSON cannot hold is
+    left out."""
     if isinstance(e, asyncio.CancelledError):
         return _refusal("tool-threw", "cancelled")
-    return _refusal("tool-threw", str(e) or type(e).__name__)
+    if not isinstance(e, Refusal):
+        return _refusal("tool-threw", _text_of(e, type(e).__name__))
+    type_, message = _text_of(e.type, "tool-threw"), _text_of(e.message, "refused")
+    try:
+        return _refusal(type_, message, _loads(_dumps(e.data)))
+    except (TypeError, ValueError, RecursionError):
+        return _refusal(type_, message)
 
 
 def _answer_of_value(value: Any) -> dict:
@@ -135,6 +151,15 @@ def _answer_of_value(value: Any) -> dict:
         return {"ok": _loads(_dumps(value))}
     except (TypeError, ValueError, RecursionError) as e:
         return _refusal("tool-threw", f"the result is not JSON: {e}")
+
+
+def _encoded(answer: dict) -> str:
+    """`answer` as JSON text. Total: this is the last step, and nothing
+    answers for it."""
+    try:
+        return _wire(answer)
+    except (TypeError, ValueError, RecursionError):
+        return _wire(_refusal("tool-threw", "the answer cannot be written as JSON"))
 
 
 def _outcome(answer: dict) -> str:
@@ -479,10 +504,10 @@ class _Handler:
 
 
 # ---------------------------------------------------------------------------
-# The runtime
+# Requests and grants
 # ---------------------------------------------------------------------------
 
-_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
+_ANONYMOUS = "anonymous"
 
 
 def _is_strings(x: Any) -> bool:
@@ -516,6 +541,35 @@ def _bad_fields(request: dict) -> Optional[dict]:
     return {k: ["is missing or of the wrong type"] for k in bad} or None
 
 
+def _refused_request(request: Any, ops: Mapping) -> Optional[dict]:
+    """Why `request` is none that `ops` can answer, or None."""
+    if not isinstance(request, dict):
+        return _refusal("bad-request", "a request is a JSON object")
+    op = request.get("op")
+    if not isinstance(op, str):
+        return _refusal("unknown-op", "a request names its op, a string")
+    if op not in ops:
+        return _refusal("unknown-op", f"unknown op {_dumps(op)}")
+    bad = _bad_fields(request)
+    return _refusal("bad-request", "request does not match its op's schema", bad) if bad else None
+
+
+def _context_of(request: dict) -> Context:
+    actor, scopes = request.get("actor"), request.get("scopes", ["read"])  # none named: least privilege
+    return Context(_ANONYMOUS if actor is None else actor, tuple(scopes), request.get("session"), request.get("caller"))
+
+
+def _forbidden(what: str, required: list[str], context: Context) -> dict:
+    return _refusal("forbidden", f"{what} requires scopes {_dumps(required)}", {"granted": list(context.scopes)})
+
+
+# ---------------------------------------------------------------------------
+# Declarations
+# ---------------------------------------------------------------------------
+
+_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
+
+
 @dataclass
 class _Tool:
     handler: _Handler
@@ -532,18 +586,339 @@ class _Resource:
     described: dict
 
 
+def _declared_scopes(scopes: Optional[Iterable[str]], default: str, what: str) -> list[str]:
+    if isinstance(scopes, str):
+        raise TypeError(f"the scopes of {what} are a list of names")
+    return sorted(scopes) if scopes is not None else [default]
+
+
+def _declared_input(handler: _Handler, given: Optional[Mapping]) -> dict:
+    schema = handler.input_schema() if given is None else {"type": "object", "properties": {}, **given}
+    if schema["type"] != "object":
+        raise TypeError(f"the input of tool {handler.name} is a JSON Schema of type object")
+    return schema
+
+
+def _declared_tool(fn: Callable, *, name: Optional[str], description: Optional[str], title: Optional[str],
+                   input: Optional[Mapping], output: Optional[Mapping], read_only: bool,
+                   scopes: Optional[Iterable[str]], annotations: Optional[Mapping],
+                   validate: Optional[Callable]) -> _Tool:
+    id = name or fn.__name__
+    if not _NAME.match(id):
+        raise TypeError(f"a tool name is 1 to 64 of [A-Za-z0-9_-]: {id}")
+    text = description or inspect.getdoc(fn)
+    if not text:
+        raise TypeError(f"tool {id} needs a docstring or a description: it is all an agent knows of it")
+    handler = _Handler(fn, id)
+    schema = _declared_input(handler, input)
+    hints = {"readOnlyHint": read_only, **(annotations or {})}
+    read_only = hints["readOnlyHint"] is True  # what agents are told is what a lease goes by
+    needs = _declared_scopes(scopes, "read" if read_only else "write", id)
+    described = {"name": id, "title": title or id, "description": text, "input-schema": schema,
+                 "annotations": hints, "scopes": needs, **({} if output is None else {"output-schema": dict(output)})}
+    return _Tool(handler, validate or validator(schema), read_only, needs, _loads(_dumps(described)))
+
+
+def _visible(declared: Mapping, context: Context) -> dict:
+    """What of `declared` this caller may see."""
+    return {name: d for name, d in declared.items() if _allowed(d.scopes, context.scopes)}
+
+
+def _known(declared: Mapping, context: Context) -> dict:
+    """The names of that, as a refusal's data: it must not tell the others."""
+    return {"known": sorted(_visible(declared, context))}
+
+
+# ---------------------------------------------------------------------------
+# What a runtime remembers. Each keeps one thing and knows no requests; the
+# runtime holds its lock around every use of them.
+# ---------------------------------------------------------------------------
+
+
+class _Journal:
+    """What happened: at most JOURNAL_CAP entries, oldest first."""
+
+    def __init__(self, epoch: int):
+        self.epoch, self.seq = epoch, 0
+        self.entries: list[dict] = []
+
+    def record(self, entry: dict) -> None:
+        self.seq += 1
+        self.entries.append({**entry, "seq": self.seq, "at": _now_ms()})
+        del self.entries[:-JOURNAL_CAP]
+
+    def page(self, since: float, limit: float) -> dict:
+        newer = [e for e in self.entries if e["seq"] > since][:max(0, int(limit))]
+        return {"seq": self.seq, "epoch": self.epoch, "entries": newer}
+
+
+def _owner(context: Context) -> tuple:
+    """Whose a pending result is: the actor's, or without one the session's."""
+    return ("session", context.session) if context.actor == _ANONYMOUS else ("actor", context.actor)
+
+
 @dataclass
-class _Parked:
+class _Cell:
     """The result of a call that was answered pending."""
 
-    actor: str
-    session: Optional[str]
+    owner: tuple
     answer: Optional[dict] = None
     at: int = 0  # when the answer came
 
+    def settle(self, answer: dict) -> None:
+        self.answer, self.at = answer, _now_ms()
+
+    @property
     def expired(self) -> bool:
         """Nobody came for the answer in time. A call still running never expires."""
         return self.answer is not None and self.at < _now_ms() - PENDING_TTL_MS
+
+
+def _crowded_out(cells: Mapping[str, _Cell]) -> str:
+    """The id a full store gives up: of the owner who holds the most, the
+    oldest, a settled one first. So nobody pushes out what another waits for."""
+    held = Counter(cell.owner for cell in cells.values())
+    most = max(held.values())
+    theirs = [id for id, cell in cells.items() if held[cell.owner] == most]
+    return next((id for id in theirs if cells[id].answer is not None), theirs[0])
+
+
+class _Pending:
+    """Results that wait for whoever made the call."""
+
+    def __init__(self, epoch: int):
+        self.epoch, self.calls = epoch, 0
+        self.cells: dict[str, _Cell] = {}
+
+    def park(self, context: Context) -> tuple[str, _Cell]:
+        self._make_room()
+        self.calls += 1
+        id, cell = f"p{self.epoch:x}-{self.calls}", _Cell(_owner(context))
+        self.cells[id] = cell
+        return id, cell
+
+    def _make_room(self) -> None:
+        self.cells = {id: cell for id, cell in self.cells.items() if not cell.expired}
+        if len(self.cells) >= MAX_PENDING:
+            del self.cells[_crowded_out(self.cells)]
+
+    def collect(self, id: str, context: Context) -> dict:
+        cell = self.cells.get(id)
+        if cell is None or cell.expired:
+            return _refusal("unknown-pending", f"no pending result {id} (expired, already collected, or dropped "
+                                               "for newer ones of the same caller)")
+        if cell.owner != _owner(context):
+            return _refusal("not-owner", f"pending result {id} was started by another caller")
+        if cell.answer is None:
+            return {"pending": id}
+        del self.cells[id]
+        return cell.answer
+
+
+class _Lease:
+    """Who alone may write, and until when."""
+
+    def __init__(self) -> None:
+        self.held: Optional[dict] = None
+
+    def refused(self, actor: str) -> Optional[dict]:
+        """The refusal of what `actor` may not do now, or None."""
+        held = self.held
+        if held is None or held["until"] <= _now_ms() or held["actor"] == actor:
+            return None
+        return _refusal("leased", f"runtime is leased by {_dumps(held['actor'])}; "
+                                  "writes by other actors are refused until the lease ends", dict(held))
+
+    def take(self, actor: str, ttl_ms: float) -> dict:
+        self.held = {"actor": actor, "until": _now_ms() + int(min(ttl_ms, MAX_LEASE_MS))}
+        return dict(self.held)
+
+    def release(self, actor: str) -> None:
+        if self.held and self.held["actor"] == actor:
+            self.held = None
+
+
+# ---------------------------------------------------------------------------
+# Operations: (state, request, context) -> an Answer, or the _Work that makes one
+# ---------------------------------------------------------------------------
+
+
+class _State:
+    """What the operations of one runtime share."""
+
+    def __init__(self, info: dict, stateless: bool, pending_after_ms: float):
+        epoch = _now_ms()
+        self.info, self.stateless = info, stateless
+        self.patience = None if stateless else pending_after_ms / 1000  # seconds
+        self.lock = threading.RLock()
+        self.version = 0
+        self.tools: dict[str, _Tool] = {}
+        self.resources: dict[str, _Resource] = {}
+        self.journal, self.pending, self.lease = _Journal(epoch), _Pending(epoch), _Lease()
+        self.running: set[asyncio.Future] = set()  # an event loop keeps only weak references
+
+    def record(self, entry: dict) -> None:
+        if not self.stateless:
+            with self.lock:
+                self.journal.record(entry)
+
+
+@dataclass
+class _Work:
+    """What is left of a request that passed every check: run its handler."""
+
+    handler: _Handler
+    args: dict
+    context: Context
+    finish: Callable[[dict], dict]  # the Answer to the request, from the handler's own
+    may_pend: bool
+
+    def run(self) -> dict:
+        try:
+            value = self.handler.call(self.args, self.context)
+            return _answer_of_value(asyncio.run(value) if self.handler.is_async else value)
+        except _FAILURES as e:
+            return _answer_of_error(e)
+
+    async def run_async(self) -> dict:
+        try:
+            if self.handler.is_async:
+                return _answer_of_value(await self.handler.call(self.args, self.context))
+            return _answer_of_value(await asyncio.to_thread(self.handler.call, self.args, self.context))
+        except _FAILURES as e:
+            return _answer_of_error(e)
+
+
+def _ping(state: _State, _request: dict, _context: Context) -> dict:
+    return {"ok": {"pong": True, "protocol": PROTOCOL, "version": state.version}}
+
+
+def _manifest(state: _State, _request: dict, context: Context) -> dict:
+    def described(declared: Mapping) -> list[dict]:
+        return [d.described for d in _visible(declared, context).values()]
+    return {"ok": {"protocol": PROTOCOL, "version": state.version, "app": state.info,
+                   "tools": described(state.tools), "resources": described(state.resources)}}
+
+
+def _refused_call(state: _State, name: str, args: dict, context: Context) -> Optional[dict]:
+    tool = state.tools.get(name)
+    if tool is None:
+        return _refusal("unknown-tool", f"no tool named {name}", _known(state.tools, context))
+    if not _allowed(tool.scopes, context.scopes):
+        return _forbidden(name, tool.scopes, context)
+    held = None if tool.read_only else state.lease.refused(context.actor)
+    if held:
+        return held
+    problems = tool.validate(args) or tool.handler.problems(args)
+    if problems:
+        return _refusal("invalid-args", f"arguments do not match {name}'s input schema", _loads(_dumps(problems)))
+    return None
+
+
+def _call(state: _State, request: dict, context: Context) -> dict | _Work:
+    name, args, started = request["tool"], request.get("args") or {}, _now_ms()
+
+    def journaled(answer: dict) -> dict:
+        pending = {"pending": answer["pending"]} if "pending" in answer else {}
+        state.record({"kind": "autonomous/call", "actor": context.actor, "tool": name,
+                      "outcome": _outcome(answer), "ms": _now_ms() - started, **pending})
+        return answer
+    try:
+        refused = _refused_call(state, name, args, context)
+    except Exception as e:  # a validator of the app's own
+        refused = _answer_of_error(e)
+    return journaled(refused) if refused else _Work(state.tools[name].handler, args, context, journaled, True)
+
+
+def _read(state: _State, request: dict, context: Context) -> dict | _Work:
+    uri = request["uri"]
+    r = state.resources.get(uri)
+    if r is None:
+        return _refusal("unknown-resource", f"no resource {uri}", _known(state.resources, context))
+    if not _allowed(r.scopes, context.scopes):
+        return _forbidden(uri, r.scopes, context)
+
+    def enveloped(answer: dict) -> dict:
+        return {"ok": {"uri": uri, "mime": r.described["mime"], "value": answer["ok"]}} if "ok" in answer else answer
+    return _Work(r.handler, {}, context, enveloped, False)
+
+
+def _poll(state: _State, request: dict, context: Context) -> dict:
+    return state.pending.collect(request["id"], context)
+
+
+def _journal(state: _State, request: dict, context: Context) -> dict:
+    if not _allowed(["read"], context.scopes):
+        return _forbidden("journal", ["read"], context)
+    limit = request.get("limit")
+    return {"ok": state.journal.page(request.get("since") or 0, 100 if limit is None else limit)}
+
+
+def _take_lease(state: _State, request: dict, context: Context) -> dict:
+    if not _allowed(["write"], context.scopes):
+        return _forbidden("lease", ["write"], context)
+    answer = (state.lease.refused(context.actor)
+              or {"ok": state.lease.take(context.actor, request.get("ttl-ms") or DEFAULT_LEASE_MS)})
+    state.record({"kind": "autonomous/lease", "actor": context.actor, "outcome": _outcome(answer)})
+    return answer
+
+
+def _release(state: _State, _request: dict, context: Context) -> dict:
+    state.lease.release(context.actor)
+    state.record({"kind": "autonomous/release", "actor": context.actor})
+    return {"ok": {"released": True}}
+
+
+_STATELESS_OPS = {"ping": _ping, "manifest": _manifest, "call": _call, "read": _read}
+_SYNC_OPS = {**_STATELESS_OPS, "journal": _journal, "lease": _take_lease, "release": _release}
+_ALL_OPS = {**_SYNC_OPS, "poll": _poll}
+
+
+def _begin(state: _State, request: Any, ops: Mapping) -> dict | _Work:
+    """The Answer to a request that runs no handler, or the _Work of one that does."""
+    ops = _STATELESS_OPS if state.stateless else ops
+    try:
+        refused = _refused_request(request, ops)
+        if refused:
+            return refused
+        with state.lock:
+            return ops[request["op"]](state, request, _context_of(request))
+    except Exception as e:
+        return _answer_of_error(e)
+
+
+def _parked(state: _State, running: asyncio.Future, context: Context) -> dict:
+    """The pending Answer of a call that is still `running`."""
+    with state.lock:
+        id, cell = state.pending.park(context)
+
+    def settled(done: asyncio.Future) -> None:
+        state.running.discard(done)
+        answer = _refusal("tool-threw", "cancelled") if done.cancelled() else done.result()
+        with state.lock:
+            cell.settle(answer)
+        state.record({"kind": "autonomous/settled", "pending": id, "outcome": _outcome(answer)})
+    state.running.add(running)
+    running.add_done_callback(settled)
+    return {"pending": id}
+
+
+async def _settled(state: _State, work: _Work) -> dict:
+    """The Answer of `work`: its own, or a pending one when it takes too long."""
+    # A task of its own, so that a handler that was cancelled is told from a
+    # caller that was.
+    running = asyncio.ensure_future(work.run_async())
+    try:
+        done, _ = await asyncio.wait({running}, timeout=state.patience if work.may_pend else None)
+    except asyncio.CancelledError:
+        running.cancel()
+        raise
+    return running.result() if done else _parked(state, running, work.context)
+
+
+# ---------------------------------------------------------------------------
+# The runtime
+# ---------------------------------------------------------------------------
 
 
 class Autonomous:
@@ -557,21 +932,11 @@ class Autonomous:
     """
 
     def __init__(self, name: str, *, description: Optional[str] = None, version: Optional[str] = None,
-                 stateless: bool = False, pending_after_ms: int = 25):
+                 stateless: bool = False, pending_after_ms: float = 25):
         if not name:
             raise TypeError("Autonomous needs a name")
         info = {"name": name, "description": description, "version": version}
-        self._info = {k: v for k, v in info.items() if v is not None}
-        self._stateless, self._pending_after = stateless, pending_after_ms / 1000
-        self._lock = threading.RLock()
-        self._epoch = _now_ms()
-        self._version = self._seq = self._calls = 0
-        self._tools: dict[str, _Tool] = {}
-        self._resources: dict[str, _Resource] = {}
-        self._entries: list[dict] = []
-        self._parked: dict[str, _Parked] = {}
-        self._lease: Optional[dict] = None
-        self._running: set[asyncio.Future] = set()
+        self._state = _State({k: v for k, v in info.items() if v is not None}, stateless, pending_after_ms)
 
     # -- declaring ----------------------------------------------------------
 
@@ -584,61 +949,38 @@ class Autonomous:
         """Decorator: let agents call this function. It needs scope read when
         read_only, else write, unless `scopes` says otherwise. `input` is a
         JSON Schema of type object, in place of the one from its type hints."""
-        if fn is None:
-            return lambda f: self.tool(f, name=name, description=description, title=title, input=input,
-                                       output=output, read_only=read_only, scopes=scopes,
-                                       annotations=annotations, validate=validate)
-        id = name or fn.__name__
-        if not _NAME.match(id):
-            raise TypeError(f"a tool name is 1 to 64 of [A-Za-z0-9_-]: {id}")
-        text = description or inspect.getdoc(fn)
-        if not text:
-            raise TypeError(f"tool {id} needs a docstring or a description: it is all an agent knows of it")
-        handler = _Handler(fn, id)
-        schema = {"type": "object", "properties": {}, **input} if input is not None else handler.input_schema()
-        if schema["type"] != "object":
-            raise TypeError(f"the input of tool {id} is a JSON Schema of type object")
-        hints = {"readOnlyHint": read_only, **(annotations or {})}
-        read_only = hints["readOnlyHint"] is True  # what agents are told is what a lease goes by
-        needs = self._scopes(scopes, "read" if read_only else "write", id)
-        described = {"name": id, "title": title or id, "description": text, "input-schema": schema,
-                     "annotations": hints, "scopes": needs}
-        if output is not None:
-            described["output-schema"] = dict(output)
-        with self._lock:
-            self._tools[id] = _Tool(handler, validate or validator(schema), read_only, needs,
-                                    _loads(_dumps(described)))
-            self._version += 1
-        return fn
+        def declare(f: Callable) -> Callable:
+            tool = _declared_tool(f, name=name, description=description, title=title, input=input, output=output,
+                                  read_only=read_only, scopes=scopes, annotations=annotations, validate=validate)
+            self._declare(self._state.tools, tool.handler.name, tool)
+            return f
+        return declare if fn is None else declare(fn)
 
     def resource(self, uri: str, *, name: Optional[str] = None, description: Optional[str] = None,
                  mime: str = "application/json", scopes: Optional[Iterable[str]] = None) -> Callable:
         """Decorator: let agents read what this function returns as `uri`."""
         def declare(fn: Callable) -> Callable:
-            needs = self._scopes(scopes, "read", uri)
             described = {"uri": uri, "name": name or fn.__name__,
                          "description": description or inspect.getdoc(fn) or "", "mime": mime}
-            with self._lock:
-                self._resources[uri] = _Resource(_Handler(fn, uri), needs, described)
-                self._version += 1
+            self._declare(self._state.resources, uri,
+                          _Resource(_Handler(fn, uri), _declared_scopes(scopes, "read", uri), described))
             return fn
         return declare
 
+    def _declare(self, declared: dict, id: str, what: Any) -> None:
+        with self._state.lock:
+            declared[id] = what
+            self._state.version += 1
+
     def remove(self, id: str) -> None:
         """Take back tool or resource `id`."""
-        with self._lock:
-            if self._tools.pop(id, None) or self._resources.pop(id, None):
-                self._version += 1
+        with self._state.lock:
+            if self._state.tools.pop(id, None) or self._state.resources.pop(id, None):
+                self._state.version += 1
 
     def record(self, kind: str, *, actor: Optional[str] = None, **data: Any) -> None:
         """Journal what the app or a human did."""
-        self._record({**_loads(_dumps(data)), "kind": kind, **({"actor": actor} if actor else {})})
-
-    @staticmethod
-    def _scopes(scopes: Optional[Iterable[str]], default: str, what: str) -> list[str]:
-        if isinstance(scopes, str):
-            raise TypeError(f"the scopes of {what} are a list of names")
-        return sorted(scopes) if scopes is not None else [default]
+        self._state.record({**_loads(_dumps(data)), "kind": kind, **({"actor": actor} if actor else {})})
 
     # -- answering ----------------------------------------------------------
 
@@ -646,224 +988,14 @@ class Autonomous:
         """The Answer to one Request, both plain data. Never raises. The
         handler runs in this thread to its end, so nothing is ever pending
         here: an event loop uses `answer_async`."""
-        def run(handler: _Handler, args: dict, context: Context) -> dict:
-            try:
-                value = handler.call(args, context)
-                return _answer_of_value(asyncio.run(value) if handler.is_async else value)
-            except (Exception, asyncio.CancelledError) as e:
-                return _answer_of_error(e)
-
-        plan = self._plan(request, sync=True)
-        if isinstance(plan, dict):
-            return plan
-        started = _now_ms()
-        return self._finish(plan, run(plan.handler, plan.args, plan.context), started)
+        begun = _begin(self._state, request, _SYNC_OPS)
+        return begun.finish(begun.run()) if isinstance(begun, _Work) else begun
 
     async def answer_async(self, request: Any) -> dict:
         """The Answer to one Request, on an event loop. A plain function runs
         in a worker thread. Never raises."""
-        plan = self._plan(request, sync=False)
-        if isinstance(plan, dict):
-            return plan
-
-        async def run() -> dict:
-            try:
-                if plan.handler.is_async:
-                    return _answer_of_value(await plan.handler.call(plan.args, plan.context))
-                return _answer_of_value(await asyncio.to_thread(plan.handler.call, plan.args, plan.context))
-            except (Exception, asyncio.CancelledError) as e:
-                return _answer_of_error(e)
-
-        started = _now_ms()
-        # A task of its own, so that a handler that was cancelled is told from
-        # a caller that was.
-        running = asyncio.ensure_future(run())
-        patience = None if self._stateless or plan.tool is None else self._pending_after
-        try:
-            done, _ = await asyncio.wait({running}, timeout=patience)
-        except asyncio.CancelledError:
-            running.cancel()
-            raise
-        return self._finish(plan, running.result() if done else self._park(running, plan.context), started)
-
-    @dataclass
-    class _Plan:
-        """What is left to do for a request that passed every check."""
-
-        handler: _Handler
-        args: dict
-        context: Context
-        tool: Optional[str] = None
-        resource: Optional[dict] = None
-
-    def _plan(self, request: Any, sync: bool) -> dict | _Plan:
-        """The Answer to a request that runs no handler, or the _Plan of one
-        that does."""
-        if not isinstance(request, dict):
-            return _refusal("bad-request", "a request is a JSON object")
-        op = request.get("op")
-        ops = self._ops(sync)
-        if not isinstance(op, str) or op not in ops:
-            return _refusal("unknown-op", f"unknown op {_dumps(op)}")
-        bad = _bad_fields(request)
-        if bad:
-            return _refusal("bad-request", "request does not match its op's schema", bad)
-        actor, scopes = request.get("actor"), request.get("scopes", ["read"])  # none named: least privilege
-        context = Context("anonymous" if actor is None else actor, tuple(scopes),
-                          request.get("session"), request.get("caller"))
-        with self._lock:
-            return ops[op](request, context)
-
-    def _ops(self, sync: bool) -> dict[str, Callable]:
-        ops = {"ping": self._ping, "manifest": self._manifest, "call": self._call, "read": self._read}
-        if not self._stateless:
-            ops.update(journal=self._journal, lease=self._take_lease, release=self._release)
-            if not sync:  # a synchronous app never answers pending
-                ops.update(poll=self._poll)
-        return ops
-
-    def _ping(self, _request: dict, _context: Context) -> dict:
-        return {"ok": {"pong": True, "protocol": PROTOCOL, "version": self._version}}
-
-    def _manifest(self, _request: dict, context: Context) -> dict:
-        def visible(declared: Iterable) -> list[dict]:
-            return [d.described for d in declared if _allowed(d.scopes, context.scopes)]
-        return {"ok": {"protocol": PROTOCOL, "version": self._version, "app": self._info,
-                       "tools": visible(self._tools.values()), "resources": visible(self._resources.values())}}
-
-    @staticmethod
-    def _known(declared: Mapping, context: Context) -> list[str]:
-        """The names in `declared` this caller may see: a refusal must not
-        tell the others."""
-        return sorted(name for name, d in declared.items() if _allowed(d.scopes, context.scopes))
-
-    @staticmethod
-    def _forbidden(what: str, required: list[str], context: Context) -> dict:
-        return _refusal("forbidden", f"{what} requires scopes {_dumps(required)}",
-                        {"granted": list(context.scopes)})
-
-    def _call(self, request: dict, context: Context) -> dict | _Plan:
-        name, args = request["tool"], request.get("args") or {}
-        tool = self._tools.get(name)
-        refused = self._refused_call(tool, name, args, context)
-        if refused is None:
-            return self._Plan(tool.handler, args, context, tool=name)
-        self._record_call(name, context, refused, 0)
-        return refused
-
-    def _refused_call(self, tool: Optional[_Tool], name: str, args: dict, context: Context) -> Optional[dict]:
-        if tool is None:
-            return _refusal("unknown-tool", f"no tool named {name}", {"known": self._known(self._tools, context)})
-        if not _allowed(tool.scopes, context.scopes):
-            return self._forbidden(name, tool.scopes, context)
-        held = self._holder()
-        if held and held["actor"] != context.actor and not tool.read_only:
-            return self._leased(held)
-        try:
-            problems = _loads(_dumps(tool.validate(args) or tool.handler.problems(args)))
-        except Exception as e:
-            return _answer_of_error(e)
-        if problems:
-            return _refusal("invalid-args", f"arguments do not match {name}'s input schema", problems)
-        return None
-
-    def _read(self, request: dict, context: Context) -> dict | _Plan:
-        r = self._resources.get(request["uri"])
-        if r is None:
-            return _refusal("unknown-resource", f"no resource {request['uri']}",
-                            {"known": self._known(self._resources, context)})
-        if not _allowed(r.scopes, context.scopes):
-            return self._forbidden(request["uri"], r.scopes, context)
-        return self._Plan(r.handler, {}, context, resource=r.described)
-
-    def _finish(self, plan: _Plan, answer: dict, started: int) -> dict:
-        if plan.tool is not None:
-            self._record_call(plan.tool, plan.context, answer, _now_ms() - started)
-        elif "ok" in answer:
-            return {"ok": {"uri": plan.resource["uri"], "mime": plan.resource["mime"], "value": answer["ok"]}}
-        return answer
-
-    # -- memory: pending results, journal, lease ----------------------------
-
-    def _record(self, entry: dict) -> None:
-        if self._stateless:
-            return
-        with self._lock:
-            self._seq += 1
-            self._entries.append({**entry, "seq": self._seq, "at": _now_ms()})
-            del self._entries[:-JOURNAL_CAP]
-
-    def _record_call(self, tool: str, context: Context, answer: dict, ms: int) -> None:
-        pending = {"pending": answer["pending"]} if "pending" in answer else {}
-        self._record({"kind": "autonomous/call", "actor": context.actor, "tool": tool,
-                      "outcome": _outcome(answer), "ms": ms, **pending})
-
-    def _park(self, running: asyncio.Future, context: Context) -> dict:
-        with self._lock:
-            self._calls += 1
-            id = f"p{self._epoch:x}-{self._calls}"
-            cell = _Parked(context.actor, context.session)
-            for k in [k for k, c in self._parked.items() if c.expired()]:
-                del self._parked[k]
-            if len(self._parked) >= MAX_PENDING:
-                del self._parked[next(iter(self._parked))]  # the oldest
-            self._parked[id] = cell
-
-        def settled(done: asyncio.Future) -> None:
-            self._running.discard(done)
-            answer = _refusal("tool-threw", "cancelled") if done.cancelled() else done.result()
-            cell.answer, cell.at = answer, _now_ms()
-            self._record({"kind": "autonomous/settled", "pending": id, "outcome": _outcome(answer)})
-        self._running.add(running)  # an event loop keeps only a weak reference
-        running.add_done_callback(settled)
-        return {"pending": id}
-
-    def _poll(self, request: dict, context: Context) -> dict:
-        id = request["id"]
-        cell = self._parked.get(id)
-        if cell is None or cell.expired():
-            return _refusal("unknown-pending", f"no pending result {id} (expired or already collected)")
-        owns = cell.actor == context.actor and (cell.actor != "anonymous" or cell.session == context.session)
-        if not owns:
-            return _refusal("not-owner", f"pending result {id} was started by another caller")
-        if cell.answer is None:
-            return {"pending": id}
-        del self._parked[id]
-        return cell.answer
-
-    def _journal(self, request: dict, context: Context) -> dict:
-        if not _allowed(["read"], context.scopes):
-            return self._forbidden("journal", ["read"], context)
-        since, limit = request.get("since") or 0, request.get("limit")
-        newer = [e for e in self._entries if e["seq"] > since][:max(0, 100 if limit is None else int(limit))]
-        return {"ok": {"seq": self._seq, "epoch": self._epoch, "entries": newer}}
-
-    def _holder(self) -> Optional[dict]:
-        return self._lease if self._lease and self._lease["until"] > _now_ms() else None
-
-    @staticmethod
-    def _leased(held: dict) -> dict:
-        return _refusal("leased", f"runtime is leased by {_dumps(held['actor'])}; "
-                        "writes by other actors are refused until the lease ends", dict(held))
-
-    def _take_lease(self, request: dict, context: Context) -> dict:
-        if not _allowed(["write"], context.scopes):
-            return self._forbidden("lease", ["write"], context)
-        held = self._holder()
-        if held and held["actor"] != context.actor:
-            answer = self._leased(held)
-        else:
-            ttl = min(int(request.get("ttl-ms") or DEFAULT_LEASE_MS), MAX_LEASE_MS)
-            self._lease = {"actor": context.actor, "until": _now_ms() + ttl}
-            answer = {"ok": dict(self._lease)}
-        self._record({"kind": "autonomous/lease", "actor": context.actor, "outcome": _outcome(answer)})
-        return answer
-
-    def _release(self, _request: dict, context: Context) -> dict:
-        if self._lease and self._lease["actor"] == context.actor:
-            self._lease = None
-        self._record({"kind": "autonomous/release", "actor": context.actor})
-        return {"ok": {"released": True}}
+        begun = _begin(self._state, request, _ALL_OPS)
+        return begun.finish(await _settled(self._state, begun)) if isinstance(begun, _Work) else begun
 
     # -- bindings -----------------------------------------------------------
 
@@ -890,7 +1022,8 @@ class Autonomous:
         """Dial the bridge at `url` with the runtime token `token`, and dial
         again whenever the socket closes. Returns when the bridge refuses for
         good; cancel it to stop. Needs the `websockets` package."""
-        await _connect(self, url, token, runtime_id or f"py-{random.getrandbits(32):08x}", label, kind, on_status)
+        hello = _hello(token, runtime_id or f"py-{random.getrandbits(32):08x}", label, kind)
+        await _connect(self, url, hello, on_status)
 
     def connect_in_background(self, url: str, token: str, **options: Any) -> threading.Thread:
         """`connect` on a daemon thread with a loop of its own, for an app
@@ -919,7 +1052,7 @@ class _Reply:
 
     @cached_property
     def body(self) -> bytes:
-        return _wire(self.answer).encode()
+        return _encoded(self.answer).encode()
 
     @property
     def all_headers(self) -> list[tuple[str, str]]:
@@ -1053,6 +1186,8 @@ def _asgi(runtime: Autonomous, app: Optional[Callable], token: Optional[bytes], 
 # ws/replaced: another instance uses this runtime id; dialing would only take it back.
 _FATAL = {"auth/unauthorized", "ws/unknown-target", "ws/unsupported-protocol", "ws/replaced"}
 
+_RUNTIME_ID = re.compile(r"[A-Za-z0-9._-]{1,64}\Z")
+
 
 def _backoff(attempt: int) -> float:
     """Seconds before redial `attempt` (from 0): doubling to 30, with jitter
@@ -1061,11 +1196,14 @@ def _backoff(attempt: int) -> float:
 
 
 def _response_frame(id: Any, answer: dict) -> str:
-    text = _wire({"ws/type": "response", "id": id, "answer": answer})
-    if len(text) <= MAX_FRAME_CHARS:
+    def frame(a: dict) -> str:
+        return f'{{"ws/type":"response","id":{_wire(id)},"answer":{_encoded(a)}}}'
+    text = frame(answer)
+    size = len(text.encode())
+    if size <= MAX_FRAME_BYTES:
         return text
-    return _response_frame(id, _refusal("tool-threw", f"the answer has {len(text)} characters, more than the "
-                                        f"{MAX_FRAME_CHARS} a frame may hold: ask for less"))
+    return frame(_refusal("tool-threw", f"the answer has {size} bytes, more than the {MAX_FRAME_BYTES} "
+                                        "a frame may hold: ask for less"))
 
 
 async def _serve_socket(runtime: Autonomous, socket: Any, say: Callable, running: set) -> Optional[dict]:
@@ -1092,18 +1230,28 @@ async def _serve_socket(runtime: Autonomous, socket: Any, say: Callable, running
     return None
 
 
-async def _connect(runtime: Autonomous, url: str, token: str, runtime_id: str, label: str, kind: str,
-                   on_status: Callable[[str, dict], Any]) -> None:
+def _websockets() -> tuple:
+    """How to dial, and what a socket that fails raises."""
     try:
         from websockets.asyncio.client import connect
         from websockets.exceptions import WebSocketException
     except ImportError as e:
         raise ImportError("dialing a bridge needs the websockets package, 13 or newer: "
                           "pip install websockets") from e
-    if not url or not token:
-        raise ValueError("connect needs a url and a token")
-    hello = {"ws/type": "hello", "protocol": PROTOCOL, "token": token, "runtime/id": runtime_id,
-             "runtime/kind": kind, "runtime/label": label}
+    return connect, (OSError, WebSocketException, asyncio.TimeoutError)
+
+
+def _hello(token: str, runtime_id: str, label: str, kind: str) -> dict:
+    if not token:
+        raise ValueError("connect needs a token")
+    if not _RUNTIME_ID.match(runtime_id):  # a bridge would pick another at every dial
+        raise ValueError(f"a runtime_id is 1 to 64 of [A-Za-z0-9._-]: {runtime_id}")
+    return {"ws/type": "hello", "protocol": PROTOCOL, "token": token, "runtime/id": runtime_id,
+            "runtime/kind": kind, "runtime/label": label}
+
+
+async def _connect(runtime: Autonomous, url: str, hello: dict, on_status: Callable[[str, dict], Any]) -> None:
+    connect, failures = _websockets()
     attempt, running = 0, set()
 
     def say(status: str, info: dict) -> None:
@@ -1124,7 +1272,7 @@ async def _connect(runtime: Autonomous, url: str, token: str, runtime_id: str, l
             if refused:
                 say("refused", refused)
                 return
-        except (OSError, WebSocketException, asyncio.TimeoutError) as e:
+        except failures as e:
             why = str(e) or type(e).__name__
         delay = _backoff(attempt)
         attempt += 1

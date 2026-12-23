@@ -23,7 +23,7 @@ const PENDING_TTL_MS = 10 * 60_000 // counted from the end of the call
 const MAX_PENDING = 1000
 const JOURNAL_CAP = 500
 const MAX_BODY_BYTES = 4 * 1024 * 1024
-const MAX_FRAME_CHARS = 4 * 1024 * 1024 // a bridge closes the socket on a longer one
+const MAX_FRAME_BYTES = 4 * 1024 * 1024 // a bridge closes the socket on a longer one
 
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k)
 const isObject = (x) => x !== null && typeof x === 'object' && !Array.isArray(x)
@@ -55,9 +55,16 @@ function plain(value) {
   return text === undefined ? null : JSON.parse(text)
 }
 
+/** What `f` answers, or `instead` when it throws. */
+const attempt = (f, instead) => {
+  try { return f() } catch { return instead }
+}
+
+/** Total: whatever was thrown has an Answer. Data that JSON cannot hold is left out. */
 function answerOfError(e) {
-  if (e instanceof Refusal) return refusal(e.type, e.message, e.data === undefined ? undefined : plain(e.data))
-  return refusal('tool-threw', e instanceof Error ? e.message : String(e))
+  const message = attempt(() => String(e instanceof Error ? e.message : e), 'it failed, and its error has no text')
+  if (!(e instanceof Refusal)) return refusal('tool-threw', message)
+  return refusal(String(e.type), message, e.data === undefined ? undefined : attempt(() => plain(e.data)))
 }
 
 /** The Answer a handler's result or error becomes. */
@@ -68,6 +75,10 @@ function answerOfValue(value) {
     return answerOfError(e)
   }
 }
+
+/** `answer` as JSON text. Total: this is the last step, and nothing answers for it. */
+const encoded = (answer) => attempt(() => JSON.stringify(answer))
+  ?? JSON.stringify(refusal('tool-threw', 'the answer cannot be written as JSON'))
 
 const outcomeOf = (a) => (own(a, 'ok') ? 'ok' : own(a, 'pending') ? 'pending' : a.error.type)
 
@@ -224,10 +235,10 @@ export function validator(schema) {
 }
 
 // ---------------------------------------------------------------------------
-// The runtime
+// Requests and grants
 // ---------------------------------------------------------------------------
 
-const VALID_NAME = /^[A-Za-z0-9_-]{1,64}$/
+const ANONYMOUS = 'anonymous'
 
 const allowed = (required, granted) => granted.includes('admin') || required.every((s) => granted.includes(s))
 
@@ -254,6 +265,289 @@ function badFields(request) {
   return bad.length ? Object.fromEntries(bad.map((k) => [k, ['is missing or of the wrong type']])) : null
 }
 
+/** Why `request` is none that `ops` can answer, or null. */
+function refusedRequest(request, ops) {
+  if (!isObject(request)) return refusal('bad-request', 'a request is a JSON object')
+  const op = own(request, 'op') ? request.op : undefined
+  if (typeof op !== 'string') return refusal('unknown-op', 'a request names its op, a string')
+  if (!own(ops, op)) return refusal('unknown-op', `unknown op ${JSON.stringify(op)}`)
+  const bad = badFields(request)
+  return bad && refusal('bad-request', "request does not match its op's schema", bad)
+}
+
+const grantOf = (request) => ({
+  actor: request.actor ?? ANONYMOUS,
+  scopes: request.scopes ?? ['read'], // none named: least privilege
+  session: request.session ?? undefined,
+})
+
+const forbidden = (what, required, grant) =>
+  refusal('forbidden', `${what} requires scopes ${JSON.stringify(required)}`, { granted: grant.scopes })
+
+/** What `grant` may see of the `declared` tools or resources. */
+const visible = (declared, grant) => [...declared.values()].filter((d) => allowed(d.scopes, grant.scopes))
+
+/** The names of those: a refusal must not tell the others. */
+const known = (declared, grant) => visible(declared, grant).map((d) => d.id).sort()
+
+// ---------------------------------------------------------------------------
+// Declarations
+// ---------------------------------------------------------------------------
+
+const VALID_NAME = /^[A-Za-z0-9_-]{1,64}$/
+
+const demand = (holds, message) => { if (!holds) throw new TypeError(message) }
+
+function declaredTool(name, spec, handler) {
+  demand(VALID_NAME.test(name), `a tool name is 1 to 64 of [A-Za-z0-9_-]: ${name}`)
+  demand(spec?.description, `tool ${name} needs a description: it is all an agent knows of it`)
+  demand(typeof handler === 'function', `tool ${name} needs a handler`)
+  const annotations = { readOnlyHint: spec.readOnly === true, ...spec.annotations }
+  const readOnly = annotations.readOnlyHint === true // what agents are told is what a lease goes by
+  const scopes = spec.scopes ?? [readOnly ? 'read' : 'write']
+  demand(isStrings(scopes), `the scopes of tool ${name} are an array of strings`)
+  const input = { type: 'object', properties: {}, ...spec.input }
+  demand(input.type === 'object', `the input of tool ${name} is a JSON Schema of type object`)
+  const { title = name, description, output } = spec
+  return {
+    id: name, readOnly, scopes, handler,
+    validate: spec.validate ?? validator(input),
+    described: plain({ name, title, description, 'input-schema': input, 'output-schema': output, annotations, scopes }),
+  }
+}
+
+function declaredResource(uri, spec, read) {
+  demand(typeof uri === 'string' && uri !== '', 'a resource needs a uri')
+  demand(typeof read === 'function', `resource ${uri} needs a read function`)
+  const { name = uri, description = '', mime = 'application/json', scopes = ['read'] } = spec ?? {}
+  demand(isStrings(scopes), `the scopes of resource ${uri} are an array of strings`)
+  return { id: uri, scopes, read, described: { uri, name, description, mime } }
+}
+
+// ---------------------------------------------------------------------------
+// What a runtime remembers. Each keeps one thing and knows no requests.
+// ---------------------------------------------------------------------------
+
+/** What happened: at most JOURNAL_CAP entries, oldest first. */
+function createJournal(epoch) {
+  let entries = []
+  let seq = 0
+  return {
+    record(entry) {
+      seq += 1
+      entries.push({ ...entry, seq, at: Date.now() })
+      if (entries.length > JOURNAL_CAP) entries = entries.slice(-JOURNAL_CAP)
+    },
+    page: (since, limit) =>
+      ({ seq, epoch, entries: entries.filter((e) => e.seq > since).slice(0, Math.max(0, limit)) }),
+  }
+}
+
+/** Whose a pending result is: the actor's, or without one the session's. */
+const ownerOf = ({ actor, session }) => JSON.stringify(actor === ANONYMOUS ? { session } : { actor })
+
+/**
+ * The id a full store gives up: of the owner who holds the most, the oldest,
+ * a settled one first. So nobody pushes out what another waits for.
+ */
+function crowdedOut(cells) {
+  const held = new Map()
+  for (const { owner } of cells.values()) held.set(owner, (held.get(owner) ?? 0) + 1)
+  const most = Math.max(...held.values())
+  const theirs = [...cells].filter(([, cell]) => held.get(cell.owner) === most)
+  const [id] = theirs.find(([, cell]) => cell.answer) ?? theirs[0]
+  return id
+}
+
+/** Nobody came for the answer in time. A call still running never expires. */
+const expired = (cell) => cell.answer !== null && cell.at < Date.now() - PENDING_TTL_MS
+
+/** Results that wait for whoever made the call. */
+function createPending(epoch) {
+  const cells = new Map()
+  let calls = 0
+
+  const makeRoom = () => {
+    for (const [id, cell] of cells) if (expired(cell)) cells.delete(id)
+    if (cells.size >= MAX_PENDING) cells.delete(crowdedOut(cells))
+  }
+
+  return {
+    /** The id under which `running`, a promise that never rejects, waits for `grant`. */
+    park(running, grant, onSettled) {
+      makeRoom()
+      const id = `p${epoch.toString(36)}-${calls += 1}`
+      const cell = { owner: ownerOf(grant), at: null, answer: null }
+      cells.set(id, cell)
+      running.then((answer) => {
+        Object.assign(cell, { answer, at: Date.now() })
+        onSettled(id, answer)
+      })
+      return id
+    },
+
+    collect(id, grant) {
+      const cell = cells.get(id)
+      if (!cell || expired(cell)) {
+        return refusal('unknown-pending',
+          `no pending result ${id} (expired, already collected, or dropped for newer ones of the same caller)`)
+      }
+      if (cell.owner !== ownerOf(grant)) return refusal('not-owner', `pending result ${id} was started by another caller`)
+      if (!cell.answer) return { pending: id }
+      cells.delete(id)
+      return cell.answer
+    },
+  }
+}
+
+/** Who alone may write, and until when. */
+function createLease() {
+  let lease = null
+  const another = (actor) => (lease && lease.until > Date.now() && lease.actor !== actor ? lease : null)
+  return {
+    /** The refusal of what `actor` may not do now, or null. */
+    refused(actor) {
+      const held = another(actor)
+      return held && refusal('leased',
+        `runtime is leased by ${JSON.stringify(held.actor)}; writes by other actors are refused until the lease ends`,
+        { ...held })
+    },
+    take(actor, ttlMs) {
+      lease = { actor, until: Date.now() + Math.min(ttlMs, MAX_LEASE_MS) }
+      return { ...lease }
+    },
+    release(actor) { if (lease?.actor === actor) lease = null },
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Operations, one group for each level: (request, grant) => Answer
+// ---------------------------------------------------------------------------
+
+/** What `running` answers, or null when that takes longer than `ms`. */
+async function within(ms, running) {
+  let timer
+  const late = new Promise((resolve) => { timer = setTimeout(resolve, ms, null) })
+  const answer = await Promise.race([running, late])
+  clearTimeout(timer)
+  return answer
+}
+
+/** The Answer of `work`, whatever it throws. Never rejects. */
+const answerOf = (work) => (async () => work())().then(answerOfValue, answerOfError)
+
+function refusedCall({ tools, lease }, name, args, grant) {
+  const tool = tools.get(name)
+  if (!tool) return refusal('unknown-tool', `no tool named ${name}`, { known: known(tools, grant) })
+  if (!allowed(tool.scopes, grant.scopes)) return forbidden(name, tool.scopes, grant)
+  const held = tool.readOnly ? null : lease.refused(grant.actor)
+  if (held) return held
+  const problems = tool.validate(args)
+  return problems ? refusal('invalid-args', `arguments do not match ${name}'s input schema`, plain(problems)) : null
+}
+
+/** The Answer of a call that runs: its own, or a pending one when it takes too long. */
+async function settle({ stateless, pendingAfterMs, pending, journal }, running, grant) {
+  if (stateless) return running
+  const onSettled = (id, a) => journal.record({ kind: 'autonomous/settled', pending: id, outcome: outcomeOf(a) })
+  return await within(pendingAfterMs, running) ?? { pending: pending.park(running, grant, onSettled) }
+}
+
+function runTool({ tools }, request, args, grant) {
+  const { handler } = tools.get(request.tool)
+  return answerOf(() => handler(args, { ...grant, caller: request.caller ?? undefined }))
+}
+
+const callEntry = (request, grant, answer, ms) => ({
+  kind: 'autonomous/call', actor: grant.actor, tool: request.tool, outcome: outcomeOf(answer), ms,
+  ...(own(answer, 'pending') ? { pending: answer.pending } : {}),
+})
+
+const coreOps = (state) => ({
+  ping: () => ({ ok: { pong: true, protocol: PROTOCOL, version: state.version } }),
+
+  manifest: (_request, grant) => ({
+    ok: {
+      protocol: PROTOCOL,
+      version: state.version,
+      app: state.info,
+      tools: visible(state.tools, grant).map((t) => t.described),
+      resources: visible(state.resources, grant).map((r) => r.described),
+    },
+  }),
+
+  async call(request, grant) {
+    const started = Date.now()
+    const args = request.args ?? {}
+    const answer = refusedCall(state, request.tool, args, grant)
+      ?? await settle(state, runTool(state, request, args, grant), grant)
+    state.journal.record(callEntry(request, grant, answer, Date.now() - started))
+    return answer
+  },
+})
+
+const resourceOps = ({ resources }) => ({
+  async read({ uri }, grant) {
+    const r = resources.get(uri)
+    if (!r) return refusal('unknown-resource', `no resource ${uri}`, { known: known(resources, grant) })
+    if (!allowed(r.scopes, grant.scopes)) return forbidden(uri, r.scopes, grant)
+    const answer = await answerOf(() => r.read(grant))
+    return own(answer, 'ok') ? { ok: { uri, mime: r.described.mime, value: answer.ok } } : answer
+  },
+})
+
+const asyncOps = ({ pending }) => ({
+  poll: ({ id }, grant) => pending.collect(id, grant),
+})
+
+const journalOps = ({ journal }) => ({
+  journal: ({ since, limit }, grant) => (allowed(['read'], grant.scopes)
+    ? { ok: journal.page(since ?? 0, limit ?? 100) }
+    : forbidden('journal', ['read'], grant)),
+})
+
+const leaseOps = ({ lease, journal }) => ({
+  lease(request, grant) {
+    if (!allowed(['write'], grant.scopes)) return forbidden('lease', ['write'], grant)
+    const answer = lease.refused(grant.actor) ?? { ok: lease.take(grant.actor, request['ttl-ms'] ?? DEFAULT_LEASE_MS) }
+    journal.record({ kind: 'autonomous/lease', actor: grant.actor, outcome: outcomeOf(answer) })
+    return answer
+  },
+
+  release(_request, grant) {
+    lease.release(grant.actor)
+    journal.record({ kind: 'autonomous/release', actor: grant.actor })
+    return { ok: { released: true } }
+  },
+})
+
+const opsOf = (state) => ({
+  ...coreOps(state),
+  ...resourceOps(state),
+  ...(state.stateless ? {} : { ...asyncOps(state), ...journalOps(state), ...leaseOps(state) }),
+})
+
+// ---------------------------------------------------------------------------
+// The runtime
+// ---------------------------------------------------------------------------
+
+const NO_JOURNAL = { record() {} }
+
+function createState({ pendingAfterMs = 25, stateless = false, ...info }) {
+  const epoch = Date.now()
+  return {
+    info: plain(info),
+    pendingAfterMs,
+    stateless,
+    version: 0,
+    tools: new Map(),
+    resources: new Map(),
+    journal: stateless ? NO_JOURNAL : createJournal(epoch),
+    pending: createPending(epoch),
+    lease: createLease(),
+  }
+}
+
 /**
  * The app as agents see it.
  *
@@ -263,153 +557,9 @@ function badFields(request) {
  * every call is awaited, and there is no journal and no lease.
  */
 export function createAutonomous(options) {
-  const { pendingAfterMs = 25, stateless = false, ...info } = options ?? {}
-  if (typeof info.name !== 'string' || info.name === '') throw new TypeError('createAutonomous needs a name')
-
-  const epoch = Date.now()
-  const tools = new Map()
-  const resources = new Map()
-  const pending = new Map()
-  let version = 0
-  let entries = []
-  let seq = 0
-  let lease = null
-  let calls = 0
-
-  const record = (entry) => {
-    if (stateless) return
-    seq += 1
-    entries.push({ ...entry, seq, at: Date.now() })
-    if (entries.length > JOURNAL_CAP) entries = entries.slice(-JOURNAL_CAP)
-  }
-
-  const holder = () => (lease && lease.until > Date.now() ? lease : null)
-
-  const leased = (l) => refusal('leased',
-    `runtime is leased by ${JSON.stringify(l.actor)}; writes by other actors are refused until the lease ends`,
-    { actor: l.actor, until: l.until })
-
-  const forbidden = (what, required, grant) =>
-    refusal('forbidden', `${what} requires scopes ${JSON.stringify(required)}`, { granted: grant.scopes })
-
-  /** The names in `declared` that `grant` may see: a refusal must not tell the others. */
-  const known = (declared, grant) =>
-    [...declared].filter(([, d]) => allowed(d.scopes, grant.scopes)).map(([name]) => name).sort()
-
-  /** Nobody came for the answer in time. A call still running never expires. */
-  const expired = (cell) => cell.answer !== null && cell.at < Date.now() - PENDING_TTL_MS
-
-  function park(running, grant) {
-    const id = `p${epoch.toString(36)}-${calls += 1}`
-    const cell = { actor: grant.actor, session: grant.session, at: null, answer: null }
-    for (const [k, c] of pending) if (expired(c)) pending.delete(k)
-    if (pending.size >= MAX_PENDING) pending.delete(pending.keys().next().value) // the oldest
-    pending.set(id, cell)
-    running.then((a) => {
-      cell.answer = a
-      cell.at = Date.now()
-      record({ kind: 'autonomous/settled', pending: id, outcome: outcomeOf(a) })
-    })
-    return { pending: id }
-  }
-
-  /** The Answer of `running`, or a pending one when it takes too long. */
-  async function settle(running, grant) {
-    if (stateless) return running
-    let timer
-    const late = new Promise((resolve) => { timer = setTimeout(resolve, pendingAfterMs, null) })
-    const answer = await Promise.race([running, late])
-    clearTimeout(timer)
-    return answer ?? park(running, grant)
-  }
-
-  function refusedCall(tool, name, args, grant) {
-    if (!tool) return refusal('unknown-tool', `no tool named ${name}`, { known: known(tools, grant) })
-    if (!allowed(tool.scopes, grant.scopes)) return forbidden(name, tool.scopes, grant)
-    const held = holder()
-    if (held && held.actor !== grant.actor && !tool.readOnly) return leased(held)
-    const problems = tool.validate(args)
-    return problems ? refusal('invalid-args', `arguments do not match ${name}'s input schema`, plain(problems)) : null
-  }
-
-  async function call(request, grant) {
-    const started = Date.now()
-    const args = request.args ?? {}
-    const tool = tools.get(request.tool)
-    const run = async () => tool.handler(args, { ...grant, caller: request.caller ?? undefined })
-    const answer = refusedCall(tool, request.tool, args, grant)
-      ?? await settle(run().then(answerOfValue, answerOfError), grant)
-    record({
-      kind: 'autonomous/call', actor: grant.actor, tool: request.tool, outcome: outcomeOf(answer),
-      ms: Date.now() - started, ...(own(answer, 'pending') ? { pending: answer.pending } : {}),
-    })
-    return answer
-  }
-
-  const ops = {
-    ping: () => ({ ok: { pong: true, protocol: PROTOCOL, version } }),
-
-    manifest: (_request, grant) => ({
-      ok: {
-        protocol: PROTOCOL,
-        version,
-        app: info,
-        tools: [...tools.values()].filter((t) => allowed(t.scopes, grant.scopes)).map((t) => t.described),
-        resources: [...resources.values()].filter((r) => allowed(r.scopes, grant.scopes)).map((r) => r.described),
-      },
-    }),
-
-    call,
-
-    async read(request, grant) {
-      const r = resources.get(request.uri)
-      if (!r) return refusal('unknown-resource', `no resource ${request.uri}`, { known: known(resources, grant) })
-      if (!allowed(r.scopes, grant.scopes)) return forbidden(request.uri, r.scopes, grant)
-      const answer = await (async () => r.read(grant))().then(answerOfValue, answerOfError)
-      return own(answer, 'ok') ? { ok: { uri: r.described.uri, mime: r.described.mime, value: answer.ok } } : answer
-    },
-  }
-
-  if (!stateless) {
-    Object.assign(ops, {
-      poll(request, grant) {
-        const cell = pending.get(request.id)
-        if (!cell || expired(cell)) {
-          return refusal('unknown-pending', `no pending result ${request.id} (expired or already collected)`)
-        }
-        const owns = cell.actor === 'anonymous'
-          ? cell.session === grant.session && grant.actor === 'anonymous'
-          : cell.actor === grant.actor
-        if (!owns) return refusal('not-owner', `pending result ${request.id} was started by another caller`)
-        if (!cell.answer) return { pending: request.id }
-        pending.delete(request.id)
-        return cell.answer
-      },
-
-      journal(request, grant) {
-        if (!allowed(['read'], grant.scopes)) return forbidden('journal', ['read'], grant)
-        const since = request.since ?? 0
-        const newer = entries.filter((e) => e.seq > since).slice(0, Math.max(0, request.limit ?? 100))
-        return { ok: { seq, epoch, entries: newer } }
-      },
-
-      lease(request, grant) {
-        if (!allowed(['write'], grant.scopes)) return forbidden('lease', ['write'], grant)
-        const held = holder()
-        const answer = held && held.actor !== grant.actor
-          ? leased(held)
-          : { ok: { ...(lease = { actor: grant.actor, until: Date.now() + Math.min(request['ttl-ms'] ?? DEFAULT_LEASE_MS, MAX_LEASE_MS) }) } }
-        record({ kind: 'autonomous/lease', actor: grant.actor, outcome: outcomeOf(answer) })
-        return answer
-      },
-
-      release(_request, grant) {
-        if (lease && lease.actor === grant.actor) lease = null
-        record({ kind: 'autonomous/release', actor: grant.actor })
-        return { ok: { released: true } }
-      },
-    })
-  }
+  demand(typeof options?.name === 'string' && options.name !== '', 'createAutonomous needs a name')
+  const state = createState(options)
+  const ops = opsOf(state)
 
   const app = {
     /**
@@ -419,73 +569,35 @@ export function createAutonomous(options) {
      * validate ((args) => null or problems) in place of the built-in check.
      */
     tool(name, spec, handler) {
-      if (!VALID_NAME.test(name)) throw new TypeError(`a tool name is 1 to 64 of [A-Za-z0-9_-]: ${name}`)
-      if (!spec?.description) throw new TypeError(`tool ${name} needs a description: it is all an agent knows of it`)
-      if (typeof handler !== 'function') throw new TypeError(`tool ${name} needs a handler`)
-      const annotations = { readOnlyHint: spec.readOnly === true, ...spec.annotations }
-      const readOnly = annotations.readOnlyHint === true // what agents are told is what a lease goes by
-      const scopes = spec.scopes ?? [readOnly ? 'read' : 'write']
-      if (!isStrings(scopes)) throw new TypeError(`the scopes of tool ${name} are an array of strings`)
-      const input = { type: 'object', properties: {}, ...spec.input }
-      if (input.type !== 'object') throw new TypeError(`the input of tool ${name} is a JSON Schema of type object`)
-      tools.set(name, {
-        readOnly,
-        scopes,
-        handler,
-        validate: spec.validate ?? validator(input),
-        described: plain({
-          name,
-          title: spec.title ?? name,
-          description: spec.description,
-          'input-schema': input,
-          'output-schema': spec.output,
-          annotations,
-          scopes,
-        }),
-      })
-      version += 1
+      state.tools.set(name, declaredTool(name, spec, handler))
+      state.version += 1
       return app
     },
 
     /** Let agents read `read({actor, scopes, session})` as resource `uri`. */
     resource(uri, spec, read) {
-      if (typeof uri !== 'string' || uri === '') throw new TypeError('a resource needs a uri')
-      if (typeof read !== 'function') throw new TypeError(`resource ${uri} needs a read function`)
-      const { name = uri, description = '', mime = 'application/json', scopes = ['read'] } = spec ?? {}
-      if (!isStrings(scopes)) throw new TypeError(`the scopes of resource ${uri} are an array of strings`)
-      resources.set(uri, { scopes, read, described: { uri, name, description, mime } })
-      version += 1
+      state.resources.set(uri, declaredResource(uri, spec, read))
+      state.version += 1
       return app
     },
 
     /** Take back tool or resource `id`, e.g. when its component unmounts. */
     remove(id) {
-      if (tools.delete(id) || resources.delete(id)) version += 1
+      if (state.tools.delete(id) || state.resources.delete(id)) state.version += 1
       return app
     },
 
     /** Journal what the app or a human did: record({kind: 'shop/checkout', actor}). */
     record(entry) {
-      if (typeof entry?.kind !== 'string') throw new TypeError('a journal entry needs a kind')
-      record(plain(entry))
+      demand(typeof entry?.kind === 'string', 'a journal entry needs a kind')
+      state.journal.record(plain(entry))
       return app
     },
 
     /** The Answer to one Request, both plain data. Never rejects. */
     async answer(request) {
-      if (!isObject(request)) return refusal('bad-request', 'a request is a JSON object')
-      if (!own(request, 'op') || !own(ops, request.op)) {
-        return refusal('unknown-op', `unknown op ${JSON.stringify(request.op ?? null)}`)
-      }
-      const bad = badFields(request)
-      if (bad) return refusal('bad-request', "request does not match its op's schema", bad)
-      const grant = {
-        actor: request.actor ?? 'anonymous',
-        scopes: request.scopes ?? ['read'], // none named: least privilege
-        session: request.session ?? undefined,
-      }
       try {
-        return await ops[request.op](request, grant)
+        return refusedRequest(request, ops) ?? await ops[request.op](request, grantOf(request))
       } catch (e) {
         return answerOfError(e)
       }
@@ -505,14 +617,37 @@ export function createAutonomous(options) {
 // ws/replaced: another instance uses this runtime id; dialing would only take it back.
 const FATAL = new Set(['auth/unauthorized', 'ws/unknown-target', 'ws/unsupported-protocol', 'ws/replaced'])
 
+const VALID_RUNTIME_ID = /^[A-Za-z0-9._-]{1,64}$/
+
 const randomId = () => `js-${Math.random().toString(36).slice(2, 10).padEnd(8, '0')}`
 
+const bytesOf = (text) => new TextEncoder().encode(text)
+
+const tooLong = (bytes) => refusal('tool-threw',
+  `the answer has ${bytes} bytes, more than the ${MAX_FRAME_BYTES} a frame may hold: ask for less`)
+
 function responseFrame(id, answer) {
-  const text = JSON.stringify({ 'ws/type': 'response', id, answer })
-  return text.length <= MAX_FRAME_CHARS
-    ? text
-    : responseFrame(id, refusal('tool-threw', `the answer has ${text.length} characters, more than the ${MAX_FRAME_CHARS} a frame may hold: ask for less`))
+  const frame = (text) => `{"ws/type":"response","id":${JSON.stringify(id)},"answer":${text}}`
+  const text = frame(encoded(answer))
+  const bytes = bytesOf(text).byteLength
+  return bytes <= MAX_FRAME_BYTES ? text : frame(encoded(tooLong(bytes)))
 }
+
+const helloOf = ({ token, label, kind }, runtimeId) => {
+  const browser = typeof document !== 'undefined'
+  return {
+    'ws/type': 'hello',
+    protocol: PROTOCOL,
+    token,
+    'runtime/id': runtimeId,
+    'runtime/kind': kind ?? (browser ? 'browser' : 'js'),
+    'runtime/label': label ?? (browser ? document.title || 'browser tab' : 'javascript runtime'),
+  }
+}
+
+/** Exponential, with jitter: many apps lose the same bridge at once. */
+const redialDelay = (attempt, { baseMs = 500, maxMs = 30_000 } = {}) =>
+  Math.min(maxMs, baseMs * 2 ** Math.min(attempt, 30)) * (0.5 + Math.random() / 2)
 
 /**
  * Dial the bridge at `url` with the runtime token `token`, and dial again
@@ -523,20 +658,13 @@ function responseFrame(id, answer) {
  * Answers {runtimeId, status, stop}.
  */
 function connect(app, opts) {
-  const { url, token, label, runtimeId = randomId(), onStatus = () => {} } = opts ?? {}
-  if (!url || !token) throw new TypeError('connect needs a url and a token')
+  const { url, token, onStatus = () => {} } = opts ?? {}
+  demand(url && token, 'connect needs a url and a token')
   const Socket = opts.WebSocket ?? globalThis.WebSocket
-  if (!Socket) throw new TypeError('no WebSocket here: pass one as opts.WebSocket')
-  const browser = typeof document !== 'undefined'
-  const { baseMs = 500, maxMs = 30_000 } = opts.backoff ?? {}
-  const hello = {
-    'ws/type': 'hello',
-    protocol: PROTOCOL,
-    token,
-    'runtime/id': runtimeId,
-    'runtime/kind': opts.kind ?? (browser ? 'browser' : 'js'),
-    'runtime/label': label ?? (browser ? document.title || 'browser tab' : 'javascript runtime'),
-  }
+  demand(Socket, 'no WebSocket here: pass one as opts.WebSocket')
+  const runtimeId = opts.runtimeId ?? randomId()
+  demand(VALID_RUNTIME_ID.test(runtimeId), `a runtimeId is 1 to 64 of [A-Za-z0-9._-]: ${runtimeId}`)
+  const hello = helloOf(opts, runtimeId)
   let status = 'idle'
   let attempt = 0
   let socket = null
@@ -582,7 +710,7 @@ function connect(app, opts) {
     ws.onerror = () => {} // a close event always follows
     ws.onclose = (event) => {
       if (ended) return
-      const inMs = Math.min(maxMs, baseMs * 2 ** Math.min(attempt, 30)) * (0.5 + Math.random() / 2)
+      const inMs = redialDelay(attempt, opts.backoff)
       attempt += 1
       say('reconnecting', { code: event.code, reason: event.reason, inMs, attempt })
       timer = setTimeout(dial, inMs)
@@ -654,9 +782,10 @@ async function textOf(chunks) {
   let text = ''
   let size = 0
   for await (const chunk of chunks) {
-    size += chunk.byteLength
+    const bytes = typeof chunk === 'string' ? bytesOf(chunk) : chunk // after req.setEncoding('utf8')
+    size += bytes.byteLength
     if (size > MAX_BODY_BYTES) return null
-    text += decoder.decode(chunk, { stream: true })
+    text += decoder.decode(bytes, { stream: true })
   }
   return text + decoder.decode()
 }
@@ -702,7 +831,7 @@ function fetchHandler(app, opts) {
     const caller = { method: request.method, header: (k) => request.headers.get(k), local: false }
     const reply = refusedCaller(caller, token)
       ?? await (request.body ? answerChunks(app, chunksOf(request.body)) : answerText(app, ''))
-    return new Response(JSON.stringify(reply.answer), { status: reply.status, headers: headersOf(reply) })
+    return new Response(encoded(reply.answer), { status: reply.status, headers: headersOf(reply) })
   }
 }
 
@@ -717,6 +846,28 @@ function parsedBody({ body, readableDidRead }) {
   return untouched ? undefined : body
 }
 
+function nodeCaller(req) {
+  const header = (k) => req.headers[k]
+  const local = LOOPBACK.has(req.socket?.remoteAddress) && !header('x-forwarded-for') && !header('forwarded')
+  return { method: req.method, header, local }
+}
+
+/** The reply to the body of `req`, read here or by the middleware before. */
+async function answerBody(app, req) {
+  const body = parsedBody(req)
+  if (body === undefined) return answerChunks(app, req.iterator({ destroyOnReturn: false }))
+  if (typeof body === 'string') return answerText(app, body)
+  if (body instanceof Uint8Array) return answerText(app, new TextDecoder().decode(body))
+  return { status: 200, answer: await app.answer(body) }
+}
+
+function send(res, reply) {
+  if (res.destroyed || res.headersSent) return // nobody is there to be answered, or somebody did
+  if (reply === TOO_LARGE) res.shouldKeepAlive = false // the rest of the body is still coming
+  res.writeHead(reply.status, headersOf(reply))
+  res.end(encoded(reply.answer))
+}
+
 /**
  * (req, res), for node:http, Express, Fastify's raw pair and Connect.
  * {loopback: true} instead of a token serves every process of this host and
@@ -729,19 +880,10 @@ function nodeHandler(app, opts) {
     throw new TypeError('nodeHandler needs a token: the secret the bridge presents; { loopback: true } serves this host alone')
   }
   return async (req, res) => {
-    const header = (k) => req.headers[k]
-    const local = LOOPBACK.has(req.socket?.remoteAddress) && !header('x-forwarded-for') && !header('forwarded')
-    let reply = refusedCaller({ method: req.method, header, local }, token)
-    if (!reply) {
-      const body = parsedBody(req)
-      if (body === undefined) reply = await answerChunks(app, req.iterator({ destroyOnReturn: false }))
-      else if (typeof body === 'string') reply = await answerText(app, body)
-      else if (body instanceof Uint8Array) reply = await answerText(app, new TextDecoder().decode(body))
-      else reply = { status: 200, answer: await app.answer(body) }
-      if (reply === TOO_LARGE) res.shouldKeepAlive = false // the rest of the body is still coming
+    try {
+      send(res, refusedCaller(nodeCaller(req), token) ?? await answerBody(app, req))
+    } catch {
+      res.destroy() // an error here is the server's: it must not end the process
     }
-    if (res.destroyed) return // nobody is there to be answered
-    res.writeHead(reply.status, headersOf(reply))
-    res.end(JSON.stringify(reply.answer))
   }
 }

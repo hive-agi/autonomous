@@ -57,8 +57,11 @@ def create_kit(**options) -> Autonomous:
     def kit_admin():
         return {"did": True}
 
+    def kit_both():
+        return {"did": "both"}
+
     handlers = {f.__name__: f for f in (kit_echo, kit_add, kit_whoami, kit_set, kit_count, kit_refuse, kit_fail,
-                                        kit_slow, kit_admin)}
+                                        kit_slow, kit_admin, kit_both)}
     reads = {"kit://note": lambda: dict(note), "kit://safe": lambda: {"open": False}}
     kit = Autonomous(**KIT["app"], **options)
     for t in KIT["tools"]:
