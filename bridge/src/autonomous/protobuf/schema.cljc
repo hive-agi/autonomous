@@ -28,8 +28,10 @@
    The JSON Schema is keyword-keyed like the rest of this repo's schemas
    (autonomous.domain.affordance, malli.json-schema). Values follow proto3
    JSON: 64-bit ints accept an integer or a decimal string, float and double
-   a number or \"NaN\", \"Infinity\" or \"-Infinity\", bytes a base64 string, enums their value name, Timestamp and Duration strings, Struct
+   a number or \"NaN\", \"Infinity\" or \"-Infinity\", bytes a base64
+   string, enums their value name, Timestamp and Duration strings, Struct
    and Value any JSON value, the wrappers their scalar, FieldMask a string.
+   An object key of a map is spelled as its key type.
 
    No property is required: proto3 has no required field and an absent
    scalar reads as its default. A message that reaches itself through
