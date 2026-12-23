@@ -34,11 +34,11 @@
   (answer/refusal :json/unreadable why))
 
 (defn- first-value
-  "L1 Collect: Ok of the JSON value text `s` begins with, when nothing but
-   space follows it."
-  [s]
+  "L1 Collect: Ok of the JSON value text `s` begins with, each object key read
+   by `key-fn`, when nothing but space follows it."
+  [s key-fn]
   (let [in    (PushbackReader. (StringReader. s) 64)
-        value (json/read in)]
+        value (json/read in :key-fn key-fn)]
     (if (= ::end (json/read in :eof-error? false :eof-value ::end))
       (answer/ok value)
       (unreadable "more than one JSON value"))))
@@ -46,17 +46,29 @@
 (def ^:private too-deep
   (answer/refusal :json/too-deep "nested too deep"))
 
-(defn read-one
-  "L2 Collect: Ok of the one JSON value text `s` is, object keys as strings,
-   or a refusal: :json/unreadable when it is not JSON or more follows the
-   value, :json/too-deep when it nests deeper than anything here walks. For
-   text from a peer, which may be anything."
-  [s]
+(defn- read-bounded
+  "L2 Collect: Ok of the one JSON value text `s` is, each object key read by
+   `key-fn`, or a refusal: :json/unreadable when it is not JSON or more
+   follows the value, :json/too-deep when it nests deeper than anything here
+   walks."
+  [s key-fn]
   (try
-    (answer/let-answer [value (first-value s)]
+    (answer/let-answer [value (first-value s key-fn)]
       (if (wire/nested-within? wire/max-depth value) (answer/ok value) too-deep))
     (catch Exception _not-json (unreadable "not JSON"))
     (catch StackOverflowError _ too-deep)))
+
+(defn read-one
+  "L3 Collect: `read-bounded` with object keys as strings. For text from a
+   peer, which may be anything."
+  [s]
+  (read-bounded s identity))
+
+(defn read-message
+  "L3 Collect: `read-bounded` with object keys as keywords: a JSON-RPC
+   message from an MCP client, whichever transport it came by."
+  [s]
+  (read-bounded s keyword))
 
 ;; =============================================================================
 ;; The outline of what is nested too deep
@@ -98,7 +110,7 @@
     (str out)))
 
 (defn read-outline
-  "L3 Collect: what `read-one` answers for text `s`, with nil for every array
+  "L4 Collect: what `read-one` answers for text `s`, with nil for every array
    and object inside the value. For text that is :json/too-deep: what it says
    of itself on its first level can still be told."
   [s]
