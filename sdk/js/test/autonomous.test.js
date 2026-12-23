@@ -391,6 +391,41 @@ test('a refusal is enough to dial again, whether a close follows or not', async 
   assert.equal(FakeSocket.all.length, 2, 'stopped is stopped')
 })
 
+test('stop is the last word, whichever status it is called from', async () => {
+  const bridge = {
+    refuses: (ws) => ws.hear({ 'ws/type': 'refused', error: { type: 'ws/bad-frame', message: 'no' } }),
+    closes: (ws) => ws.close(1006),
+    welcomes: (ws) => ws.hear({ 'ws/type': 'welcome', target: 'shop' }),
+    'ends it': (ws) => ws.hear({ 'ws/type': 'refused', error: { type: 'auth/unauthorized', message: 'no' } }),
+  }
+  const rows = [
+    ['connecting', 2, 'closes', 1],
+    ['reconnecting', 1, 'refuses', 1],
+    ['reconnecting', 1, 'closes', 1],
+    ['open', 1, 'welcomes', 1],
+    ['refused', 1, 'ends it', 1],
+  ]
+  for (const [status, nth, does, dials] of rows) {
+    FakeSocket.all = []
+    const seen = []
+    const onStatus = (s) => {
+      seen.push(s)
+      if (s === status && seen.filter((x) => x === s).length === nth) link.stop()
+    }
+    const link = createKit().connect({ url: 'ws://b/', token: 't', WebSocket: FakeSocket, backoff: { baseMs: 1, maxMs: 1 }, onStatus })
+    bridge[does](FakeSocket.all[0])
+    await soon(20)
+    const what = `${status} ${nth}, the bridge ${does}`
+    assert.equal(FakeSocket.all.length, dials, what)
+    assert.deepEqual([seen.at(-1), seen.filter((s) => s === 'stopped').length, link.status], ['stopped', 1, 'stopped'], what)
+    assert.ok(FakeSocket.all.every((ws) => ws.readyState !== 1), `${what}: no socket is left open`)
+    link.stop()
+    bridge.welcomes(FakeSocket.all[0]) // what was on its way when the socket closed
+    await soon()
+    assert.deepEqual([seen.at(-1), seen.filter((s) => s === 'stopped').length], ['stopped', 1], `${what}: nothing follows`)
+  }
+})
+
 const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms) })
 const circular = () => { const c = {}; c.self = c; return c }
 const nested = (depth) => JSON.parse('['.repeat(depth) + ']'.repeat(depth))

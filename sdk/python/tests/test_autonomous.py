@@ -410,6 +410,75 @@ class AnswerTest(unittest.TestCase):
                          [(1, "shop/checkout", "human"), (2, "autonomous/call", "ada")])
 
 
+class FakeSocket:
+    """A socket whose bridge says `frames`, then closes it, or never does.
+    Like a real one it lets the loop run while it dials and while it reads."""
+
+    def __init__(self, frames, closes=True):
+        self.frames, self.closes, self.sent, self.left = list(frames), closes, [], False
+
+    async def __aenter__(self):
+        await asyncio.sleep(0)
+        return self
+
+    async def __aexit__(self, *_):
+        self.left = True
+
+    async def send(self, text):
+        self.sent.append(json.loads(text))
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        await asyncio.sleep(0)
+        if self.frames:
+            return json.dumps(self.frames.pop(0))
+        if self.closes:
+            raise StopAsyncIteration
+        await asyncio.Event().wait()
+
+
+def refused(type, message="no"):
+    return {"ws/type": "refused", "error": {"type": type, "message": message}}
+
+
+class ConnectTest(unittest.TestCase):
+    def dial(self, *sockets):
+        """Let `connect` be given `sockets`, one for each dial, and wait little between them."""
+        dialed = []
+
+        def connect(_url, **_options):
+            dialed.append(sockets[len(dialed)])
+            return dialed[-1]
+        for name, fake in (("_websockets", lambda: (connect, (OSError,))), ("_backoff", lambda _attempt: 0.001)):
+            self.addCleanup(setattr, autonomous, name, getattr(autonomous, name))
+            setattr(autonomous, name, fake)
+        return dialed
+
+    def test_a_connection_cancelled_from_a_status_is_over(self):
+        welcome = {"ws/type": "welcome", "target": "shop"}
+        rows = [("connecting", []), ("open", [welcome]), ("reconnecting", []),
+                ("refused", [refused("auth/unauthorized")])]
+        for status, frames in rows:
+            with self.subTest(status=status):
+                dialed, seen = self.dial(FakeSocket(frames), FakeSocket([])), []
+
+                async def scenario():
+                    def on_status(s, _info):
+                        seen.append(s)
+                        if s == status:
+                            task.cancel()
+                    task = asyncio.ensure_future(Autonomous("x").connect("ws://b/", "t", on_status=on_status))
+                    await asyncio.wait({task}, timeout=1)
+                    self.assertTrue(task.done())
+                    await asyncio.sleep(0.02)
+                asyncio.run(scenario())
+                self.assertEqual((seen[-1], seen.count(status)), (status, 1))
+                self.assertEqual(len(dialed), 1, "it does not dial again")
+                self.assertTrue(status == "connecting" or dialed[0].left, "no socket is left open")
+
+
 JSON = {"content-type": "application/json"}
 BEARER = {**JSON, "authorization": "Bearer s3cret"}
 PING = b'{"op":"ping"}'

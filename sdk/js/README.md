@@ -38,6 +38,7 @@ agents.connect({ url: 'wss://bridge.example/autonomous/ws', token })
 The connection redials by itself. Each tab is an instance that agents see and
 can attach to. `connect` returns `{ runtimeId, status, stop() }`, and
 `onStatus` reports `connecting`, `open`, `reconnecting`, `refused`, `stopped`.
+It may call `stop()`: nothing is dialed and nothing reported after `stopped`.
 
 Tools belong to the module that owns the state, not to a component, so any
 framework works the same. A tool that only makes sense while something is on

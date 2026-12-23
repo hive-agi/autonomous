@@ -662,90 +662,138 @@ const helloOf = ({ token, label, kind }, runtimeId) => {
 const redialDelay = (attempt, { baseMs = 500, maxMs = 30_000 } = {}) =>
   Math.min(maxMs, baseMs * 2 ** Math.min(attempt, 30)) * (0.5 + Math.random() / 2)
 
+const ENDED = new Set(['refused', 'stopped'])
+
+/** What the app is told of its link. An observer may stop the link, and nothing is said after `stopped`. */
+function createStatus(onStatus = () => {}) {
+  let status = 'idle'
+  return {
+    get now() { return status },
+    get ended() { return ENDED.has(status) },
+    say(next, detail = {}) {
+      if (status === 'stopped') return
+      status = next
+      try { onStatus(next, detail) } catch { /* an observer must not break the link */ }
+    },
+  }
+}
+
+/** When to dial again: later each time, until `reset`. */
+function createRetry(backoff) {
+  let attempt = 0
+  let timer = null
+  return {
+    next() {
+      const inMs = redialDelay(attempt, backoff)
+      attempt += 1
+      return { inMs, attempt }
+    },
+    after(ms, dial) { timer = setTimeout(dial, ms) },
+    cancel() { clearTimeout(timer) },
+    reset() { attempt = 0 },
+  }
+}
+
+/**
+ * The one socket in use, and the next when that is gone. `open(link)` makes a
+ * socket. Whatever is said may end the link, so `status` is asked after it.
+ */
+function createLink({ url, open, status, retry }) {
+  let current = null // none between two dials, and none after the end
+  const link = {
+    uses: (ws) => ws === current,
+
+    dial() {
+      status.say('connecting', { url })
+      if (!status.ended) current = open(link)
+    },
+
+    /** `ws` is gone. Its close and a refusal both say so, and the first counts. */
+    lost(ws, { code, reason }) {
+      if (ws !== current) return
+      current = null
+      const next = retry.next()
+      status.say('reconnecting', { code, reason, ...next })
+      if (!status.ended) retry.after(next.inMs, link.dial)
+    },
+
+    end(last, detail) {
+      const ws = current
+      current = null
+      retry.cancel()
+      ws?.close(1000, 'bye')
+      status.say(last, detail)
+    },
+  }
+  return link
+}
+
+/** What to do with a frame of each type. One of a later protocol is not for us. */
+const FRAMES = {
+  welcome(_ws, frame, { status, retry }) {
+    retry.reset()
+    status.say('open', { target: frame.target, runtimeId: frame['runtime/id'] })
+  },
+  refused(ws, { error }, { link }) {
+    if (FATAL.has(error?.type)) link.end('refused', error)
+    else link.lost(ws, { reason: error?.message })
+    ws.close(1000)
+  },
+  async request(ws, { id, request }, { app }) {
+    const text = responseFrame(id, await app.answer(request))
+    if (ws.readyState === 1) ws.send(text)
+  },
+}
+
+async function onMessage(ws, data, parts) {
+  if (!parts.link.uses(ws)) return
+  const frame = JSON.parse(String(data))
+  const type = frame?.['ws/type']
+  if (own(FRAMES, type)) await FRAMES[type](ws, frame, parts)
+}
+
+/** A socket to `url` that says `hello` and hands what it hears to the link of `parts`. */
+function openSocket(Socket, url, hello, parts) {
+  const ws = new Socket(url)
+  ws.onopen = () => ws.send(JSON.stringify(hello))
+  ws.onmessage = (event) => {
+    onMessage(ws, event.data, parts).catch(() => {}) // no JSON, or the socket went away and a close event follows
+  }
+  ws.onerror = () => {} // a close event always follows
+  ws.onclose = (event) => parts.link.lost(ws, event)
+  return ws
+}
+
+/** What `connect` was given, checked: {url, Socket, runtimeId, hello}. */
+function checkedConnection(opts) {
+  const { url, token } = opts ?? {}
+  demand(url && token, 'connect needs a url and a token')
+  const Socket = opts.WebSocket ?? globalThis.WebSocket
+  demand(Socket, 'no WebSocket here: pass one as opts.WebSocket')
+  const runtimeId = opts.runtimeId ?? randomId()
+  demand(VALID_RUNTIME_ID.test(runtimeId), `a runtimeId is 1 to 64 of [A-Za-z0-9._-]: ${runtimeId}`)
+  return { url, Socket, runtimeId, hello: helloOf(opts, runtimeId) }
+}
+
 /**
  * Dial the bridge at `url` with the runtime token `token`, and dial again
  * whenever the socket closes, unless the bridge refused for good.
  * opts: runtimeId, label, kind, backoff {baseMs, maxMs}, WebSocket (a
  * constructor, for Node before 22), onStatus(status, info) with status
  * connecting, open, reconnecting, refused or stopped.
- * Answers {runtimeId, status, stop}.
+ * Answers {runtimeId, status, stop}. `stop` may be called from onStatus.
  */
 function connect(app, opts) {
-  const { url, token, onStatus = () => {} } = opts ?? {}
-  demand(url && token, 'connect needs a url and a token')
-  const Socket = opts.WebSocket ?? globalThis.WebSocket
-  demand(Socket, 'no WebSocket here: pass one as opts.WebSocket')
-  const runtimeId = opts.runtimeId ?? randomId()
-  demand(VALID_RUNTIME_ID.test(runtimeId), `a runtimeId is 1 to 64 of [A-Za-z0-9._-]: ${runtimeId}`)
-  const hello = helloOf(opts, runtimeId)
-  let status = 'idle'
-  let attempt = 0
-  let socket = null
-  let timer = null
-  let ended = false
-
-  const say = (s, detail = {}) => {
-    status = s
-    try { onStatus(s, detail) } catch { /* an observer must not break the link */ }
-  }
-
-  /** What to do with a frame of each type. One of a later protocol is not for us. */
-  const on = {
-    welcome(_ws, frame) {
-      attempt = 0
-      say('open', { target: frame.target, runtimeId: frame['runtime/id'] })
-    },
-    refused(ws, { error }) {
-      if (ended || ws !== socket) return
-      ended = FATAL.has(error?.type)
-      if (ended) say('refused', error)
-      else redial(ws, { reason: error?.message })
-      ws.close(1000)
-    },
-    async request(ws, { id, request }) {
-      const text = responseFrame(id, await app.answer(request))
-      if (ws.readyState === 1) ws.send(text)
-    },
-  }
-
-  async function onMessage(ws, data) {
-    const frame = JSON.parse(String(data))
-    const type = frame?.['ws/type']
-    if (own(on, type)) await on[type](ws, frame)
-  }
-
-  /** Dial for `ws` again: once, whether its close or a refusal says first that it is gone. */
-  function redial(ws, { code, reason }) {
-    if (ended || ws !== socket) return
-    socket = null
-    const inMs = redialDelay(attempt, opts.backoff)
-    attempt += 1
-    say('reconnecting', { code, reason, inMs, attempt })
-    timer = setTimeout(dial, inMs)
-  }
-
-  function dial() {
-    say('connecting', { url })
-    const ws = new Socket(url)
-    socket = ws
-    ws.onopen = () => ws.send(JSON.stringify(hello))
-    ws.onmessage = (event) => {
-      onMessage(ws, event.data).catch(() => {}) // no JSON, or the socket went away and a close event follows
-    }
-    ws.onerror = () => {} // a close event always follows
-    ws.onclose = (event) => redial(ws, event)
-  }
-
-  dial()
+  const { url, Socket, runtimeId, hello } = checkedConnection(opts)
+  const status = createStatus(opts.onStatus)
+  const retry = createRetry(opts.backoff)
+  const open = (link) => openSocket(Socket, url, hello, { app, link, status, retry })
+  const link = createLink({ url, open, status, retry })
+  link.dial()
   return {
     runtimeId,
-    get status() { return status },
-    stop() {
-      ended = true
-      clearTimeout(timer)
-      socket?.close(1000, 'bye')
-      say('stopped')
-    },
+    get status() { return status.now },
+    stop() { link.end('stopped') },
   }
 }
 
