@@ -18,6 +18,7 @@
     autonomous.domain.decision-trifecta-test
     autonomous.domain.primitives-trifecta-test
     autonomous.domain.naming-test
+    autonomous.domain.wire-test
     autonomous.domain.message-test
     autonomous.conformance-test
     autonomous.protocol-schema-test
