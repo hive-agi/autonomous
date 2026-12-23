@@ -357,6 +357,21 @@
       ]
     },
     {
+      "id": "core/a-deep-answer-costs-only-its-own-call",
+      "level": "core",
+      "says": "an answer nested deeper than a receiver takes is refused to its caller, and the runtime stays",
+      "steps": [
+        {"request": {"op": "call", "tool": "kit_deep", "args": {"depth": 3}}, "expect": {"ok": [[[]]]}},
+        {
+          "request": {"op": "call", "tool": "kit_deep", "args": {"depth": 200}},
+          "expect": {
+            "$or": [{"ok": {"$type": "array"}}, {"error": {"type": {"$or": ["tool-threw", "channel/bad-answer"]}}}]
+          }
+        },
+        {"request": {"op": "ping"}, "expect": {"ok": {"pong": true}}}
+      ]
+    },
+    {
       "id": "core/unknown-op",
       "level": "core",
       "says": "an op the runtime does not know is refused as unknown-op, so a bridge can tell unsupported from broken",

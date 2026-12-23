@@ -55,6 +55,7 @@ MAX_PENDING = 1000
 JOURNAL_CAP = 500
 MAX_BODY_BYTES = 4 * 1024 * 1024
 MAX_FRAME_BYTES = 4 * 1024 * 1024  # a bridge closes the socket on a longer one
+MAX_FRAME_DEPTH = 128  # a bridge reads none that nests deeper
 
 
 def _now_ms() -> int:
@@ -1195,15 +1196,31 @@ def _backoff(attempt: int) -> float:
     return min(30.0, 0.5 * 2 ** min(attempt, 30)) * random.uniform(0.5, 1)
 
 
+def _nests_within(depth: int, x: Any) -> bool:
+    """Do the lists and dicts of `x` nest at most `depth` deep?"""
+    if not isinstance(x, (dict, list)):
+        return True
+    return depth > 0 and all(_nests_within(depth - 1, v) for v in (x.values() if isinstance(x, dict) else x))
+
+
+def _unreadable(answer: dict, text: str) -> Optional[str]:
+    """Why the bridge would not read `answer` from frame `text`, or None."""
+    if not _nests_within(MAX_FRAME_DEPTH - 1, answer):  # the frame is a level too
+        return f"the answer makes a frame that nests more than {MAX_FRAME_DEPTH} deep: ask for less, or flatten it"
+    size = len(text.encode())
+    if size > MAX_FRAME_BYTES:
+        return f"the answer has {size} bytes, more than the {MAX_FRAME_BYTES} a frame may hold: ask for less"
+    return None
+
+
 def _response_frame(id: Any, answer: dict) -> str:
+    """The frame that answers request `id`: with `answer`, or with why no
+    frame can hold it."""
     def frame(a: dict) -> str:
         return f'{{"ws/type":"response","id":{_wire(id)},"answer":{_encoded(a)}}}'
     text = frame(answer)
-    size = len(text.encode())
-    if size <= MAX_FRAME_BYTES:
-        return text
-    return frame(_refusal("tool-threw", f"the answer has {size} bytes, more than the {MAX_FRAME_BYTES} "
-                                        "a frame may hold: ask for less"))
+    why = _unreadable(answer, text)
+    return text if why is None else frame(_refusal("tool-threw", why))
 
 
 async def _serve_socket(runtime: Autonomous, socket: Any, say: Callable, running: set) -> Optional[dict]:

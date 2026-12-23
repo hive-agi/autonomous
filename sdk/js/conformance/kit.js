@@ -11,6 +11,13 @@ import { createAutonomous, refuse } from '../autonomous.js'
 const kit = JSON.parse(readFileSync(
   new URL('../../../resources/autonomous/protocol/v1/kit.json', import.meta.url), 'utf8'))
 
+/** `depth` arrays, one inside the other. */
+const nested = (depth) => {
+  let value = []
+  for (let i = 1; i < depth; i += 1) value = [value]
+  return value
+}
+
 export function createKit(options = {}) {
   let note = ''
   let count = 0
@@ -25,6 +32,7 @@ export function createKit(options = {}) {
     kit_slow: () => new Promise((resolve) => { setTimeout(resolve, 200, { done: true }) }),
     kit_admin: () => ({ did: true }),
     kit_both: () => ({ did: 'both' }),
+    kit_deep: ({ depth }) => nested(depth),
   }
   const app = createAutonomous({ ...kit.app, ...options })
   for (const t of kit.tools) {

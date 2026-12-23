@@ -270,6 +270,11 @@
    (holding-up "read" "lease/resources-are-still-read")
    (holding-up "poll" "lease/polls-are-still-answered")
    (holding-up "journal" "lease/the-journal-is-still-read")
+   ["goes away over an answer nested too deep"
+    (fn [send r] (if (= 200 (get-in r ["args" "depth"]))
+                   {"error" {"type" "channel/runtime-left" "message" "socket closed"}}
+                   (send r)))
+    "core/a-deep-answer-costs-only-its-own-call"]
    ["journals the time in seconds"
     (fn [send r] (let [a (send r)]
                    (cond-> a (get-in a ["ok" "entries"])

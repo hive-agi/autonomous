@@ -24,6 +24,7 @@ const MAX_PENDING = 1000
 const JOURNAL_CAP = 500
 const MAX_BODY_BYTES = 4 * 1024 * 1024
 const MAX_FRAME_BYTES = 4 * 1024 * 1024 // a bridge closes the socket on a longer one
+const MAX_FRAME_DEPTH = 128 // a bridge reads none that nests deeper
 
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k)
 const isObject = (x) => x !== null && typeof x === 'object' && !Array.isArray(x)
@@ -623,14 +624,26 @@ const randomId = () => `js-${Math.random().toString(36).slice(2, 10).padEnd(8, '
 
 const bytesOf = (text) => new TextEncoder().encode(text)
 
-const tooLong = (bytes) => refusal('tool-threw',
-  `the answer has ${bytes} bytes, more than the ${MAX_FRAME_BYTES} a frame may hold: ask for less`)
+/** Do the arrays and objects of `x` nest at most `depth` deep? */
+const nestsWithin = (depth, x) => x === null || typeof x !== 'object'
+  || (depth > 0 && Object.values(x).every((v) => nestsWithin(depth - 1, v)))
 
-function responseFrame(id, answer) {
-  const frame = (text) => `{"ws/type":"response","id":${JSON.stringify(id ?? null)},"answer":${text}}`
-  const text = frame(encoded(answer))
+/** Why the bridge would not read `answer` from frame `text`, or null. */
+function unreadable(answer, text) {
+  if (!nestsWithin(MAX_FRAME_DEPTH - 1, answer)) { // the frame is a level too
+    return `the answer makes a frame that nests more than ${MAX_FRAME_DEPTH} deep: ask for less, or flatten it`
+  }
   const bytes = bytesOf(text).byteLength
-  return bytes <= MAX_FRAME_BYTES ? text : frame(encoded(tooLong(bytes)))
+  return bytes <= MAX_FRAME_BYTES ? null
+    : `the answer has ${bytes} bytes, more than the ${MAX_FRAME_BYTES} a frame may hold: ask for less`
+}
+
+/** The frame that answers request `id`: with `answer`, or with why no frame can hold it. */
+function responseFrame(id, answer) {
+  const frame = (a) => `{"ws/type":"response","id":${JSON.stringify(id ?? null)},"answer":${encoded(a)}}`
+  const text = frame(answer)
+  const why = unreadable(answer, text)
+  return why === null ? text : frame(refusal('tool-threw', why))
 }
 
 const helloOf = ({ token, label, kind }, runtimeId) => {

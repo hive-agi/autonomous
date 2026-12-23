@@ -43,14 +43,63 @@
       (answer/ok value)
       (unreadable "more than one JSON value"))))
 
+(def ^:private too-deep
+  (answer/refusal :json/too-deep "nested too deep"))
+
 (defn read-one
   "L2 Collect: Ok of the one JSON value text `s` is, object keys as strings,
-   or a :json/unreadable refusal: not JSON, more after the value, or nested
-   deeper than anything here walks. For text from a peer, which may be
-   anything."
+   or a refusal: :json/unreadable when it is not JSON or more follows the
+   value, :json/too-deep when it nests deeper than anything here walks. For
+   text from a peer, which may be anything."
   [s]
   (try
     (answer/let-answer [value (first-value s)]
-      (if (wire/nested-within? wire/max-depth value) (answer/ok value) (unreadable "nested too deep")))
+      (if (wire/nested-within? wire/max-depth value) (answer/ok value) too-deep))
     (catch Exception _not-json (unreadable "not JSON"))
-    (catch StackOverflowError _too-deep (unreadable "nested too deep"))))
+    (catch StackOverflowError _ too-deep)))
+
+;; =============================================================================
+;; The outline of what is nested too deep
+;; =============================================================================
+
+(def ^:private token
+  "A string, a run of opening or of closing brackets, or what is between."
+  #"(?s)\"(?:[^\"\\]++|\\.)*+\"|[\[{]++|[\]}]++|[^\"\[\]{}]++")
+
+(defn- levels
+  "L0 Promote: how many levels deeper it is after `token`."
+  [token]
+  (case (first token)
+    (\[ \{) (count token)
+    (\] \}) (- (count token))
+    0))
+
+(defn- kept
+  "L0 Promote: what the outline has of `token`, which leads from depth
+   `before` to depth `after`: null where a second level opens, and nothing
+   from there until it closes."
+  [token before after]
+  (cond
+    (< before after) (str (when (zero? before) (first token)) (when (< before 2 (inc after)) "null"))
+    (< after before) (when (zero? after) (last token))
+    (< before 2)     token))
+
+(defn- outline
+  "L1 Promote: JSON text `s` with null for every array and object inside its
+   outermost one. One pass that calls nothing once per level, so no depth is
+   too deep."
+  [s]
+  (let [out  (StringBuilder.)
+        add! (fn [before token]
+               (let [after (+ before (levels token))]
+                 (.append out (str (kept token before after)))
+                 after))]
+    (reduce add! 0 (re-seq token s))
+    (str out)))
+
+(defn read-outline
+  "L3 Collect: what `read-one` answers for text `s`, with nil for every array
+   and object inside the value. For text that is :json/too-deep: what it says
+   of itself on its first level can still be told."
+  [s]
+  (read-one (outline s)))

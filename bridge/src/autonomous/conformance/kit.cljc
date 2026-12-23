@@ -24,6 +24,9 @@
                  :handler     (fn [{:keys [a b]} _] {:sum (+ a b)})}
    "kit_whoami" {:description "Say who is calling" :read-only? true
                  :handler     (fn [_ grant] {:actor (:actor grant)})}
+   "kit_deep"   {:description "Answer arrays inside each other" :read-only? true
+                 :input       [:map [:depth [:int {:min 1}]]]
+                 :handler     (fn [{:keys [depth]} _] (nth (iterate vector []) (dec depth)))}
    "kit_slow"   {:description "Finish a moment later" :read-only? true
                  :handler     (fn [_ _] (later 200 {:done true}))}})
 

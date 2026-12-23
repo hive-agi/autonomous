@@ -472,6 +472,27 @@ test('a frame is measured in the bytes the socket counts', async () => {
   link.stop()
 })
 
+test('an answer nested deeper than a frame may be is refused before it is sent', async () => {
+  FakeSocket.all = []
+  const app = createAutonomous({ name: 'x' })
+    .tool('deep', { description: 'd', readOnly: true }, ({ n }) => nested(n))
+    .tool('keyed', { description: 'd', readOnly: true }, () => ({ a: [{ b: nested(124) }] }))
+  const link = app.connect({ url: 'ws://b/', token: 't', WebSocket: FakeSocket })
+  const [ws] = FakeSocket.all
+  const answerTo = async (tool, args) => {
+    ws.hear({ 'ws/type': 'request', id: 1, request: { op: 'call', tool, args } })
+    await soon()
+    return ws.sent.at(-1).answer
+  }
+  assert.deepEqual(await answerTo('deep', { n: 126 }), { ok: nested(126) }) // the frame and the answer are two more
+  for (const [tool, args] of [['deep', { n: 127 }], ['deep', { n: 1000 }], ['keyed', {}]]) {
+    const { error } = await answerTo(tool, args)
+    assert.equal(error?.type, 'tool-threw')
+    assert.match(error.message, /more than 128 deep/)
+  }
+  link.stop()
+})
+
 test('a runtimeId the bridge would not take is refused here, not renamed at every dial', () => {
   const app = createAutonomous({ name: 'x' })
   assert.throws(() => app.connect({ url: 'ws://x.example', token: 't', runtimeId: 'tab:1', WebSocket: class {} }), /runtimeId/)

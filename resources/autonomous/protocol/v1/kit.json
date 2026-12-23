@@ -108,6 +108,18 @@
       "scopes": ["kit/danger", "write"],
       "input-schema": {"type": "object", "properties": {}},
       "does": "Answers {\"did\": \"both\"}."
+    },
+    {
+      "name": "kit_deep",
+      "description": "Answer arrays inside each other",
+      "annotations": {"readOnlyHint": true},
+      "scopes": ["read"],
+      "input-schema": {
+        "type": "object",
+        "properties": {"depth": {"type": "integer", "minimum": 1}},
+        "required": ["depth"]
+      },
+      "does": "Answers depth arrays, one inside the other: 1 is [], 2 is [[]]."
     }
   ],
   "resources": [

@@ -278,6 +278,18 @@ class AnswerTest(unittest.TestCase):
         self.assertEqual((reply["id"], reply["ws/type"]), (7, "response"))
         self.assertRegex(reply["answer"]["error"]["message"], r"has 43500\d\d bytes")
 
+    def test_an_answer_nested_deeper_than_a_frame_may_be_is_refused(self):
+        def nested(depth):
+            return json.loads("[" * depth + "]" * depth)
+
+        def answer_to(value):
+            return json.loads(autonomous._response_frame(7, {"ok": value}))["answer"]
+        self.assertEqual(answer_to(nested(126)), {"ok": nested(126)})  # the frame and the answer are two more
+        for value in (nested(127), nested(900), {"a": [{"b": nested(124)}]}):
+            error = answer_to(value).get("error", {})
+            self.assertEqual(error.get("type"), "tool-threw")
+            self.assertIn("more than 128 deep", error["message"])
+
     def test_a_runtime_id_the_bridge_would_not_take_is_refused_here(self):
         with self.assertRaisesRegex(ValueError, "runtime_id"):
             asyncio.run(Autonomous("x").connect("ws://x.example", "t", runtime_id="a:1"))
