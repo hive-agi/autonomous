@@ -248,8 +248,12 @@ when it has not answered within a few milliseconds. Then:
 - A runtime SHOULD keep a settled answer for 10 minutes, counted from the end
   of the call, and MAY then drop it. A call that still runs is never dropped
   for its age. A runtime SHOULD bound how many it keeps; 1000 is a good
-  number. To make room it SHOULD drop from the caller who holds the most, so
-  that nobody loses an answer to the calls of another.
+  number. To make room for a call it SHOULD drop from the caller who holds the
+  most with that call counted, and from the one who makes it when others hold
+  as many. Then whoever holds no more than an equal share, the bound divided
+  by the callers there are, loses nothing to the calls of another. Only with
+  more callers than the bound is there no such share, and the oldest answer
+  goes.
 - An application whose requests share no memory (one process per request,
   several replicas behind a balancer) MUST NOT answer `pending` unless every
   one of them can answer the poll. It answers when the tool is done.

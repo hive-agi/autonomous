@@ -41,6 +41,8 @@
     autonomous.demo.plan-test
     autonomous.runtime.rpc-test
     autonomous.runtime.registry-test
+    autonomous.runtime.pending-owner-test
+    autonomous.runtime.pending-take-test
     autonomous.runtime.chain-test
     autonomous.runtime.intercept-test
     autonomous.surface-transform-test

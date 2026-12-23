@@ -348,16 +348,27 @@ function createJournal(epoch) {
 /** Whose a pending result is: the actor's, or without one the session's. */
 const ownerOf = ({ actor, session }) => JSON.stringify(actor === ANONYMOUS ? { session } : { actor })
 
+/** How many results each owner has in `cells`, with the one `owner` is about to add. */
+function heldWith(cells, owner) {
+  const held = new Map([[owner, 1]])
+  for (const cell of cells.values()) held.set(cell.owner, (held.get(cell.owner) ?? 0) + 1)
+  return held
+}
+
 /**
- * The id a full store gives up: of the owner who holds the most, the oldest,
- * a settled one first. So nobody pushes out what another waits for.
+ * The id a full store gives up for a call of `owner`: from who holds the most
+ * with that call counted, `owner` before others who hold as many, the oldest,
+ * a settled one first. So whoever holds no more than an equal share of the
+ * room loses nothing to another. With more owners than room there is no such
+ * share, and the oldest goes.
  */
-function crowdedOut(cells) {
-  const held = new Map()
-  for (const { owner } of cells.values()) held.set(owner, (held.get(owner) ?? 0) + 1)
+function crowdedOut(cells, owner) {
+  const held = heldWith(cells, owner)
   const most = Math.max(...held.values())
-  const theirs = [...cells].filter(([, cell]) => held.get(cell.owner) === most)
-  const [id] = theirs.find(([, cell]) => cell.answer) ?? theirs[0]
+  const ofMost = [...cells].filter(([, cell]) => held.get(cell.owner) === most)
+  const mine = ofMost.filter(([, cell]) => cell.owner === owner)
+  const given = mine.length ? mine : ofMost
+  const [id] = given.find(([, cell]) => cell.answer) ?? given[0]
   return id
 }
 
@@ -369,17 +380,18 @@ function createPending(epoch) {
   const cells = new Map()
   let calls = 0
 
-  const makeRoom = () => {
+  const makeRoom = (owner) => {
     for (const [id, cell] of cells) if (expired(cell)) cells.delete(id)
-    if (cells.size >= MAX_PENDING) cells.delete(crowdedOut(cells))
+    if (cells.size >= MAX_PENDING) cells.delete(crowdedOut(cells, owner))
   }
 
   return {
     /** The id under which the Answer of `running` waits for `grant`. */
     park(running, grant, onSettled) {
-      makeRoom()
+      const owner = ownerOf(grant)
+      makeRoom(owner)
       const id = `p${epoch.toString(36)}-${calls += 1}`
-      const cell = { owner: ownerOf(grant), at: null, answer: null }
+      const cell = { owner, at: null, answer: null }
       cells.set(id, cell)
       running.catch(answerOfError).then((answer) => {
         Object.assign(cell, { answer, at: Date.now() })
@@ -392,7 +404,7 @@ function createPending(epoch) {
       const cell = cells.get(id)
       if (!cell || expired(cell)) {
         return refusal('unknown-pending',
-          `no pending result ${id} (expired, already collected, or dropped for newer ones of the same caller)`)
+          `no pending result ${id} (expired, already collected, or dropped to make room)`)
       }
       if (cell.owner !== ownerOf(grant)) return refusal('not-owner', `pending result ${id} was started by another caller`)
       if (!cell.answer) return { pending: id }

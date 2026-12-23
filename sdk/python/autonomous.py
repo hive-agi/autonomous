@@ -678,13 +678,17 @@ class _Cell:
         return self.answer is not None and self.at < _now_ms() - PENDING_TTL_MS
 
 
-def _crowded_out(cells: Mapping[str, _Cell]) -> str:
-    """The id a full store gives up: of the owner who holds the most, the
-    oldest, a settled one first. So nobody pushes out what another waits for."""
-    held = Counter(cell.owner for cell in cells.values())
+def _crowded_out(cells: Mapping[str, _Cell], owner: tuple) -> str:
+    """The id a full store gives up for a call of `owner`: from who holds the
+    most with that call counted, `owner` before others who hold as many, the
+    oldest, a settled one first. So whoever holds no more than an equal share
+    of the room loses nothing to another. With more owners than room there is
+    no such share, and the oldest goes."""
+    held = Counter([owner, *(cell.owner for cell in cells.values())])
     most = max(held.values())
-    theirs = [id for id, cell in cells.items() if held[cell.owner] == most]
-    return next((id for id in theirs if cells[id].answer is not None), theirs[0])
+    of_most = [id for id, cell in cells.items() if held[cell.owner] == most]
+    given = [id for id in of_most if cells[id].owner == owner] or of_most
+    return next((id for id in given if cells[id].answer is not None), given[0])
 
 
 class _Pending:
@@ -695,22 +699,23 @@ class _Pending:
         self.cells: dict[str, _Cell] = {}
 
     def park(self, context: Context) -> tuple[str, _Cell]:
-        self._make_room()
+        owner = _owner(context)
+        self._make_room(owner)
         self.calls += 1
-        id, cell = f"p{self.epoch:x}-{self.calls}", _Cell(_owner(context))
+        id, cell = f"p{self.epoch:x}-{self.calls}", _Cell(owner)
         self.cells[id] = cell
         return id, cell
 
-    def _make_room(self) -> None:
+    def _make_room(self, owner: tuple) -> None:
         self.cells = {id: cell for id, cell in self.cells.items() if not cell.expired}
         if len(self.cells) >= MAX_PENDING:
-            del self.cells[_crowded_out(self.cells)]
+            del self.cells[_crowded_out(self.cells, owner)]
 
     def collect(self, id: str, context: Context) -> dict:
         cell = self.cells.get(id)
         if cell is None or cell.expired:
             return _refusal("unknown-pending", f"no pending result {id} (expired, already collected, or dropped "
-                                               "for newer ones of the same caller)")
+                                               "to make room)")
         if cell.owner != _owner(context):
             return _refusal("not-owner", f"pending result {id} was started by another caller")
         if cell.answer is None:

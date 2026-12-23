@@ -1,0 +1,40 @@
+{
+  "about": "Who gives up a pending result when a runtime holds 1000 and another call goes pending. The core and both SDKs are tested with these rows. The groups of `calls` are made one after the other: `n` calls by actor `by`, or, with `callers`, one group by each of the actors by-0, by-1 and so on. All calls of a group are made before any of them ends; those that `end` have ended, in the order they were made, before the next group starts, and the others run on. `lost` says which results are gone afterwards, by actor: from the first number up to, not including, the second, counting the calls of that actor from 0. Every other result can be collected.",
+  "rows": [
+    {
+      "says": "a caller with one result keeps it, however many another starts",
+      "calls": [{"by": "ada", "n": 1, "end": true}, {"by": "eve", "n": 1200}],
+      "lost": {"eve": [0, 201]}
+    },
+    {
+      "says": "a caller who holds a full share keeps it, and who wants more than one pays for it",
+      "calls": [{"by": "ada", "n": 500, "end": true}, {"by": "eve", "n": 501}],
+      "lost": {"eve": [0, 1]}
+    },
+    {
+      "says": "a caller beyond the share gives way to one within it",
+      "calls": [{"by": "ada", "n": 900, "end": true}, {"by": "eve", "n": 300}],
+      "lost": {"ada": [0, 200]}
+    },
+    {
+      "says": "down to the share and no further",
+      "calls": [{"by": "ada", "n": 900, "end": true}, {"by": "eve", "n": 700}],
+      "lost": {"ada": [0, 400], "eve": [0, 200]}
+    },
+    {
+      "says": "of one caller's results, one that ended goes before one that still runs",
+      "calls": [{"by": "ada", "n": 1}, {"by": "ada", "n": 1, "end": true}, {"by": "ada", "n": 999}],
+      "lost": {"ada": [1, 2]}
+    },
+    {
+      "says": "a thousand callers with one result each: a second call costs its own caller the first",
+      "calls": [{"by": "guest", "callers": 1000, "n": 1, "end": true}, {"by": "guest-5", "n": 1}],
+      "lost": {"guest-5": [0, 1]}
+    },
+    {
+      "says": "a thousand callers with one result each and one caller more: there is no share left, and the oldest goes",
+      "calls": [{"by": "guest", "callers": 1000, "n": 1, "end": true}, {"by": "ada", "n": 1}],
+      "lost": {"guest-0": [0, 1]}
+    }
+  ]
+}

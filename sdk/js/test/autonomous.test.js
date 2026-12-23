@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { createServer, request as httpRequest } from 'node:http'
 import { createAutonomous, refuse, validator } from '../autonomous.js'
 import { createKit } from '../conformance/kit.js'
@@ -483,20 +484,43 @@ test('a body already set to text is read as it is', async () => {
   server.close()
 })
 
-test('a full store takes from the caller who holds the most, and never what another waits for', async () => {
-  const app = createAutonomous({ name: 'x', pendingAfterMs: 0 })
-    .tool('t', { description: 'd', readOnly: true }, () => sleep(20).then(() => 'done'))
-  const start = (actor) => app.answer({ op: 'call', tool: 't', actor })
-  const { pending: hers } = await start('ada')
-  const theirs = await Promise.all(Array.from({ length: 1005 }, () => start('eve')))
-  await sleep(60)
-  assert.deepEqual(await app.answer({ op: 'poll', id: hers, actor: 'ada' }), { ok: 'done' })
-  const last = await app.answer({ op: 'poll', id: theirs.at(-1).pending, actor: 'eve' })
-  assert.deepEqual(last, { ok: 'done' })
-  const first = await app.answer({ op: 'poll', id: theirs[0].pending, actor: 'eve' })
-  assert.equal(first.error.type, 'unknown-pending')
-  assert.match(first.error.message, /dropped for newer ones of the same caller/)
-})
+const ROOM = JSON.parse(readFileSync(new URL('../../../test/golden/domain/pending-room.json', import.meta.url), 'utf8'))
+const byEach = ({ by, callers }) => (callers ? Array.from({ length: callers }, (_, i) => `${by}-${i}`) : [by])
+
+/** The ids of the calls of one row, by actor, in the order they were made. */
+async function startCalls(app, calls, finish) {
+  const ids = {}
+  for (const group of calls) {
+    const actors = byEach(group).flatMap((actor) => Array(group.n).fill(actor))
+    const tool = group.end ? 'ends' : 'runs'
+    const answers = await Promise.all(actors.map((actor) => app.answer({ op: 'call', tool, actor })))
+    answers.forEach(({ pending }, i) => { (ids[actors[i]] ??= []).push(pending) })
+    finish.splice(0).forEach((f) => f())
+    await sleep(1)
+  }
+  return ids
+}
+
+for (const { says, calls, lost } of ROOM.rows) {
+  test(`a full store: ${says}`, async () => {
+    const finish = []
+    const app = createAutonomous({ name: 'x', pendingAfterMs: 0 })
+      .tool('ends', { description: 'd', readOnly: true }, () => new Promise((resolve) => { finish.push(resolve) }))
+      .tool('runs', { description: 'd', readOnly: true }, () => new Promise(() => {}))
+    const gone = {}
+    for (const [actor, ids] of Object.entries(await startCalls(app, calls, finish))) {
+      for (const [i, id] of ids.entries()) {
+        const { error } = await app.answer({ op: 'poll', id, actor })
+        if (error) {
+          assert.match(error.message, /dropped to make room/);
+          (gone[actor] ??= []).push(i)
+        }
+      }
+    }
+    assert.deepEqual(gone, Object.fromEntries(Object.entries(lost)
+      .map(([actor, [from, to]]) => [actor, Array.from({ length: to - from }, (_, i) => from + i)])))
+  })
+}
 
 test('a frame is measured in the bytes the socket counts', async () => {
   const sent = []

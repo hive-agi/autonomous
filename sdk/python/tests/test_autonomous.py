@@ -370,27 +370,47 @@ class AnswerTest(unittest.TestCase):
             deep = [deep]
         self.assertEqual(Autonomous("x").answer({"op": deep})["error"]["type"], "unknown-op")
 
-    def test_a_full_store_takes_from_the_caller_who_holds_the_most(self):
-        app = Autonomous("x", pending_after_ms=0)
+    def test_a_full_store_makes_room_by_the_table_all_runtimes_share(self):
+        table = Path(__file__).resolve().parents[3] / "test/golden/domain/pending-room.json"
+        for row in json.loads(table.read_text("utf-8"))["rows"]:
+            with self.subTest(row["says"]):
+                lost = {actor: list(range(*span)) for actor, span in row["lost"].items()}
+                self.assertEqual(asyncio.run(self.lost_of(row["calls"])), lost)
+
+    async def lost_of(self, groups):
+        """Which results are gone after the calls of `groups`, by actor."""
+        app, over = Autonomous("x", pending_after_ms=0), []
 
         @app.tool(read_only=True)
-        async def slow():
+        async def ends():
             "d"
-            await asyncio.sleep(0.02)
-            return "done"
+            await over[-1].wait()
 
-        async def scenario():
-            async def ask(actor, **request):
-                return await app.answer_async({**request, "actor": actor})
-            hers = (await ask("ada", op="call", tool="slow"))["pending"]
-            theirs = [(await ask("eve", op="call", tool="slow"))["pending"] for _ in range(autonomous.MAX_PENDING + 5)]
-            await asyncio.sleep(0.1)
-            self.assertEqual(await ask("ada", op="poll", id=hers), {"ok": "done"})
-            self.assertEqual(await ask("eve", op="poll", id=theirs[-1]), {"ok": "done"})
-            gone = await ask("eve", op="poll", id=theirs[0])
-            self.assertEqual(gone["error"]["type"], "unknown-pending")
-            self.assertIn("dropped for newer ones of the same caller", gone["error"]["message"])
-        asyncio.run(scenario())
+        @app.tool(read_only=True)
+        async def runs():
+            "d"
+            await asyncio.Event().wait()
+
+        async def ask(actor, **request):
+            return await app.answer_async({**request, "actor": actor})
+        ids: dict = {}
+        for group in groups:
+            over.append(asyncio.Event())
+            by = group["by"]
+            for actor in [f"{by}-{i}" for i in range(group["callers"])] if "callers" in group else [by]:
+                for _ in range(group["n"]):
+                    answer = await ask(actor, op="call", tool="ends" if "end" in group else "runs")
+                    ids.setdefault(actor, []).append(answer["pending"])
+            over[-1].set()
+            await asyncio.sleep(0.01)
+        gone: dict = {}
+        for actor, theirs in ids.items():
+            for i, id in enumerate(theirs):
+                answer = await ask(actor, op="poll", id=id)
+                if "error" in answer:
+                    self.assertIn("dropped to make room", answer["error"]["message"])
+                    gone.setdefault(actor, []).append(i)
+        return gone
 
     def test_scopes_that_are_not_a_list_of_names_are_never_a_grant(self):
         app = create_kit()

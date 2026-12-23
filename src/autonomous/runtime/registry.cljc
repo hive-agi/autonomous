@@ -23,7 +23,8 @@
   (* 10 60 1000))
 
 (def max-pending
-  "Most pending results kept at once; past it the oldest is dropped."
+  "Most pending results kept at once; who gives one up past it is
+   pending/with-room's to say."
   1000)
 
 (def trace-default-cap
@@ -364,7 +365,7 @@
                                (-> st
                                    (assoc :next-id n)
                                    (update :pending #(-> (pending/expire % now pending-ttl-ms)
-                                                         (pending/bounded (dec max-pending))))
+                                                         (pending/with-room owner max-pending)))
                                    (assoc-in [:pending (str "p" n)] (pending/entry owner now))))))]
      (str "p" (:next-id st)))))
 
