@@ -28,39 +28,31 @@
   "The autonomous.spi/derive-surface source kind of a descriptor image."
   :protobuf/descriptor-set)
 
+;; -----------------------------------------------------------------------------
+;; Which methods are opted in
+
 (defn- expose-cfg
-  "The :expose option as {method-name cfg}, or a refusal when it is neither
-   a map nor a collection of method names."
-  [opts]
-  (let [e (:expose opts)]
-    (cond
-      (nil? e)  (answer/ok {})
-      (map? e)  (answer/ok e)
-      (coll? e) (answer/ok (into (array-map) (map (fn [n] [n {}])) e))
-      :else (answer/refusal :protobuf/bad-expose
-                           "opts :expose must be a map of method name to options, or a collection of method names"))))
-
-(defn- exposed-option?
-  "True when the method's autonomous.v1.tool option says expose true."
-  [method-entry]
-  (true? (get-in method-entry [:options "expose"])))
-
-(defn- streaming?
-  "True when the method is client-streaming or server-streaming."
-  [method-entry]
-  (let [m (:descriptor method-entry)]
-    (or (true? (get m "clientStreaming")) (true? (get m "serverStreaming")))))
+  "L1 Promote: Ok of the :expose option as {method-name cfg}, or a refusal
+   when it is neither a map nor a collection of method names."
+  [{:keys [expose]}]
+  (cond
+    (nil? expose)  (answer/ok {})
+    (map? expose)  (answer/ok expose)
+    (coll? expose) (answer/ok (into (array-map) (map (fn [n] [n {}])) expose))
+    :else (answer/refusal :protobuf/bad-expose
+                          "opts :expose must be a map of method name to options, or a collection of method names")))
 
 (defn- unknown-methods
-  "Refusal naming the :expose entries the image does not declare."
+  "L1 Promote: the refusal naming the :expose entries the image does not
+   declare."
   [unknown known]
   (answer/refusal :protobuf/unknown-method
                   (str "the image declares no method " (str/join ", " unknown))
                   {:unknown (vec unknown) :known known}))
 
 (defn- checked-expose
-  "Ok of the expose map when every name it lists exists in `index`, else a
-   refusal naming the unknown ones."
+  "L1 Promote: Ok of the expose map when every name it lists exists in
+   `index`, else a refusal naming the unknown ones."
   [index expose]
   (let [known   (mapv :name (:methods index))
         unknown (remove (set known) (keys expose))]
@@ -68,176 +60,240 @@
       (unknown-methods unknown known)
       (answer/ok expose))))
 
-(defn- select-methods
-  "The method entries opted in, in image order: the option's expose, plus
-   every name :expose lists, each with its cfg."
-  [index expose]
-  (into []
-        (keep (fn [m]
-                (let [listed (contains? expose (:name m))
-                      option (exposed-option? m)]
-                  (when (or listed option)
-                    [m (get expose (:name m) {})]))))
-        (:methods index)))
+(defn- option
+  "L1 Promote: what the autonomous.v1.tool option of `method` says of `k`."
+  [method k]
+  (get-in method [:options k]))
 
-(defn- streaming-refusal
-  "Refusal for a streaming method that was asked for: refused by name, with
-   the streaming direction as a keyword."
-  [[m _]]
-  (let [how (cond (true? (get-in m [:descriptor "clientStreaming"])) :client-streaming
-                  (true? (get-in m [:descriptor "serverStreaming"])) :server-streaming
-                  :else :streaming)]
+(defn- opted-in?
+  "L1 Promote: true when :expose lists `method` or its option exposes it."
+  [expose method]
+  (or (contains? expose (:name method)) (true? (option method "expose"))))
+
+(defn- select-methods
+  "L1 Promote: Ok of the opted in [method cfg] pairs, in image order, or a
+   refusal when there is none."
+  [index expose]
+  (let [methods (filter #(opted-in? expose %) (:methods index))]
+    (if (empty? methods)
+      (answer/refusal :protobuf/nothing-exposed
+                      "no method is exposed; set the tool option's expose or name one in opts :expose")
+      (answer/ok (mapv (juxt identity #(get expose (:name %) {})) methods)))))
+
+;; -----------------------------------------------------------------------------
+;; What a method must have to be a tool, each Ok or a refusal
+
+(defn- streaming
+  "L1 Promote: the direction `method` streams in, nil for a unary method."
+  [{:keys [descriptor]}]
+  (cond (true? (get descriptor "clientStreaming")) :client-streaming
+        (true? (get descriptor "serverStreaming")) :server-streaming))
+
+(defn- unary
+  "L1 Promote: Ok of `method`, or its refusal by name when it streams."
+  [method]
+  (if-let [direction (streaming method)]
     (answer/refusal :protobuf/streaming-method
-                    (str "method " (:name m) " is " (str/replace (name how) "_" "-")
+                    (str "method " (:name method) " is " (name direction)
                          "; only unary methods can be tools")
-                    {:method (:name m) :streaming how})))
+                    {:method (:name method) :streaming direction})
+    (answer/ok method)))
+
+(defn- bad-name
+  "L1 Promote: the refusal of `chosen` as the tool name of `method`."
+  [method chosen]
+  (answer/refusal :protobuf/bad-name
+                  (str "method " (:name method) " names its tool " (pr-str chosen)
+                       ", which is not a valid tool name (1..64 of [A-Za-z0-9_-])")
+                  {:method (:name method) :name chosen}))
+
+(defn- tool-name
+  "L1 Promote: Ok of the MCP tool name: the option's name, else cfg's, else
+   the full method name sanitized. A chosen name that is not valid is
+   refused."
+  [method cfg]
+  (let [chosen (or (not-empty (str (option method "name"))) (:name cfg))]
+    (cond
+      (not chosen)                     (answer/ok (naming/tool-name (:name method)))
+      (naming/valid-tool-name? chosen) (answer/ok chosen)
+      :else                            (bad-name method chosen))))
+
+(defn- unknown-type
+  "L1 Promote: the refusal of a method whose request `type` is not in the
+   image."
+  [method type]
+  (answer/refusal :protobuf/unknown-type
+                  (str "method " (:name method) " takes message " type
+                       ", which the image does not describe")
+                  {:method (:name method) :type type}))
+
+(defn- not-an-object
+  "L1 Promote: the refusal of a method whose request message `entry` is not
+   an object in JSON."
+  [method entry]
+  (answer/refusal :protobuf/request-not-an-object
+                  (str "method " (:name method) " takes " (:name entry)
+                       ", whose JSON form is not an object; a tool takes an object")
+                  {:method (:name method) :type (:name entry)}))
+
+(defn- request-message
+  "L1 Promote: Ok of the entry of the message `method` takes, or a refusal
+   when the image lacks it or its JSON form is no object."
+  [index method]
+  (let [type  (get-in method [:descriptor "inputType"])
+        entry (d/message index (d/strip-dot type))]
+    (cond
+      (nil? entry)                   (unknown-type method type)
+      (schema/object-message? entry) (answer/ok entry)
+      :else                          (not-an-object method entry))))
+
+(defn- no-description
+  "L1 Promote: the refusal of a method nothing describes."
+  [method]
+  (answer/refusal :protobuf/no-description
+                  (str "method " (:name method)
+                       " has no description; set the tool option, opts :description, or a leading comment")
+                  {:method (:name method)}))
+
+(defn- description
+  "L1 Promote: Ok of the tool description: the option's, else cfg's, else
+   the method's leading comment; a refusal when none says anything."
+  [method cfg]
+  (let [candidates [(option method "description") (:description cfg) (:comment method)]
+        said?      #(and (string? %) (not (str/blank? %)))]
+    (if-let [text (first (filter said? candidates))]
+      (answer/ok text)
+      (no-description method))))
+
+;; -----------------------------------------------------------------------------
+;; One method as a tool spec
+
+(defn- read-only?
+  "L1 Promote: whether the tool only reads: the option's word, else cfg's."
+  [method cfg]
+  (let [said (option method "read-only?")]
+    (boolean (if (some? said) said (:read-only? cfg)))))
 
 (defn- scopes-of
-  "Scopes `x` names as a set, nil when it names none."
+  "L1 Promote: the scopes `x` names, one or several, as a set; nil for nil."
   [x]
   (cond (nil? x) nil
         (or (keyword? x) (string? x)) #{(keyword x)}
         :else (set (map keyword x))))
 
 (defn- tool-scopes
-  "Required scopes: the option's scopes when it names any, else cfg's, else
-   [:read] for a read-only method and [:write] otherwise."
-  [method-entry cfg read-only?]
-  (or (let [s (scopes-of (get-in method-entry [:options "scopes"]))]
-        (when (seq s) s))
+  "L1 Promote: required scopes: the option's when it names any, else cfg's,
+   else read for a read-only method and write otherwise."
+  [method cfg]
+  (or (not-empty (scopes-of (option method "scopes")))
       (scopes-of (or (:scopes cfg) (:scope cfg)))
-      (if read-only? #{:read} #{:write})))
-
-(defn- tool-name
-  "The MCP tool name: the option's name, else cfg's name, else the full
-   method name sanitized."
-  [method-entry cfg]
-  (let [raw (or (not-empty (str (get-in method-entry [:options "name"])))
-                (:name cfg)
-                (:name method-entry))]
-    (if (naming/valid-tool-name? raw) raw (naming/tool-name raw))))
-
-(defn- bad-name-refusal
-  "Refusal for an option or cfg name that is not a valid MCP tool name."
-  [method-entry cfg]
-  (let [raw (or (not-empty (str (get-in method-entry [:options "name"])))
-                (:name cfg))]
-    (when (and raw (not (naming/valid-tool-name? raw)))
-      (answer/refusal :protobuf/bad-name
-                      (str "method " (:name method-entry) " names its tool " (pr-str raw)
-                           ", which is not a valid tool name (1..64 of [A-Za-z0-9_-])")
-                      {:method (:name method-entry) :name raw}))))
-
-(defn- no-description
-  "Refusal for a method with no description from option, opts or comment."
-  [method-entry]
-  (answer/refusal :protobuf/no-description
-                  (str "method " (:name method-entry)
-                       " has no description; set the tool option, opts :description, or a leading comment")
-                  {:method (:name method-entry)}))
-
-(defn- description
-  "The tool description: the option's description, else cfg's, else the
-   method's leading comment; nil when none says anything."
-  [method-entry cfg]
-  (some (fn [x] (when (and (string? x) (not (str/blank? x))) x))
-        [(get-in method-entry [:options "description"])
-         (:description cfg)
-         (:comment method-entry)]))
+      (if (read-only? method cfg) #{:read} #{:write})))
 
 (defn- title
-  "The human-facing title: the option's, else cfg's, else nil."
-  [method-entry cfg]
-  (or (not-empty (get-in method-entry [:options "title"])) (:title cfg)))
+  "L1 Promote: the human-facing title: the option's, else cfg's, else nil."
+  [method cfg]
+  (or (not-empty (option method "title")) (:title cfg)))
 
-(defn- method-info
-  "What the codec and the journal keep of the method."
-  [method-entry]
-  {:name (:name method-entry)
-   :service (:service method-entry)
-   :method (:method method-entry)
-   :input-type (d/strip-dot (get-in method-entry [:descriptor "inputType"]))
-   :output-type (d/strip-dot (get-in method-entry [:descriptor "outputType"]))})
+(def ^:private hints
+  "Tool option flag -> the MCP annotation it sets."
+  {"destructive?" :destructiveHint
+   "idempotent?"  :idempotentHint})
 
 (defn- annotations-of
-  "MCP annotations from the option's optional flags, nil when none is set."
-  [method-entry]
-  (let [opts (:options method-entry)
-        a    (cond-> {}
-               (some? (get opts "destructive?")) (assoc :destructiveHint (get opts "destructive?"))
-               (some? (get opts "idempotent?"))  (assoc :idempotentHint (get opts "idempotent?")))]
-    (not-empty a)))
+  "L1 Promote: MCP annotations from the option's flags, nil when none is
+   set."
+  [method]
+  (not-empty (into {} (for [[flag hint] hints
+                            :let  [said (option method flag)]
+                            :when (some? said)]
+                        [hint said]))))
+
+(defn- method-info
+  "L1 Promote: what the codec and the journal keep of the method."
+  [{:keys [descriptor] :as method}]
+  (assoc (select-keys method [:name :service :method])
+         :input-type  (d/strip-dot (get descriptor "inputType"))
+         :output-type (d/strip-dot (get descriptor "outputType"))))
+
+(defn- tool-id
+  "L1 Promote: the tool id of `tool-name`, in the namespace `prefix` when
+   there is one."
+  [prefix tool-name]
+  (keyword (some-> prefix name) tool-name))
+
+(defn- author-facts
+  "L1 Promote: what the author says of `method` in its option or in `cfg`."
+  [method cfg]
+  (let [title       (title method cfg)
+        annotations (annotations-of method)]
+    (cond-> {:read-only? (read-only? method cfg)
+             :scopes     (tool-scopes method cfg)}
+      title       (assoc :title title)
+      annotations (assoc :annotations annotations))))
 
 (defn- tool-spec
-  "Ok of the tool spec of method entry `method-entry` with opts `cfg`."
-  [index method-entry cfg opts]
-  (let [orig  (:name method-entry)
-        entry (d/message index (d/strip-dot (get-in method-entry [:descriptor "inputType"])))
-        read-only? (boolean
-                    (let [v (get-in method-entry [:options "read-only?"])]
-                      (if (some? v) v (:read-only? cfg))))
-        tname (tool-name method-entry cfg)
-        desc  (description method-entry cfg)
-        id    (keyword (some-> (:prefix opts) name) tname)]
-    (cond
-      (streaming? method-entry) (streaming-refusal [method-entry cfg])
-      (bad-name-refusal method-entry cfg) (bad-name-refusal method-entry cfg)
-      (nil? entry)
-      (answer/refusal :protobuf/unknown-type
-                      (str "method " orig " takes message "
-                           (get-in method-entry [:descriptor "inputType"])
-                           ", which the image does not describe")
-                      {:method orig :type (get-in method-entry [:descriptor "inputType"])})
-      (not (schema/object-message? entry))
-      (answer/refusal :protobuf/request-not-an-object
-                      (str "method " orig " takes " (:name entry)
-                           ", whose JSON form is not an object; a tool takes an object")
-                      {:method orig :type (:name entry)})
-      (nil? desc) (no-description method-entry)
-      :else
-      (answer/ok
-       [id
-        (let [{:keys [input json-schema]} (schema/message-schema index entry)]
-          (cond-> {:description desc
-                   :kind kind
-                   :name tname
-                   :input input
-                   :json-schema json-schema
-                   :read-only? read-only?
-                   :scopes (tool-scopes method-entry cfg read-only?)
-                   :protobuf/method (method-info method-entry)
-                   :protobuf/client (select-keys opts [:base-url :http :principal :handlers])}
-            (title method-entry cfg)      (assoc :title (title method-entry cfg))
-            (annotations-of method-entry) (assoc :annotations (annotations-of method-entry))))]))))
+  "L1 Promote: the tool spec of `method` from its `checked` parts, its cfg,
+   and `opts`, which say how to call it."
+  [index opts method cfg {:keys [tool-name request description]}]
+  (merge {:kind            kind
+          :name            tool-name
+          :description     description
+          :protobuf/method (method-info method)
+          :protobuf/client (select-keys opts [:base-url :http :principal :handlers])}
+         (author-facts method cfg)
+         (schema/message-schema index request)))
+
+(defn- checked-parts
+  "L2 Pipeline: Ok of what a tool must have, read from `method` and its
+   `cfg`, or the first refusal."
+  [index method cfg]
+  (answer/let-answer [_unary      (unary method)
+                      tool-name   (tool-name method cfg)
+                      request     (request-message index method)
+                      description (description method cfg)]
+    (answer/ok {:tool-name tool-name :request request :description description})))
+
+;; -----------------------------------------------------------------------------
+;; The exposure as a whole
+
+(defn- append-tool
+  "L2 Pipeline: one fold step: Ok of `specs` with the [id spec] of one
+   selected method."
+  [index opts specs [method cfg]]
+  (answer/let-answer [parts (checked-parts index method cfg)]
+    (answer/ok (conj specs [(tool-id (:prefix opts) (:tool-name parts))
+                            (tool-spec index opts method cfg parts)]))))
 
 (defn- duplicate-names
-  "The tool names two derived specs share, in first-seen order."
+  "L1 Promote: the tool names more than one of `specs` has."
   [specs]
   (->> (frequencies (map (comp :name second) specs))
        (keep (fn [[n c]] (when (> c 1) n)))
        vec))
 
+(defn- methods-named
+  "L1 Promote: the methods of those `specs` whose tool name is in `names`."
+  [specs names]
+  (->> (map second specs)
+       (filter #(contains? (set names) (:name %)))
+       (mapv #(get-in % [:protobuf/method :name]))))
+
 (defn- distinct-names
-  "Ok of `specs` when every tool name is its own, else a refusal naming the
-   shared names and the methods that share them."
+  "L1 Promote: Ok of `specs` when every tool name is its own, else a refusal
+   naming the shared names and the methods that share them."
   [specs]
-  (let [dups (duplicate-names specs)]
-    (if (empty? dups)
-      (answer/ok specs)
-      (answer/refusal :protobuf/name-clash
-                      (str "more than one method derives the tool name " (str/join ", " dups)
-                           " (a method's own name is cut at 64 characters); set the name of the"
-                           " tool option or of opts :expose")
-                      {:names dups
-                       :methods (into []
-                                      (comp (map second)
-                                            (filter #(contains? (set dups) (:name %)))
-                                            (map #(get-in % [:protobuf/method :name])))
-                                      specs)}))))
+  (if-let [names (not-empty (duplicate-names specs))]
+    (answer/refusal :protobuf/name-clash
+                    (str "more than one method derives the tool name " (str/join ", " names)
+                         " (a method's own name is cut at 64 characters); set the name of the"
+                         " tool option or of opts :expose")
+                    {:names names :methods (methods-named specs names)})
+    (answer/ok specs)))
 
 (defn index-of
-  "Ok of the descriptor index of `image`: a FileDescriptorSet as JSON data, or
-   an index already made from one. Anything else is :protobuf/not-an-image."
+  "L3 Collect: Ok of the descriptor index of `image`: a FileDescriptorSet as
+   JSON data, or an index already made from one. Anything else is
+   :protobuf/not-an-image."
   [image]
   (cond
     (d/file? image) (answer/ok (d/index image))
@@ -262,22 +318,14 @@
      :app         {:name :description :version} of the surface
 
    Answers {:ok [[id spec] ...]} in image order, or a refusal:
-   :protobuf/not-an-image, :protobuf/nothing-exposed,
+   :protobuf/not-an-image, :protobuf/bad-expose, :protobuf/nothing-exposed,
    :protobuf/unknown-method, :protobuf/streaming-method,
    :protobuf/unknown-type, :protobuf/request-not-an-object,
    :protobuf/no-description, :protobuf/bad-name, :protobuf/name-clash."
   [image opts]
-  (answer/let-answer [index  (index-of image)
-                      expose (expose-cfg opts)
-                      expose (checked-expose index expose)]
-    (let [selected (select-methods index expose)]
-      (if (empty? selected)
-        (answer/refusal :protobuf/nothing-exposed
-                        "no method is exposed; set the tool option's expose or name one in opts :expose")
-        (answer/bind
-         (answer/reduce-answer
-          (fn [specs [m cfg]]
-            (answer/bind (tool-spec index m cfg opts)
-                         #(answer/ok (conj specs %))))
-          [] selected)
-         distinct-names)))))
+  (answer/let-answer [index    (index-of image)
+                      expose   (expose-cfg opts)
+                      expose   (checked-expose index expose)
+                      selected (select-methods index expose)
+                      specs    (answer/reduce-answer (partial append-tool index opts) [] selected)]
+    (distinct-names specs)))
