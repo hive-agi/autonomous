@@ -46,7 +46,9 @@ service WidgetsService {
 | Step | Namespace | Pure? |
 |------|-----------|-------|
 | Read a FileDescriptorSet as JSON data into an index | `autonomous.protobuf.descriptor` | yes |
-| Convert a message descriptor to JSON Schema and malli | `autonomous.protobuf.schema` | yes |
+| Say each scalar and well-known type in JSON Schema and malli | `autonomous.protobuf.leaf` | yes |
+| Read a message descriptor once, into Shapes | `autonomous.protobuf.shape` | yes |
+| Turn the Shapes into JSON Schema and malli | `autonomous.protobuf.schema` | yes |
 | Turn the methods you opt into into tool specs | `autonomous.protobuf.derive` | yes |
 | encode args, call the handler or Connect over HTTP, decode the Answer | `autonomous.protobuf.invoke` | HTTP only |
 | Facade: `derive-tools`, `surface`, `install!`, `register!` | `autonomous.protobuf` | yes |
@@ -75,12 +77,21 @@ service WidgetsService {
   `properties` by `jsonName`, `additionalProperties false`) and as the malli
   form that validates the same arguments. No property is required: proto3 has
   no required field and an absent scalar reads as its default.
-  - Scalars follow proto3 JSON: 64-bit ints accept an integer or a decimal
-    string, which reaches the service as the text it is; 32-bit and unsigned
-    ints say their range; `bytes` is a base64 string, enums are their value
-    names. An arm of a `oneof` is set or absent, never null.
+  - Scalars follow proto3 JSON. `bytes` is a base64 string, enums are their
+    value names. An arm of a `oneof` is set or absent, never null.
+  - Integers say their range in the schema. An `int64` is a number from
+    -9223372036854775808 to 9223372036854775807. A `uint64` is a number from 0
+    to 18446744073709551615. Both may also be sent as decimal text, such as
+    `"12"`, which reaches the service unchanged. The spelling of the text is
+    checked, its size is not.
+  - `float` and `double` take a number, or one of the texts `"NaN"`,
+    `"Infinity"` and `"-Infinity"`.
   - Nested messages, `repeated` fields and `map` fields are supported; a
     `oneof` admits at most one arm; `proto3 optional` is optional.
+  - A `map` key is spelled as its key type. An integer key is digits, with a
+    leading `-` allowed when the type is signed. A `bool` key is `true` or
+    `false`. The schema shows the rule as `propertyNames`. A `string` key is
+    any text.
   - Well-known types keep their JSON form: `Timestamp` and `Duration` strings,
     `Struct`/`Value`/`ListValue` any JSON value, the wrappers their scalar,
     `Empty`, `FieldMask`, `Any` with its `@type`.
