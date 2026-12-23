@@ -220,6 +220,15 @@
   (is (= {:ok {:text "x"}} (call "app_t_echo" {:text "x"})))
   (is (= :unknown-tool (get-in (call "t_echo" {:text "x"}) [:error :type]))))
 
+(deftest what-was-registered-can-be-read-without-the-decorators
+  (let [registered (registry/registered-value)]
+    (is (= registered (registry/surface-value)) "nothing decorates yet")
+    (a/decorate! (decorator/prefix-names "app_"))
+    (is (= registered (registry/registered-value)))
+    (is (= #{"t_echo" "t_account" "t_later"} (set (keys (:tools registered)))))
+    (is (= #{"app_t_echo" "app_t_account" "app_t_later"}
+           (set (keys (:tools (registry/surface-value))))))))
+
 (deftest a-decorator-that-breaks-the-surface-is-refused
   (let [before (registry/surface-value)]
     (is (thrown? clojure.lang.ExceptionInfo (a/decorate! #(dissoc % :tools))))

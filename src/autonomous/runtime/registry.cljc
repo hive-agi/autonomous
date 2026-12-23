@@ -166,6 +166,13 @@
   []
   (-surface (or *state* default-runtime)))
 
+(defn registered-value
+  "L2 read: the Surface value as it was registered, before the runtime's
+   decorators: what an integration compares its own registrations with, and
+   what it puts back when it must undo one. Agents see `surface-value`."
+  []
+  (:base @(state-ref)))
+
 (defn- unwrap!
   "The value of an Ok answer; a refusal becomes an ex-info carrying it."
   [a]
