@@ -27,7 +27,7 @@
   "endpoint")
 
 (defn http-request
-  "Promote: the HTTP request that carries `request` to `target`, with
+  "L1 Promote: the HTTP request that carries `request` to `target`, with
    identity headers `auth`."
   [target auth request]
   {:method     :post
@@ -39,25 +39,30 @@
    :timeout-ms (:timeout-ms target http/default-timeout-ms)})
 
 (defn- body-answer
-  "Collect: the Answer to `op` in reply body `text`, or a
+  "L1 Promote: the Answer to `op` in reply body `text`, or a
    :channel/bad-answer refusal."
   [op text]
   (message/read-answer op (:ok (json/read-one (str text)))))
 
+(defn- refusal-of-app?
+  "L0 Promote: true when `a` is a refusal the app wrote, not the bridge's
+   for a body that holds no Answer."
+  [a]
+  (and (answer/refused? a) (not= :channel/bad-answer (get-in a [:error :type]))))
+
 (defn answer-of
-  "Promote: the Answer to `op` that HTTP reply {:status :body} carries. A
+  "L2 Promote: the Answer to `op` that HTTP reply {:status :body} carries. A
    status outside 2xx is never an Ok: it is the refusal in the body, or a
    :channel/http-status refusal when the body holds none."
   [op {:keys [status body]}]
   (let [a (body-answer op body)]
-    (cond
-      (<= 200 status 299) a
-      (and (answer/refused? a) (not= :channel/bad-answer (get-in a [:error :type]))) a
-      :else (answer/refusal :channel/http-status (str "the app answered HTTP " status)
-                            {:status status}))))
+    (if (or (<= 200 status 299) (refusal-of-app? a))
+      a
+      (answer/refusal :channel/http-status (str "the app answered HTTP " status)
+                      {:status status}))))
 
 (defn- send!
-  "Boundary: the Answer of `request` from `target`. Never throws."
+  "L3 Boundary: the Answer of `request` from `target`. Never throws."
   [target client credentials request]
   (answer/let-answer [auth  (http/identity target credentials request)
                       reply (port/-request! client (http-request target auth request))]

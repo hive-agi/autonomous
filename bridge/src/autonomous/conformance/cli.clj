@@ -31,7 +31,7 @@
 (def ^:private own-flags {"--level" :level "--wait-ms" :wait-ms})
 
 (defn split-args
-  "Promote: [own target-args]: the options of this command as a map, and
+  "L0 Promote: [own target-args]: the options of this command as a map, and
    the arguments that describe the target."
   [args]
   (loop [[a & more :as args] args own {} rest-args []]
@@ -40,24 +40,30 @@
       (own-flags a)  (recur (rest more) (assoc own (own-flags a) (first more)) rest-args)
       :else          (recur more own (conj rest-args a)))))
 
-(defn- err [& xs] (binding [*out* *err*] (apply println xs)))
+(defn- err
+  "L0 Boundary: print `xs` where they do not mix with the report."
+  [& xs]
+  (binding [*out* *err*] (apply println xs)))
+
+(defn- minted-token!
+  "L1 Boundary: a new runtime token, announced."
+  []
+  (let [token ((requiring-resolve 'autonomous.bridge.auth/mint))]
+    (err "runtime token:" token)
+    token))
 
 (defn- runtime-token
-  "Ok of the runtime token the app under test presents: the value of the
-   variable `token-env` names, else a minted one, announced."
+  "L2 Collect: Ok of the runtime token the app under test presents: the value
+   of the variable `token-env` names, or a minted one when it names none."
   [token-env]
-  (if token-env
-    (let [t (System/getenv token-env)]
-      (if (str/blank? t)
-        (answer/refusal :config/token-unset (str token-env " is unset or empty"))
-        (answer/ok t)))
-    (let [t ((requiring-resolve 'autonomous.bridge.auth/mint))]
-      (err "runtime token:" t)
-      (answer/ok t))))
+  (let [token (if token-env (System/getenv token-env) (minted-token!))]
+    (if (str/blank? token)
+      (answer/refusal :config/token-unset (str token-env " is unset or empty"))
+      (answer/ok token))))
 
 (defn- wait-for-runtime
-  "Ok true once a runtime is in the directory of channel `ch`, or a refusal
-   after `wait-ms`."
+  "L2 Collect: Ok true once a runtime is in the directory of channel `ch`, or
+   a refusal after `wait-ms`."
   [ch wait-ms]
   (let [deadline (+ (registry/now-ms) wait-ms)]
     (loop []
@@ -66,43 +72,65 @@
         (< (registry/now-ms) deadline)  (do (Thread/sleep 50) (recur))
         :else (answer/refusal :channel/no-runtime (str "no runtime dialed in within " wait-ms " ms"))))))
 
-(defn- listen
-  "Ok of the channel to the runtime that dials the listener of `cfg`."
-  [cfg token-env wait-ms]
-  (answer/let-answer
-   [token (runtime-token token-env)
-    entry (answer/ok ((requiring-resolve 'autonomous.bridge.auth/token-entry)
-                      token (get-in cfg [:target :target/id]) [:runtime]))
-    ch    (answer/ok (channel/make (:target cfg)))
-    h     ((requiring-resolve 'autonomous.ws.server/start!) (assoc (:ws cfg) :tokens [entry]))]
-   (err (str "waiting for a runtime on ws://" (get-in cfg [:ws :bind] "127.0.0.1") ":" (:port h) "/autonomous/ws"))
-   (answer/let-answer [_ (wait-for-runtime ch wait-ms)]
-     (answer/ok ch))))
+(defn- listener!
+  "L2 Boundary: Ok of a listener as `cfg` has it, which admits the runtime that
+   presents `token`; where it listens is announced."
+  [cfg token]
+  (let [entry ((requiring-resolve 'autonomous.bridge.auth/token-entry)
+               token (get-in cfg [:target :target/id]) [:runtime])]
+    (answer/let-answer [h ((requiring-resolve 'autonomous.ws.server/start!) (assoc (:ws cfg) :tokens [entry]))]
+      (err (str "waiting for a runtime on ws://" (get-in cfg [:ws :bind] "127.0.0.1") ":" (:port h) "/autonomous/ws"))
+      (answer/ok h))))
+
+(defn- dialed
+  "L3 Pipeline: Ok of the channel to the runtime that dials the listener of
+   `cfg` within `wait-ms`."
+  [cfg wait-ms]
+  (let [ch (channel/make (:target cfg))]
+    (answer/let-answer [token (runtime-token (:token-env cfg))
+                        _     (listener! cfg token)
+                        _     (wait-for-runtime ch wait-ms)]
+      (answer/ok ch))))
+
+(defn- parsed
+  "L1 Promote: Ok of the options `args` name, or the refusal of the first
+   mistake in them."
+  [args]
+  (let [{:keys [opts errors]} (config/parse-args args)]
+    (if (seq errors)
+      (answer/refusal :usage (first errors))
+      (answer/ok opts))))
+
+(defn- promoted
+  "L1 Collect: Ok of the validated configuration `opts` ask for. For --ws
+   :token-env names the runtime's token, not a remote's, so it is no part of
+   the target."
+  [{:keys [ws dir] :as opts}]
+  (let [{:keys [ok error]} (config/promote {} {} (cond-> opts ws (dissoc :token-env))
+                                           (some-> dir config/read-app-dir))]
+    (if error
+      (answer/refusal :usage (str (:message error) " " (pr-str (:problems error))))
+      (answer/ok ok))))
 
 (defn- configured
-  "Ok of the validated configuration of the target `args` describe."
+  "L2 Pipeline: Ok of the validated configuration of the target `args`
+   describe."
   [args]
-  (let [{:keys [opts errors]} (config/parse-args args)
-        ;; for --ws the option names the runtime's token, not a remote's
-        promoted (when (empty? errors)
-                   (config/promote {} {} (cond-> opts (:ws opts) (dissoc :token-env))
-                                   (when (:dir opts) (config/read-app-dir (:dir opts)))))]
-    (cond
-      (seq errors)      (answer/refusal :usage (first errors))
-      (:error promoted) (answer/refusal :usage (str (:message (:error promoted)) " "
-                                                    (pr-str (:problems (:error promoted)))))
-      :else             (answer/ok (assoc (:ok promoted) :token-env (:token-env opts))))))
+  (answer/let-answer [opts (parsed args)
+                      cfg  (promoted opts)]
+    (answer/ok (assoc cfg :token-env (:token-env opts)))))
 
 (defn- opened
-  "Ok of the channel to the runtime under test, `cfg` its configuration."
+  "L3 Pipeline: Ok of the channel to the runtime under test, `cfg` its
+   configuration."
   [cfg own]
   (if (= :ws (get-in cfg [:target :target/kind]))
-    (listen cfg (:token-env cfg) (or (some-> (:wait-ms own) parse-long) default-wait-ms))
+    (dialed cfg (or (some-> (:wait-ms own) parse-long) default-wait-ms))
     (answer/ok (channel/make (:target cfg)))))
 
 (defn- binding-rows
-  "Ok of the report rows of the transport itself: an app behind a URL must
-   also refuse whoever is not its bridge."
+  "L3 Pipeline: Ok of the report rows of the transport itself: an app behind a
+   URL must also refuse whoever is not its bridge."
   [cfg suite levels]
   (if (and (= :protocol (get-in cfg [:target :target/kind]))
            (or (empty? levels) (contains? levels "http")))
@@ -111,7 +139,7 @@
     (answer/ok [])))
 
 (defn- judged
-  "Ok of the Report on the runtime `args` name."
+  "L4 Pipeline: Ok of the Report on the runtime `args` name."
   [args own]
   (let [suite  (conformance/load-json "conformance.json")
         levels (into #{} (config/split-on (:level own) ","))]
