@@ -113,14 +113,20 @@
   [session response]
   {:response response :session session})
 
+(defn- revision
+  "L0 Promote: the MCP revision `session` negotiated, else the newest: a
+   client may call before it initializes."
+  [session]
+  (or (:protocolVersion session) (first p/supported-versions)))
+
 (defn- call-response
-  "L1 Promote: the step result of a tools/call `answer`: an unknown tool is
-   a protocol error, every other Answer a CallToolResult."
-  ([session id answer] (call-response session id answer (first p/supported-versions)))
-  ([session id answer version]
-   (if (= :unknown-tool (get-in answer [:error :type]))
-     (respond session (p/refusal-error id answer (get-in answer [:error :data])))
-     (reply session id (p/tool-result answer version)))))
+  "L1 Promote: the step result of a tools/call `answer`, in the revision
+   `session` speaks: an unknown tool is a protocol error, every other Answer
+   a CallToolResult."
+  [session id answer]
+  (if (= :unknown-tool (get-in answer [:error :type]))
+    (respond session (p/refusal-error id answer (get-in answer [:error :data])))
+    (reply session id (p/tool-result answer (revision session)))))
 
 (defmethod handle-method "initialize" [srv session {:keys [id params]}]
   (let [protocol (p/negotiate (:protocolVersion params))
@@ -142,17 +148,16 @@
   (reply session id {:resources (mapv p/->mcp-resource (:resources (app-surface srv session)))}))
 
 (defn- read-response
-  "L1 Promote: the step result of a resources/read Answer `a` for `uri`."
-  ([session id uri a] (read-response session id uri a (first p/supported-versions)))
-  ([session id uri a version]
-   (if (answer/ok? a)
-     (reply session id (p/resource-contents uri a version))
-     (respond session (p/refusal-error id a (:error a))))))
+  "L1 Promote: the step result of a resources/read Answer `a` for `uri`, in
+   the revision `session` speaks."
+  [session id uri a]
+  (if (answer/ok? a)
+    (reply session id (p/resource-contents uri a (revision session)))
+    (respond session (p/refusal-error id a (:error a)))))
 
 (defmethod handle-method "resources/read" [srv session {:keys [id params]}]
-  (let [version (or (:protocolVersion session) (first p/supported-versions))]
-    (read-response session id (:uri params)
-                   (fleet/read-resource (:fleet srv) session (:uri params)) version)))
+  (read-response session id (:uri params)
+                 (fleet/read-resource (:fleet srv) session (:uri params))))
 
 (defmethod handle-method :default [_ session msg]
   (respond session (when-not (p/notification? msg)

@@ -34,9 +34,9 @@
 (def ^:private good-responses
   [{:id 1 :result {:protocolVersion "2025-03-26"}}
    {:id 2 :result {:tools [{:name "autonomous_whoami"} {:name "todos_stats"}]}}
-   {:id 3 :result {:structuredContent {:runtimes [{:runtime/id 7}]}}}
-   {:id 4 :result {:structuredContent {:attached 7}}}
-   {:id 5 :result {:structuredContent {:total 0 :done 0}}}])
+   {:id 3 :result {:content [{:type "text" :text "{\"runtimes\":[{\"runtime/id\":7}]}"}]}}
+   {:id 4 :result {:content [{:type "text" :text "{\"attached\":7}"}]}}
+   {:id 5 :result {:content [{:type "text" :text "{\"total\":0,\"done\":0}"}]}}])
 
 (defn- without [id] (vec (remove #(= id (:id %)) good-responses)))
 
@@ -59,6 +59,11 @@
    :mutations [["always fine" (constantly [])]
                ["ignores the runtime" (fn [_ rs] (smoke-problems* 7 rs))]
                ["first problem only" (fn [id rs] (vec (take 1 (smoke-problems* id rs))))]]})
+
+(deftest a-smoke-call-still-running-is-a-problem-not-a-crash
+  (is (= ["todos_stats did not answer through the runtime"]
+         (check/smoke-problems 7 (conj (without 5)
+                                       {:id 5 :result {:content [{:type "text" :text "still running; id=p1"}]}})))))
 
 (deftrifecta call-outcome-trifecta
   autonomous.e2e.scenario/call-outcome

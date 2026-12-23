@@ -67,7 +67,7 @@
     (testing "the admin tool is not listed for a read/write grant"
       (is (some #{"todo_add"} (map :name (get-in tools [:result :tools]))))
       (is (not (some #{"todo_wipe"} (map :name (get-in tools [:result :tools]))))))
-    (is (= {:added "milk" :by "agent-1"} (get-in call [:result :structuredContent])))
+    (is (= {:added "milk" :by "agent-1"} (json/read-json (get-in call [:result :content 0 :text]))))
     (is (true? (get-in wipe [:result :isError])))
     (is (= -32700 (get-in bad [:error :code])))))
 
