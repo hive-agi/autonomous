@@ -109,6 +109,17 @@
 
 (def ^:private uint32 (ranged 0 4294967295))
 
+(defn- double->integer
+  "L1 Promote: the integer that double `x` is, every digit kept, else `x`.
+   malli's own rounding stops at the largest long. A JavaScript number has
+   no other form."
+  [x]
+  #?(:cljs    x
+     :default (cond
+                (not (and (float? x) (< -1e20 x 1e20) (== x (Math/floor x)))) x
+                (< -1e18 x 1e18) (long x)
+                :else            (bigint (BigDecimal. (double x))))))
+
 (defn- wide
   "L1 Promote: the Shape of a 64-bit integer from `low` to `high`: a number,
    or text spelled as `pattern`, which stays the text it is. integer? takes
@@ -119,7 +130,7 @@
         [:or
          (spelled pattern identity)
          [:and
-          ['integer? {:decode/string identity}]
+          ['integer? {:decode/json double->integer :decode/string identity}]
           [:fn {:error/message (str "should be from " low " to " high)}
            #(<= low % high)]]]))
 

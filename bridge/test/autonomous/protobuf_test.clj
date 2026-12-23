@@ -485,6 +485,17 @@
         (is (str/includes? (pr-str (:error (conform v))) (str "from " low " to " high))
             "the refusal says the range")))))
 
+(deftest a-whole-number-read-as-a-double-keeps-its-value
+  (doseq [[type json n] [["TYPE_UINT64" "1e19" 10000000000000000000N]
+                         ["TYPE_UINT64" "9223372036854775808.0" 9223372036854775808N]
+                         ["TYPE_UINT64" "5.0" 5]
+                         ["TYPE_INT64" "-9223372036854775808.0" -9223372036854775808]]]
+    (is (= {:ok {:n n}} (affordance/conform-args (one-field-tool type) {:n (json/read-str json)}))
+        (str type " " json)))
+  (doseq [[type v] [["TYPE_INT64" 9223372036854775808.0] ["TYPE_UINT64" 18446744073709551616.0]
+                    ["TYPE_UINT64" 1.5] ["TYPE_UINT64" ##NaN] ["TYPE_UINT64" ##Inf] ["TYPE_UINT64" 1e300]]]
+    (is (answer/refused? (affordance/conform-args (one-field-tool type) {:n v})) (str type " " v))))
+
 (deftest text-for-a-64-bit-integer-is-digits-to-its-end
   (doseq [type ["TYPE_INT64" "TYPE_UINT64"]
           :let [tool (one-field-tool type)]]
