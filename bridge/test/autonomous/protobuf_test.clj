@@ -485,6 +485,70 @@
         (is (str/includes? (pr-str (:error (conform v))) (str "from " low " to " high))
             "the refusal says the range")))))
 
+(deftest text-for-a-64-bit-integer-is-digits-to-its-end
+  (doseq [type ["TYPE_INT64" "TYPE_UINT64"]
+          :let [tool (one-field-tool type)]]
+    (is (= {:ok {:n "12"}} (affordance/conform-args tool {:n "12"})))
+    (doseq [text ["12\n" "12\r\n" "12\u2028" "\n12" "1\n2"]]
+      (is (answer/refused? (affordance/conform-args tool {:n text})) (str type " " (pr-str text))))))
+
+(defn- map-tool
+  "The tool of a method whose request holds a map `m` from proto type
+   `key-type` to strings."
+  [key-type]
+  (let [entry (message "MEntry" [(field "key" key-type) (field "value" "TYPE_STRING")]
+                       {"options" {"mapEntry" true}})]
+    (one-tool (with-messages
+                (small-image [(holds "m" "TYPE_MESSAGE" "MEntry" {"label" "LABEL_REPEATED"})] [{:name "Do"}])
+                entry))))
+
+(deftest a-map-key-is-spelled-as-its-type
+  (doseq [[types pattern ok refused]
+          [[["TYPE_INT32" "TYPE_SINT32" "TYPE_SFIXED32" "TYPE_INT64" "TYPE_SINT64" "TYPE_SFIXED64"]
+            "^-?[0-9]+$" ["1" "-1"] ["zz" "" "1\n" "1.5" "+1" "a/1"]]
+           [["TYPE_UINT32" "TYPE_FIXED32" "TYPE_UINT64" "TYPE_FIXED64"]
+            "^[0-9]+$" ["0" "12"] ["-1" "zz" "1\n"]]
+           [["TYPE_BOOL"] "^(true|false)$" ["true" "false"] ["yes" "TRUE" "true\n"]]]
+          type types
+          :let [tool    (map-tool type)
+                conform (fn [k] (affordance/conform-args tool {:m {k "v"}}))]]
+    (testing type
+      (is (= {:type "object" :propertyNames {:pattern pattern} :additionalProperties {:type "string"}}
+             (get-in tool [:json-schema :properties :m]))
+          "the schema shows the rule")
+      (doseq [k ok, spelling [k (keyword k)]]
+        (is (= {:ok {:m {(keyword k) "v"}}} (conform spelling)) (pr-str spelling)))
+      (doseq [k refused, spelling [k (keyword k)]]
+        (is (answer/refused? (conform spelling)) (pr-str spelling)))))
+  (testing "any text is a string key, and the schema has no rule to show"
+    (let [tool (map-tool "TYPE_STRING")]
+      (is (= {:type "object" :additionalProperties {:type "string"}}
+             (get-in tool [:json-schema :properties :m])))
+      (is (= {:ok {:m {:zz "v"}}} (affordance/conform-args tool {:m {"zz" "v"}}))))))
+
+(deftest a-number-is-spelled-as-proto3-json-spells-it
+  (testing "a double has three values JSON has no number for, and the schema shows them"
+    (doseq [type ["TYPE_DOUBLE" "TYPE_FLOAT"]
+            :let [tool (one-field-tool type)]]
+      (is (= {:oneOf [{:type "number"} {:type "string" :enum ["NaN" "Infinity" "-Infinity"]}]}
+             (get-in tool [:json-schema :properties :n])))
+      (doseq [v ["NaN" "Infinity" "-Infinity"]]
+        (is (= (str "{\"n\":\"" v "\"}")
+               (:body (pinv/connect-request "http://h" {} (:ok (affordance/conform-args tool {:n v})))))
+            "and each reaches the service by its name"))))
+  (testing "text that is a JSON number is that number"
+    (doseq [[type text n] [["TYPE_DOUBLE" "-1.5e3" -1500.0] ["TYPE_DOUBLE" "0" 0.0]
+                           ["TYPE_INT32" "-12" -12] ["TYPE_UINT32" "12" 12]]]
+      (is (= {:ok {:n n}} (affordance/conform-args (one-field-tool type) {:n text})))))
+  (testing "text that is no JSON number is refused"
+    (doseq [[types texts] {["TYPE_DOUBLE" "TYPE_FLOAT"]
+                           ["+1.5" "+NaN" "nan" "1d" "0x1p3" " 5 " "5\n" ".5" "5." ""]
+                           ["TYPE_INT32" "TYPE_UINT32" "TYPE_INT64" "TYPE_UINT64"]
+                           ["+5" " 5" "5\n" "5.0" ""]}
+            type types, text texts]
+      (is (answer/refused? (affordance/conform-args (one-field-tool type) {:n text}))
+          (str type " " (pr-str text))))))
+
 (defn- layers
   "Messages M0 to M`n`, each holding the next one twice, the last a number."
   [n]

@@ -21,7 +21,8 @@
                  property names of each oneof
      :reference  :name of a message the schema defines once
      :list       :of, the Shape of an item
-     :map        :of, the Shape of a value
+     :map        :of, the Shape of a value, and :key-pattern, how a key is
+                 spelled, nil when any text is one
      :unknown    a type the image does not describe
 
    The JSON Schema is keyword-keyed like the rest of this repo's schemas
@@ -65,22 +66,54 @@
 
 (def ^:private uint32 (ranged 0 4294967295))
 
+(def ^:private signed "How a signed integer is spelled." "^-?[0-9]+$")
+
+(def ^:private unsigned "How an unsigned integer is spelled." "^[0-9]+$")
+
+(defn- spelled?
+  "L1 Promote: true when `x` is text that `pattern` matches to its end. A
+   search is not enough: on the JVM its $ also matches before a last line
+   break."
+  [pattern x]
+  (and (string? x) (some? (re-matches (re-pattern pattern) x))))
+
+(defn- spelled
+  "L1 Promote: the malli form of a value whose text, by `->text`, is spelled
+   as `pattern`."
+  [pattern ->text]
+  [:fn {:error/message (str "should match " pattern)} #(spelled? pattern (->text %))])
+
 (defn- wide
   "L1 Promote: the Shape of a 64-bit integer from `low` to `high`: a number,
-   or text matching `digits`. The text form comes first, so that decoding
+   or text spelled as `pattern`. The text form comes first, so that decoding
    leaves text as the text it is; :int stops at the host's long, integer?
    does not."
-  [low high digits]
+  [low high pattern]
   (leaf {:oneOf [{:type "integer" :minimum low :maximum high}
-                 {:type "string" :pattern digits}]}
+                 {:type "string" :pattern pattern}]}
         [:or
-         [:re digits]
+         (spelled pattern identity)
          [:and 'integer? [:fn {:error/message (str "should be from " low " to " high)}
                           #(<= low % high)]]]))
 
-(def ^:private int64 (wide -9223372036854775808 9223372036854775807 "^-?[0-9]+$"))
+(def ^:private int64 (wide -9223372036854775808 9223372036854775807 signed))
 
-(def ^:private uint64 (wide 0 18446744073709551615N "^[0-9]+$"))
+(def ^:private uint64 (wide 0 18446744073709551615N unsigned))
+
+(def ^:private key-patterns
+  "proto map key type -> how such a key is spelled as a JSON object key. A
+   string key has no rule."
+  {"TYPE_INT32"    signed
+   "TYPE_SINT32"   signed
+   "TYPE_SFIXED32" signed
+   "TYPE_INT64"    signed
+   "TYPE_SINT64"   signed
+   "TYPE_SFIXED64" signed
+   "TYPE_UINT32"   unsigned
+   "TYPE_FIXED32"  unsigned
+   "TYPE_UINT64"   unsigned
+   "TYPE_FIXED64"  unsigned
+   "TYPE_BOOL"     "^(true|false)$"})
 
 (defn- any-message?
   "L1 Promote: true when `m` names its message type. Its keys are the
@@ -182,12 +215,22 @@
         (get well-known name)
         (read-held index reference? name))))
 
+(declare read-field)
+
+(defn- read-map
+  "L1 Promote: the Shape of a map field, read from its map `entry` message."
+  [index reference? entry]
+  (let [fields (into {} (map (juxt #(get % "name") identity)) (message-fields entry))
+        value  (get fields "value")]
+    {:kind        :map
+     :key-pattern (get key-patterns (get-in fields ["key" "type"]))
+     :of          (if value (read-field index reference? value) {:kind :unknown})}))
+
 (defn- read-field
   "L1 Promote: the Shape of `field`: a map, a list, or its own type."
   [index reference? field]
   (if-let [entry (map-entry index field)]
-    (let [value (some #(when (= "value" (get % "name")) %) (message-fields entry))]
-      {:kind :map :of (if value (read-field index reference? value) {:kind :unknown})})
+    (read-map index reference? entry)
     (let [shape (read-type index reference? field)]
       (if (d/repeated? field) {:kind :list :of shape} shape))))
 
@@ -333,6 +376,12 @@
              :additionalProperties false}
       (seq clauses) (assoc :allOf clauses))))
 
+(defn- map->json
+  "L1 Promote: the JSON Schema of a map Shape, with the rule of its keys."
+  [{:keys [key-pattern of]}]
+  (cond-> {:type "object" :additionalProperties (shape->json of)}
+    key-pattern (assoc :propertyNames {:pattern key-pattern})))
+
 (defn- shape->json
   "L1 Promote: the JSON Schema of `shape`."
   [{:keys [kind json values name of] :as shape}]
@@ -342,7 +391,7 @@
     :message   (message->json shape)
     :reference {:$ref (str "#/$defs/" name)}
     :list      {:type "array" :items (shape->json of)}
-    :map       {:type "object" :additionalProperties (shape->json of)}
+    :map       (map->json shape)
     :unknown   {}))
 
 (defn- schema->json
@@ -405,6 +454,18 @@
       (into [:and closed-map] (map at-most-one) oneofs)
       closed-map)))
 
+(defn- key-text
+  "L1 Promote: object key `k` as the text it is in JSON, its namespace kept."
+  [k]
+  (subs (str k) 1))
+
+(defn- map->malli
+  "L1 Promote: the malli form of a map Shape, its keys held to their rule."
+  [{:keys [key-pattern of]}]
+  [:map-of
+   (if key-pattern [:and :keyword (spelled key-pattern key-text)] :keyword)
+   (shape->malli of)])
+
 (defn- shape->malli
   "L1 Promote: the malli form of `shape`."
   [{:keys [kind malli values name of] :as shape}]
@@ -414,7 +475,7 @@
     :message   (message->malli shape)
     :reference [:ref (registry-key name)]
     :list      [:vector (shape->malli of)]
-    :map       [:map-of :keyword (shape->malli of)]
+    :map       (map->malli shape)
     :unknown   :any))
 
 (defn- schema->malli
