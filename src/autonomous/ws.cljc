@@ -173,10 +173,12 @@
        {:send!  send!
         :ping!  (fn [] (when-let [^WebSocket w @sock]
                          (locking w (.sendPing w (java.nio.ByteBuffer/allocate 0)))))
-        :close! (fn [] (when-let [^WebSocket w @sock]
-                         (try (.get (.sendClose w 1000 "bye") 2000 java.util.concurrent.TimeUnit/MILLISECONDS)
-                              (catch Exception _ nil))
-                         (.abort w)))}))
+        :close! (fn []
+                  (reset! closed? true) ; one that opens from now on is aborted
+                  (when-let [^WebSocket w @sock]
+                    (try (.get (.sendClose w 1000 "bye") 2000 java.util.concurrent.TimeUnit/MILLISECONDS)
+                         (catch Exception _ nil))
+                    (.abort w)))}))
 
    :cljs
    (defn- dial
@@ -193,96 +195,200 @@
   #?(:clj  (future (Thread/sleep (long ms)) (f))
      :cljs (js/setTimeout f ms)))
 
+(defn- quietly
+  "L3 Boundary: call `f` for what it does; what it throws harms nobody."
+  [f]
+  (try (f) (catch #?(:clj Exception :cljs :default) _ nil)))
+
 (defn- answer! [send! frame]
   #?(:clj  (future (when-let [r (reply frame)] (send! (wire/print-edn r))))
      :cljs (when-let [r (reply frame)] (send! (wire/print-edn r)))))
 
-;; =============================================================================
-;; The connection loop
-;; =============================================================================
-
-(defn- status! [state opts status info]
-  (swap! state assoc :status status)
-  (try ((:on-status opts) status info) (catch #?(:clj Exception :cljs :default) _ nil)))
-
-(declare ^:private dial!)
-
-(defn- redial! [state opts info]
-  (when-not (:stopped? @state)
-    (let [n  (:attempt (swap! state update :attempt inc))
-          ms (backoff-ms (dec n) (:backoff opts) (+ 0.5 (* 0.5 (rand))))]
-      (status! state opts :reconnecting (assoc info :in-ms ms :attempt n))
-      (later! ms #(dial! state opts)))))
+(defn- close-later!
+  "L3 Boundary: close `socket`, if there is one. Nobody waits for it: a
+   bridge may take its time to confirm, or never do."
+  [socket]
+  (when socket
+    #?(:clj  (future (quietly (:close! socket)))
+       :cljs (quietly (:close! socket)))))
 
 (defn- now-ms []
   #?(:clj  (System/currentTimeMillis)
      :cljs (.now js/Date)))
 
-(defn- watch!
-  "While connection `gen` is current, every quarter of :ping-ms: ping a
-   quiet link, and redial one silent for :idle-ms. Only a socket that can
-   ping is watched."
-  [state opts gen]
-  (let [hb (:heartbeat opts)]
-    (later! (max 50 (quot (:ping-ms hb) 4))
-            (fn []
-              (let [s @state]
-                (when (and (= gen (:gen s)) (not (:stopped? s)))
-                  (let [now  (now-ms)
-                        sock (:socket s)]
-                    (case (idle-action now (:heard s) (:pinged s) hb)
-                      :dead (do (swap! state update :gen inc)
-                                (try ((:close! sock)) (catch #?(:clj Exception :cljs :default) _gone nil))
-                                (redial! state opts {:code 4000 :reason "bridge silent"
-                                                     :silent-ms (- now (:heard s))}))
-                      :ping (do (try ((:ping! sock)) (catch #?(:clj Exception :cljs :default) _gone nil))
-                                (swap! state assoc :pinged now)
-                                (watch! state opts gen))
-                      :idle (watch! state opts gen)))))))))
+;; =============================================================================
+;; The link: {:opts :state}, and how it moves on
+;;
+;; :state is an atom of {:status :attempt :gen :socket :send! :heard :pinged}.
+;; :gen counts the moves of the link: to a dial, to the wait before the next
+;; one, to its end. Whoever acts for the link names the gen it acts for, and
+;; does nothing once the link has moved on.
+;; =============================================================================
 
-(defn- dial! [state opts]
-  (when-not (:stopped? @state)
-    (status! state opts :connecting {:url (:url opts)})
-    (let [gen  (:gen (swap! state update :gen inc))
-          mine #(= gen (:gen @state))
-          sock (atom nil)
-          _    (swap! state assoc :heard (now-ms) :pinged (now-ms))
-          handlers
-          {:dial-ms  (:dial-ms opts)
-           :on-heard (fn [] (when (mine) (swap! state assoc :heard (now-ms))))
-           :on-open  (fn [send!]
-                       (status! state opts :hello {:runtime-id (:runtime-id opts)})
-                       (send! (wire/print-edn (hello opts))))
-           :on-text  (fn [text]
-                       (when-let [f (read-frame text)]
-                         (case (:ws/type f)
-                           :welcome (do (swap! state assoc :attempt 0)
-                                        (status! state opts :open (select-keys f [:target :runtime/id])))
-                           :request (answer! (:send! @sock) f)
-                           :refused (when (and (mine) (fatal? f))
-                                      (swap! state assoc :stopped? true)
-                                      (status! state opts :refused (:error f)))
-                           nil)))
-           :on-close (fn [code reason]
-                       (when (mine) (redial! state opts {:code code :reason reason})))}]
-      (reset! sock #?(:clj  (dial (:url opts) handlers)
-                      :cljs (dial (:url opts) handlers (or (:websocket opts) js/WebSocket))))
-      (swap! state assoc :socket @sock)
-      (when (:ping! @sock) (watch! state opts gen)))))
+(defn- current?
+  "L3 Boundary: is `gen` where `link` is?"
+  [{:keys [state]} gen]
+  (= gen (:gen @state)))
+
+(defn- moved-on
+  "L0 Promote: link state `st` one gen further, with no socket."
+  [st]
+  (-> st (update :gen inc) (dissoc :socket :send!)))
+
+(defn- move-on!
+  "L3 Boundary: move `link` on from `gen`: {:gen (the next one) :socket (the
+   one it leaves, or nil)}. nil when it has moved on already: of several who
+   say that a socket is gone, one is heard."
+  [{:keys [state]} gen]
+  (let [[before after] (swap-vals! state #(if (= gen (:gen %)) (moved-on %) %))]
+    (when (= gen (:gen before))
+      {:gen (:gen after) :socket (:socket before)})))
+
+(defn- say!
+  "L3 Boundary: `link` has `status` now; tell the app. :stopped is the last
+   word. The app may stop the link when it hears one, so ask `current?`
+   after it."
+  [{:keys [state opts]} status info]
+  (let [[before] (swap-vals! state #(cond-> % (not= :stopped (:status %)) (assoc :status status)))]
+    (when-not (= :stopped (:status before))
+      (quietly #((:on-status opts) status info)))))
+
+(declare ^:private dial!)
+
+(defn- retry
+  "L1 Promote: what is told of redial number `attempt` (from 1)."
+  [{:keys [backoff]} attempt]
+  {:in-ms (backoff-ms (dec attempt) backoff (+ 0.5 (* 0.5 (rand)))) :attempt attempt})
+
+(defn- lost!
+  "L4 Boundary: the socket of `link` at `gen` is gone, or of no use any more:
+   dial again in a while."
+  [{:keys [state opts] :as link} gen info]
+  (when-let [{:keys [gen socket]} (move-on! link gen)]
+    (close-later! socket)
+    (let [next-dial (retry opts (:attempt (swap! state update :attempt inc)))]
+      (say! link :reconnecting (merge info next-dial))
+      (when (current? link gen)
+        (later! (:in-ms next-dial) #(dial! link gen))))))
+
+(defn- refused!
+  "L4 Boundary: the bridge refused `link` at `gen` for good."
+  [link gen error]
+  (when-let [{:keys [socket]} (move-on! link gen)]
+    (close-later! socket)
+    (say! link :refused error)))
+
+(defn- stop!
+  "L4 Boundary: end `link`, wherever it is. It is not dialed again, and
+   nothing is told after :stopped."
+  [{:keys [state] :as link}]
+  (let [[{:keys [socket]}] (swap-vals! state moved-on)]
+    (when socket (quietly (:close! socket)))
+    (say! link :stopped {})))
+
+;; =============================================================================
+;; What is heard
+;; =============================================================================
+
+(defmulti ^:private on-frame!
+  "L4 Boundary: do what bridge frame `frame`, heard by `link` at `gen`, asks
+   for. A type this runtime does not know asks for nothing."
+  (fn [_link _gen frame] (:ws/type frame)))
+
+(defmethod on-frame! :default [_link _gen _frame] nil)
+
+(defmethod on-frame! :welcome [{:keys [state] :as link} _gen frame]
+  (swap! state assoc :attempt 0)
+  (say! link :open (select-keys frame [:target :runtime/id])))
+
+(defmethod on-frame! :request [{:keys [state]} _gen frame]
+  (when-let [send! (:send! @state)] (answer! send! frame)))
+
+(defmethod on-frame! :refused [link gen {:keys [error] :as frame}]
+  (if (fatal? frame)
+    (refused! link gen error)
+    (lost! link gen {:reason (:message error)})))
+
+(defn- opened!
+  "L4 Boundary: the socket of `link` at `gen` is open, and `send!` writes to
+   it: say who this is."
+  [{:keys [state opts] :as link} gen send!]
+  (when (current? link gen)
+    (swap! state assoc :send! send!)
+    (say! link :hello {:runtime-id (:runtime-id opts)})
+    (when (current? link gen) (send! (wire/print-edn (hello opts))))))
+
+(defn- handlers
+  "L4 Boundary: what the socket of `link` at `gen` calls."
+  [{:keys [state opts] :as link} gen]
+  {:dial-ms  (:dial-ms opts)
+   :on-heard (fn [] (when (current? link gen) (swap! state assoc :heard (now-ms))))
+   :on-open  (fn [send!] (opened! link gen send!))
+   :on-text  (fn [text]
+               (when-let [frame (and (current? link gen) (read-frame text))]
+                 (on-frame! link gen frame)))
+   :on-close (fn [code reason] (lost! link gen {:code code :reason reason}))})
+
+;; =============================================================================
+;; The connection loop
+;; =============================================================================
+
+(defn- check!
+  "L4 Boundary: ping the bridge of `link` at `gen` when it is quiet, and give
+   the socket up when it is silent."
+  [{:keys [state opts] :as link} gen]
+  (let [{:keys [heard pinged socket]} @state
+        now (now-ms)]
+    (case (idle-action now heard pinged (:heartbeat opts))
+      :dead (lost! link gen {:code 4000 :reason "bridge silent" :silent-ms (- now heard)})
+      :ping (do (quietly (:ping! socket)) (swap! state assoc :pinged now))
+      :idle nil)))
+
+(defn- watch!
+  "L4 Boundary: `check!` the link every quarter of :ping-ms for as long as it
+   is at `gen`."
+  [{:keys [opts] :as link} gen]
+  (later! (max 50 (quot (:ping-ms (:heartbeat opts)) 4))
+          (fn []
+            (when (current? link gen)
+              (check! link gen)
+              (watch! link gen)))))
+
+(defn- open-socket
+  "L4 Boundary: the platform's socket to the bridge of `link`, for `gen`."
+  [{:keys [opts] :as link} gen]
+  #?(:clj  (dial (:url opts) (handlers link gen))
+     :cljs (dial (:url opts) (handlers link gen) (or (:websocket opts) js/WebSocket))))
+
+(defn- hold!
+  "L4 Boundary: `socket` is the one of `link` at `gen`, and is watched when it
+   can ping. Closed at once when the link has moved on meanwhile."
+  [{:keys [state] :as link} gen socket]
+  (let [[before] (swap-vals! state #(cond-> % (= gen (:gen %)) (assoc :socket socket)))]
+    (cond
+      (not= gen (:gen before)) (close-later! socket)
+      (:ping! socket)          (watch! link gen))))
+
+(defn- dial!
+  "L4 Boundary: dial the bridge of `link`, which waits at `gen` for it."
+  [{:keys [state opts] :as link} gen]
+  (when-let [{:keys [gen]} (move-on! link gen)]
+    (say! link :connecting {:url (:url opts)})
+    (when (current? link gen)
+      (swap! state assoc :heard (now-ms) :pinged (now-ms))
+      (hold! link gen (open-socket link gen)))))
 
 (defn connect!
   "Dial the bridge and keep the connection up (see the namespace doc).
    Answers a handle: {:runtime-id .. :status (fn []) :stop! (fn [])}."
   [opts]
   (let [opts  (normalize opts)
-        state (atom {:attempt 0 :gen 0 :status :idle :stopped? false})]
-    (dial! state opts)
+        state (atom {:attempt 0 :gen 0 :status :idle})
+        link  {:opts opts :state state}]
+    (dial! link 0)
     {:runtime-id (:runtime-id opts)
      :status     #(:status @state)
-     :stop!      (fn []
-                   (swap! state assoc :stopped? true)
-                   (when-let [s (:socket @state)] ((:close! s)))
-                   (status! state opts :stopped {}))}))
+     :stop!      #(stop! link)}))
 
 (defn disconnect!
   "Stop the connection `handle` (from `connect!`); it is not redialed."
