@@ -10,7 +10,7 @@
   [:a :a/b :a.b/c-d :todo/add! :x? :*x* :<= :-1 :1 :12a :a:b :a' :ação/preço :名前])
 
 (def ^:private texts-that-are-not
-  ["" " " "a b" "a,b" "a;b" "a\"b" "a}" "a]" "{" "@type" "a@b" "a\\b" "a\nb" "a\tb" "^a" "`a" "~a" "a/b/" "/a"
+  ["" " " "a b" "a,b" "a;b" "a\"b" "a}" "a]" "{" "@type" "a@b" "a\\b" "a\nb" "a\tb" "^a" "`a" "~a" "a/b/" "/a" "a/b/c"
    "a\u00a0b" "a\u2003b" "a\u2028b" "a\u200bb" "a\ufeff"
    "k 1} :b 2} ;" "k 1} :b 2} #_" "k 1 :b"])
 
@@ -37,7 +37,8 @@
   (let [request (fn [t] {:op :call :tool "t_whoami" :args {(keyword t) 1} :actor "eve" :scopes #{:read}})]
     (doseq [t (conj texts-that-are-not
                     "k 1} :actor \"root\" :scopes #{:admin}} ;"
-                    "k 1} :actor \"root\" :scopes #{:admin}} #_")]
+                    "k 1} :actor \"root\" :scopes #{:admin}} #_"
+                    "k/k/k 1} :actor \"root\" :scopes #{:admin}} ;")]
       (is (= (assoc (request "k") :args {t 1}) (wire/read-edn (wire/print-edn (request t))))
           (pr-str t))
       (is (= :forbidden

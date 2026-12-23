@@ -2,7 +2,8 @@
   "Values that cross a bridge. Whatever a tool returns must print as EDN and
    read back on the other side of a REPL, a socket or a process boundary.
    Pure."
-  (:require [clojure.walk :as walk]
+  (:require [clojure.string :as str]
+            [clojure.walk :as walk]
             #?(:clj  [clojure.edn :as edn]
                :cljs [cljs.reader :as reader])))
 
@@ -62,13 +63,41 @@
   (let [n #?(:cljs (.charCodeAt c 0) :default (int c))]
     (if (< n 0x80) (contains? name-chars c) (not (space-code? n)))))
 
+(defn- name-text
+  "All of the text of keyword or symbol `x`, without a keyword's colon."
+  [x]
+  (if (keyword? x) (subs (str x) 1) (str x)))
+
+(defn- plain?
+  "True when `x` is a simple name, or two with one slash between, and that is
+   all its text: ClojureScript gives a text with more slashes the first part
+   as its name, and prints the whole."
+  [x]
+  (let [ns-part (namespace x)
+        name-part (name x)]
+    (and (simple-name? name-part)
+         (or (nil? ns-part) (simple-name? ns-part))
+         (= (name-text x) (if ns-part (str ns-part "/" name-part) name-part)))))
+
+(defn- slash-between?
+  "True when the slash in text `s`, if it has one, stands between two names or
+   is a name itself. Hosts read any other slash differently, or not at all."
+  [s]
+  (let [at (str/index-of s "/")]
+    (or (nil? at)
+        (= "/" s)
+        (let [after (subs s (inc at))]
+          (and (pos? at)
+               (or (= "/" after)
+                   (and (not= "" after) (not (str/includes? after "/")))))))))
+
 (defn- prints-as-itself?
   "True when keyword or symbol `x` prints as text that every EDN reader
    takes back as `x` and nothing else."
   [x]
-  (or (and (simple-name? (name x))
-           (or (nil? (namespace x)) (simple-name? (namespace x))))
+  (or (plain? x)
       (and (every? name-char? (str x))
+           (slash-between? (name-text x))
            (try (= x (read-edn (pr-str x)))
                 (catch #?(:clj Exception :cljs :default) _unreadable false)))))
 
@@ -77,9 +106,6 @@
    back as something else, or as several things."
   [x]
   (and (or (keyword? x) (symbol? x)) (not (prints-as-itself? x))))
-
-(defn- name-text [x]
-  (if (keyword? x) (subs (str x) 1) (str x)))
 
 (defn print-edn
   "`x` printed as EDN text, unabridged and without metadata or namespace-map
