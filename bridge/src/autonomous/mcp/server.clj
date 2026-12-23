@@ -14,7 +14,8 @@
             [autonomous.domain.decision :as decision]
             [autonomous.domain.manifest :as manifest]
             [autonomous.mcp.builtins :as builtins]
-            [autonomous.mcp.protocol :as p]))
+            [autonomous.mcp.protocol :as p]
+            [propolis.mcp.results :as results]))
 
 (def version "0.1.0")
 
@@ -137,7 +138,7 @@
   (reply session id {}))
 
 (defmethod handle-method "tools/list" [srv session {:keys [id]}]
-  (reply session id {:tools (list-tools srv session)}))
+  (reply session id (results/list-tools-result (revision session) (list-tools srv session))))
 
 (defmethod handle-method "tools/call" [srv session {:keys [id params]}]
   (let [{:keys [caller]} (caller/from-meta params)
