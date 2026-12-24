@@ -2,7 +2,8 @@
 ;; autonomous runtime from this checkout (an app outside this repository
 ;; would take io.github.hive-agi/autonomous from Clojars instead).
 {:paths ["src" "../../src" "../../bridge/src"]
- :deps  {metosin/malli {:mvn/version "0.20.3"}}
+ :deps  {metosin/malli {:mvn/version "0.20.3"}
+         io.github.hive-agi/hive-ttracking-trace {:mvn/version "0.1.1"}}
 
  :tasks
  {nrepl {:doc  "Start the service and its nREPL on 127.0.0.1 (a free port, written to .nrepl-port)"

@@ -21,6 +21,7 @@
    and an invalid field is dropped and named, never an error."
   (:require [autonomous.domain.schema :as s]
             [autonomous.domain.trace :as trace]
+            [clojure.string :as str]
             [malli.core :as m]))
 
 (def wire-keys
@@ -70,9 +71,10 @@
 
 (defn- traceparent
   "`v` when it is a valid W3C traceparent (autonomous.domain.trace/
-   parse-traceparent, the one parser), else nil."
+   parse-traceparent, the one parser), else nil. The longer header a later
+   version may send is no autonomous.domain.schema/Traceparent."
   [v]
-  (when (and (string? v) (trace/parse-traceparent v)) v))
+  (when (and (string? v) (trace/parse-traceparent v) (= 55 (count (str/trim v)))) v))
 
 (defn- attempt
   "`v` when it is a non-negative integer, else nil."
