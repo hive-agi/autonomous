@@ -2,7 +2,7 @@
 ;; agent (or one per fleet), the same code as the JVM bridge. ClojureWasm runs
 ;; the same namespaces (`cljw -cp ... -m autonomous.cli serve`), stdio only.
 {:paths ["src" "test" "test-cljc" "bridge/src" "bridge/test" "example/sim/src" "example/sim/test" "bb-mcp/src" "bb-mcp/test"]
- :deps {metosin/malli                {:mvn/version "0.20.3"}
+ :deps {metosin/malli                {:mvn/version "0.20.4"}
         io.github.hive-agi/bb-mcp    {:mvn/version "1.4.7"}
         io.github.hive-agi/hive-addon {:mvn/version "1.1.16"}
         io.github.hive-agi/hive-test  {:mvn/version "0.6.3"}
