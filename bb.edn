@@ -7,7 +7,8 @@
         io.github.hive-agi/hive-addon {:mvn/version "1.1.16"}
         io.github.hive-agi/hive-test  {:mvn/version "0.6.3"}
         io.github.hive-agi/hive-schemas {:mvn/version "0.2.6"}
-        io.github.hive-agi/propolis {:mvn/version "0.1.6"}}
+        io.github.hive-agi/propolis {:mvn/version "0.1.6"}
+        io.github.hive-agi/hive-ttracking-trace {:mvn/version "0.1.1"}}
 
  :tasks
  {serve {:doc  "MCP bridge: --dir <app> [--build id] [--http host:port] (see autonomous.cli)"

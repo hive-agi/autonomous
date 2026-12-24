@@ -5,7 +5,8 @@
 
    Every method answers an Answer map ({:ok} {:pending} {:error}); a
    transport failure is a refusal whose type is namespaced :channel/*,
-   never an exception.")
+   never an exception."
+  (:require [hive-ttracking.trace.port :as trace-port]))
 
 (defprotocol IRuntimeChannel
   "Carries one Request to a runtime and brings its Answer back."
@@ -53,12 +54,15 @@
     "Ok of the secret string named by `reference`, or Ok nil when unset.
      The reference, not the secret, belongs in configuration and logs."))
 
-(defprotocol ISpanExporter
+(def ISpanExporter
   "Hands collected spans (autonomous.domain.trace/Span, with :source) to a
    telemetry backend: an OpenTelemetry collector, a file, a test double.
-   One method, so every provider is substitutable for every other (LSP):
-   the collector calls it the same way for each, and none may throw."
-  (-export! [exporter spans]
-    "Deliver `spans` (a batch, oldest first). Answers Ok of the number
-     delivered, or a refusal typed :export/* when the backend refused or
-     could not be reached; the spans stay collected either way."))
+   The port every hive library exports through."
+  trace-port/ISpanExporter)
+
+(defn -export!
+  "Deliver `spans` (a batch, oldest first). Answers Ok of the number
+   delivered, or a refusal typed :export/* when the backend refused or
+   could not be reached; the spans stay collected either way."
+  [exporter spans]
+  (trace-port/-export! exporter spans))

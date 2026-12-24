@@ -10,7 +10,8 @@
   nrepl/nrepl           {:mvn/version "1.8.0"}
   ;; autonomous.openapi.load reads YAML specs (built into babashka).
   clj-commons/clj-yaml  {:mvn/version "1.0.30"}
-  io.github.hive-agi/propolis {:mvn/version "0.1.6"}}
+  io.github.hive-agi/propolis {:mvn/version "0.1.6"}
+  io.github.hive-agi/hive-ttracking-trace {:mvn/version "0.1.1"}}
 
  :aliases
  {;; Canonical hive release entrypoint (clojure -T:build <task>): jar / install /
