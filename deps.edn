@@ -4,19 +4,19 @@
  ;; Bridge (JVM): data.json for MCP, nrepl for the REPL channel.
  ;; re-frame and datahike are the integrator's choice, never forced.
  :deps
- {org.clojure/clojure   {:mvn/version "1.12.1"}
-  metosin/malli         {:mvn/version "0.20.3"}
+ {org.clojure/clojure   {:mvn/version "1.12.8"}
+  metosin/malli         {:mvn/version "0.20.4"}
   org.clojure/data.json {:mvn/version "2.5.2"}
-  nrepl/nrepl           {:mvn/version "1.3.1"}
+  nrepl/nrepl           {:mvn/version "1.8.0"}
   ;; autonomous.openapi.load reads YAML specs (built into babashka).
-  clj-commons/clj-yaml  {:mvn/version "1.0.29"}
-  io.github.hive-agi/propolis {:mvn/version "0.1.3"}
+  clj-commons/clj-yaml  {:mvn/version "1.0.30"}
+  io.github.hive-agi/propolis {:mvn/version "0.1.6"}
   io.github.hive-agi/hive-ttracking-trace {:mvn/version "0.1.1"}}
 
  :aliases
  {;; Canonical hive release entrypoint (clojure -T:build <task>): jar / install /
   ;; bump / verify-license / kondo / changelog / deploy. No per-repo build.clj.
-  :build {:deps {io.github.hive-agi/hive-build {:mvn/version "0.3.5"}}
+  :build {:deps {io.github.hive-agi/hive-build {:mvn/version "0.3.7"}}
           :jvm-opts ["-Xmx1g"]
           :ns-default hive-build.api}
 
@@ -29,7 +29,7 @@
   ;; Runtimes dial the bridge over a websocket: `clojure -M:ws:serve --ws 7070`
   ;; (babashka carries http-kit built in; an app with its own Ring stack
   ;; uses autonomous.ws.ring/wrap-ws instead and needs no alias).
-  :ws {:extra-deps {http-kit/http-kit {:mvn/version "2.8.1"}}}
+  :ws {:extra-deps {http-kit/http-kit {:mvn/version "2.9.0"}}}
 
   ;; Durable swarm ledger (autonomous.bridge.ledger.datahike).
   :datahike {:extra-deps {io.replikativ/datahike {:mvn/version "0.7.1624"}}}
@@ -44,12 +44,12 @@
                 org.clojure/test.check          {:mvn/version "1.1.3"}
                 ;; 0.5.5 is the first release whose evidence judges by the declared
                 ;; expectation and reports malformed :check/depends-on without throwing.
-                io.github.hive-agi/hive-test    {:mvn/version "0.5.5"}
-                io.github.hive-agi/hive-schemas {:mvn/version "0.2.5"}
+                io.github.hive-agi/hive-test    {:mvn/version "0.6.3"}
+                io.github.hive-agi/hive-schemas {:mvn/version "0.2.6"}
                 io.replikativ/datahike          {:mvn/version "0.7.1624"}
                 ;; optional at runtime: autonomous.ring resolves reitit lazily
                 metosin/reitit-ring             {:mvn/version "0.10.1"}
-                http-kit/http-kit               {:mvn/version "2.8.1"}}
+                http-kit/http-kit               {:mvn/version "2.9.0"}}
    :main-opts ["-m" "kaocha.runner"]}
 
   :nrepl
@@ -58,13 +58,13 @@
   ;; ClojureWasm host: cljw -A:cljw -m autonomous.cli serve --dir ../todo
   ;; (stdio only; the nREPL channel speaks bencode through bb-mcp).
   :cljw
-  {:extra-deps {io.github.hive-agi/bb-mcp {:mvn/version "1.4.3"}}
+  {:extra-deps {io.github.hive-agi/bb-mcp {:mvn/version "1.4.7"}}
    :extra-paths ["bridge/src"]}
 
   ;; ClojureScript: adapter tests and the e2e node runtime.
   :cljs
   {:extra-paths ["test-cljs" "test-cljc" "example/src"]
-   :extra-deps {thheller/shadow-cljs {:mvn/version "3.4.11"}
+   :extra-deps {thheller/shadow-cljs {:mvn/version "3.7.1"}
                 org.clojure/test.check {:mvn/version "1.1.3"}
                 re-frame/re-frame    {:mvn/version "1.4.7"}
                 reagent/reagent      {:mvn/version "1.2.0"}}}
@@ -74,7 +74,7 @@
   ;; clojure -M:cljs-rf2 -m shadow.cljs.devtools.cli compile rf2-test
   :cljs-rf2
   {:extra-paths ["test-cljs-rf2"]
-   :extra-deps {thheller/shadow-cljs {:mvn/version "3.4.11"}
+   :extra-deps {thheller/shadow-cljs {:mvn/version "3.7.1"}
                 day8/re-frame2 {:git/url "https://github.com/day8/re-frame2.git"
                                 :git/sha "3d443d44d613d4b7631c1ee508a4db80ed56c914"
                                 :deps/root "implementation/core"}}}
