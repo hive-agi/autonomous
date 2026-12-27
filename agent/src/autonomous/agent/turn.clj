@@ -265,6 +265,17 @@
 ;; ===========================================================================
 ;; Tool calls
 
+(defn- copy-of?
+  "Whether neutral `blocks` say no more than structured content `sc`: MCP has a
+   server repeat it as one text of JSON, and a value that is not an object is
+   {:result value} there."
+  [blocks sc]
+  (let [[{:keys [text] :content/keys [kind]} & more] blocks]
+    (or (empty? blocks)
+        (and (= :text kind) (nil? more)
+             (let [v (try (json/read-str text :key-fn keyword) (catch Exception _ ::none))]
+               (or (= sc v) (= sc {:result v})))))))
+
 (defn call-payload
   "Run one MCP tool call of `entry` with `args`. Answers {:status
    \"completed\"|\"failed\", :blocks [neutral blocks]} and never throws."
@@ -290,8 +301,8 @@
           (let [blocks (mcp->neutral (:content r))
                 sc (:structuredContent r)]
             {:status "completed"
-             :blocks (if (and (empty? blocks) (some? sc))
-                       [{:content/kind :text :text (json/write-str sc)}]
+             :blocks (if (and (some? sc) (copy-of? blocks sc))
+                       [{:content/kind :text :text (model/json-text sc)}]
                        blocks)})))
       (catch Throwable e
         {:status "failed"

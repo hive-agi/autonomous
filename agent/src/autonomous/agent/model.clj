@@ -25,7 +25,8 @@
    Implementations live in autonomous.agent.openai (hive-providers over an
    OpenAI-compatible HTTP endpoint), autonomous.agent.scripted (tests and
    demos) and in host code."
-  (:require [clojure.string :as str]))
+  (:require [clojure.data.json :as json]
+            [clojure.string :as str]))
 
 (defprotocol IModel
   "What the agent loop asks of a model: one answer to one request."
@@ -36,6 +37,13 @@
   "An answer map with text and no calls."
   ([text] (text-answer text :done))
   ([text stop] {:text text :calls [] :stop stop :usage {:in 0 :out 0}}))
+
+(defn json-text
+  "JSON of `x` for a model to read: letters and slashes as they are. An
+   escaped letter is six characters and several tokens, and a model that
+   copies text from what it read copies the escapes too."
+  [x]
+  (json/write-str x :escape-unicode false :escape-slash false))
 
 (defn blocks-text
   "Plain text of neutral content blocks: text verbatim, links by their uri,

@@ -109,6 +109,29 @@
         chunks (filter #(= "agent_message_chunk" (:sessionUpdate %)) emitted)]
     (is (= ["all at once"] (mapv #(get-in % [:content :text]) chunks)))))
 
+(deftest a-model-reads-letters-and-not-their-escapes
+  (let [srv (amcp/over-ring {:handler (fixture/app (atom []))})
+        m (scripted/model {:text "" :calls [{:id "c1" :name "add" :arguments {:text "pão 1/2"}}]
+                           :stop :done :usage {:in 3 :out 1}}
+                          {:text "done" :calls [] :stop :done :usage {:in 4 :out 2}})
+        {:keys [history]} (run m [srv] {} {} (text-blocks "add"))]
+    (is (= ["{\"added\":\"pão 1/2\",\"by\":\"agent-1\"}"]
+           (for [msg history :when (= :tool (:role msg)), b (:content msg)] (:text b))))))
+
+(deftest a-text-that-says-more-than-the-structured-content-stays
+  (let [answering (fn [result]
+                    (:blocks (turn/call-payload
+                              {:real "t" :server (reify mcp/IMcpToolCaller
+                                                   (call-tool [_ _] result))}
+                              {})))
+        text (fn [s] [{:type "text" :text s}])]
+    (is (= ["{\"a\":\"é\"}"] (map :text (answering {:content (text "{\"a\": \"\\u00e9\"}") :structuredContent {:a "é"}}))))
+    (is (= ["{\"result\":[1]}"] (map :text (answering {:content (text "[1]") :structuredContent {:result [1]}}))))
+    (is (= ["still running"] (map :text (answering {:content (text "still running") :structuredContent {:pending "p1"}}))))
+    (is (= ["{\"a\":2}"] (map :text (answering {:content (text "{\"a\":2}") :structuredContent {:a 1}}))))
+    (is (= ["{\"a\":1}" "more"]
+           (map :text (answering {:content (into (text "{\"a\":1}") (text "more")) :structuredContent {:a 1}}))))))
+
 (deftest a-tool-call-round-trip
   (let [db (atom [])
         srv (amcp/over-ring {:handler (fixture/app db)})

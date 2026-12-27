@@ -57,7 +57,7 @@
     :resource {:type "text" :text (str (or (:text b) (:uri b) "resource"))}
     :file {:type "text" :text (str (or (:uri b) "[file]"))}
     :audio {:type "text" :text "[audio]"}
-    :data {:type "text" :text (json/write-str (:data b))}
+    :data {:type "text" :text (model/json-text (:data b))}
     {:type "text" :text ""}))
 
 (defn- content-of
@@ -79,7 +79,7 @@
            :function {:name (:name c)
                       :arguments (if (some? (:unreadable c))
                                    (:unreadable c)
-                                   (json/write-str (or (:arguments c) {})))}})
+                                   (model/json-text (or (:arguments c) {})))}})
         calls))
 
 (defn- tool-message

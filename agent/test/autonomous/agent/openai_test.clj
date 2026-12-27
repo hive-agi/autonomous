@@ -98,11 +98,11 @@
           m (openai/model {:url (:url stub) :api-key "sk" :model "m1"})]
       (try
         (call m {:messages [{:role :user :content [{:content/kind :text :text "go"}]}
-                            {:role :assistant :text nil :calls [{:id "c1" :name "add" :arguments {:text "milk"}}]}
+                            {:role :assistant :text nil :calls [{:id "c1" :name "add" :arguments {:text "café 1/2"}}]}
                             {:role :tool :id "c1" :name "add" :content [{:content/kind :text :text "ok"}]}]})
         (let [amsg (nth (get-in @(:requests stub) [0 :body :messages]) 2)]
           (is (= [{:id "c1" :type "function"
-                   :function {:name "add" :arguments "{\"text\":\"milk\"}"}}] (:tool_calls amsg))))
+                   :function {:name "add" :arguments "{\"text\":\"café 1/2\"}"}}] (:tool_calls amsg))))
         (finally ((:stop! stub)))))))
 
 (deftest a-429-then-200-is-retried
