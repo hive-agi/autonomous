@@ -61,8 +61,12 @@ Run it over ACP stdio (needs the `:stdio` alias for `acp-core`):
 
 ```sh
 cd agent
-clojure -M:stdio --url "$OPENAI_URL" --api-key "$OPENAI_API_KEY" --model gpt-4o-mini
+clojure -M:stdio --url "$OPENAI_URL" --api-key-env OPENAI_API_KEY --model gpt-4o-mini
 ```
+
+The key is never a command-line argument (an argument is visible to every
+process listing and in shell history): `--api-key-env NAME` names the
+environment variable that holds it, and `--api-key` is refused.
 
 ## What it does not do
 
