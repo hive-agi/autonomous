@@ -47,7 +47,7 @@
             [hive-domain.tools :as tools]
             [proved-todo.spec :as spec]))
 
-;; SPDX-License-Identifier: LicenseRef-Proprietary
+;; SPDX-License-Identifier: LicenseRef-MITNC-1.1
 
 (def class-dir
   "Where recife writes and AOT-loads the lowered namespace; on the classpath."

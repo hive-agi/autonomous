@@ -29,7 +29,7 @@
             [proved-todo.spec :as spec]
             [proved-todo.ui-client :as ui]))
 
-;; SPDX-License-Identifier: LicenseRef-Proprietary
+;; SPDX-License-Identifier: LicenseRef-MITNC-1.1
 
 (defn- fresh-runtime
   "A private runtime with the example's surface installed, and its fixture."

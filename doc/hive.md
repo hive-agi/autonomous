@@ -14,7 +14,8 @@ it from a checkout.
 
 The manifest (`hive/resources/META-INF/hive-addons/autonomous.edn`) declares
 addon id `autonomous`, constructor `autonomous.hive.addon/addon-ctor`,
-capabilities tools and health reporting, maturity experimental, license MIT.
+capabilities tools and health reporting, maturity experimental, license
+LicenseRef-MITNC-1.1.
 
 The addon serves every configured app as one [fleet](fleet.md): one
 `autonomous.bridge.fleet` over all the apps, one shared ledger, served by

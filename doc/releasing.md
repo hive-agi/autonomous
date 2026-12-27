@@ -71,7 +71,7 @@ the newest tag is released as written, so the next release on `main` is
 ```clojure no-run
 {:lib      io.github.hive-agi/autonomous
  :minor    2
- :license  {:name "MIT" :url "https://opensource.org/licenses/MIT"}
+ :license  {:name "LicenseRef-MITNC-1.1" :url "https://github.com/the-shop/mitnc/blob/v1.1/LICENSE"}
  :scm-url  "https://github.com/hive-agi/autonomous"
  :src-dirs ["src"]
  :publish  :clojars}
