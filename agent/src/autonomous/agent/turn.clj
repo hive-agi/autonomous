@@ -386,11 +386,19 @@
 ;; ===========================================================================
 ;; The turn loop
 
+(defn generated-call-id
+  "A tool-call id for a call the model gave none. Random, never reused, so
+   a host that keeps calls by toolCallId never overwrites an older row."
+  []
+  (str "call_" (random-uuid)))
+
 (defn normalize-call
-  "One model call as a history call: string :id (generated when the model
-   gave none), string :name, :arguments map or :unreadable raw text."
-  [call idx]
-  (let [id (let [i (:id call)] (if (some? i) (str i) (str "call_" idx)))
+  "One model call as a history call: string :id (the model's own id kept as
+   it is; a fresh `generated-call-id` when the model gave none), string
+   :name, :arguments map or :unreadable raw text."
+  [call _idx]
+  (let [i (:id call)
+        id (if (some? i) (str i) (generated-call-id))
         args (:arguments call)]
     (cond-> {:id id :name (str (:name call))}
       (some? (:unreadable call)) (assoc :unreadable (str (:unreadable call)))

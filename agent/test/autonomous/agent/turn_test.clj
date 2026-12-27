@@ -442,6 +442,42 @@
     (run m [srv] {} {} (text-blocks "b"))
     (is (>= @calls 2) "tools are listed again at the start of every turn")))
 
+(deftest generated-call-ids-are-unique-within-a-session
+  (testing "normalize-call keeps a model's own id and generates a fresh one when absent"
+    (is (= "c1" (:id (turn/normalize-call {:id "c1" :name "t" :arguments {}} 0))))
+    (is (= "7" (:id (turn/normalize-call {:id 7 :name "t" :arguments {}} 0)))
+        "a non-string model id is kept as its string")
+    (let [a (turn/normalize-call {:name "t" :arguments {}} 0)
+          b (turn/normalize-call {:name "t" :arguments {}} 0)]
+      (is (string? (:id a)))
+      (is (not= (:id a) (:id b)) "a generated id is never reused, even at the same index")))
+  (testing "two steps and two turns of one session generate distinct ids"
+    (let [db (atom [])
+          srv (amcp/over-ring {:handler (fixture/app db)})
+          model (scripted/model
+                 ;; no ids: every call is generated; two calls per turn, two turns
+                 {:text "" :calls [{:name "list" :arguments {}}] :stop :done}
+                 {:text "" :calls [{:name "list" :arguments {}}] :stop :done}
+                 {:text "t1 done" :calls [] :stop :done}
+                 {:text "" :calls [{:name "list" :arguments {}}] :stop :done}
+                 {:text "" :calls [{:name "list" :arguments {}}] :stop :done}
+                 {:text "t2 done" :calls [] :stop :done})
+          a (agent/agent {:model model :tools [srv] :new-id (constantly "s1")})
+          sid (:sessionId (ports/new-session a {:cwd "/tmp" :mcpServers []}))
+          updates (atom [])]
+      (ports/prompt a {:sessionId sid :prompt [{:type "text" :text "one"}]} #(swap! updates conj %))
+      (ports/prompt a {:sessionId sid :prompt [{:type "text" :text "two"}]} #(swap! updates conj %))
+      (let [ids (->> @updates
+                     (map :update)
+                     (filter #(= "tool_call" (:sessionUpdate %)))
+                     (mapv :toolCallId))
+            hist @(:history (get @(:sessions a) sid))
+            call-ids (vec (mapcat #(map :id (:calls %)) (filter #(= :assistant (:role %)) hist)))]
+        (is (= 4 (count ids)))
+        (is (= (count ids) (count (distinct ids)))
+            "a host keying rows by toolCallId never overwrites an older row")
+        (is (= ids call-ids) "history carries the same generated ids the updates carried")))))
+
 ;; ---------------------------------------------------------------------------
 ;; Generative: random scripts of answers, failures, cancels and limits
 
