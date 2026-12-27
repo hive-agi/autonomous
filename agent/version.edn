@@ -1,6 +1,6 @@
 {:lib      io.github.hive-agi/autonomous-agent
  :minor    1
- :license  {:name "MIT" :url "https://opensource.org/licenses/MIT"}
+ :license  {:name "LicenseRef-MITNC-1.1" :url "https://github.com/the-shop/mitnc/blob/v1.1/LICENSE"}
  :scm-url  "https://github.com/hive-agi/autonomous"
  :src-dirs ["src"]
  :publish  :clojars}

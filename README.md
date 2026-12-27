@@ -10,7 +10,7 @@
 [![staging-gate](https://github.com/hive-agi/autonomous/actions/workflows/staging-gate.yml/badge.svg)](https://github.com/hive-agi/autonomous/actions/workflows/staging-gate.yml)
 [![release](https://github.com/hive-agi/autonomous/actions/workflows/release.yml/badge.svg)](https://github.com/hive-agi/autonomous/actions/workflows/release.yml)
 [![Clojars Project](https://img.shields.io/clojars/v/io.github.hive-agi/autonomous.svg)](https://clojars.org/io.github.hive-agi/autonomous)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
+[![License: MIT + No Capture License 1.1](https://img.shields.io/badge/License-MITNC--1.1-blue.svg)](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE)
 
 <!-- /hive-badges -->
 
@@ -254,4 +254,5 @@ bindings, resource subscriptions, re-frame2 frames.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT + No Capture License 1.1 (source-available, not OSI open source); see
+[LICENSE](LICENSE). Versions up to 0.3.9 were published under MIT and stay so.
