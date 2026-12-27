@@ -149,7 +149,7 @@
       (catch Throwable _ false)))
 
   ports/IAcpSessionCatalog
-  (list-sessions [this req]
+  (list-sessions [_ req]
     (try
       (let [cwd (:cwd req)
             rows (->> @sessions
@@ -219,7 +219,7 @@
       (catch Throwable _ nil)))
 
   Closeable
-  (close [this]
+  (close [_]
     (reset! closed? true)
     (doseq [s (vals @sessions)] (cancel-agent-session! s))
     (reset! sessions {})

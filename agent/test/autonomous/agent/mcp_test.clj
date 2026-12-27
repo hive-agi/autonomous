@@ -8,20 +8,10 @@
             [clojure.test :refer [deftest is testing]]
             [propolis.core.errors :as errors]
             [propolis.mcp.ports :as mcp])
-  (:import (java.io ByteArrayInputStream)))
+  (:import))
 
 ;; ---------------------------------------------------------------------------
 ;; A stub MCP server as a Ring handler (no network)
-
-(defn- ring-call
-  "POST `msg` as JSON to handler `h` with headers `hs`; answers
-   {:status :headers :body :json}."
-  [h hs msg]
-  (let [r (h {:request-method :post :uri "/mcp" :remote-addr "127.0.0.1"
-              :headers (merge {"content-type" "application/json"
-                               "accept" "application/json, text/event-stream"} hs)
-              :body (ByteArrayInputStream. (.getBytes (mjson/write msg) "UTF-8"))})]
-    (assoc r :json (some-> (:body r) mjson/read-json))))
 
 (defn- stub-handler
   "A stub MCP server over state atom `st` {:sessions #{sid} :inits n
@@ -151,10 +141,10 @@
   (let [s (mcp-client/over-ring {:handler (fn [_] (throw (ex-info "socket gone" {})))})]
     (is (errors/error? (mcp/list-tools s {})))
     (is (errors/error? (mcp/call-tool s {:name "a" :arguments {}}))))
-  (let [s (mcp-client/over-ring {:handler (fn [_] {:status 500 :headers {} :body "boom"})})]
-    (let [r (mcp/list-tools s {})]
-      (is (errors/error? r))
-      (is (re-find #"500" (:message r))))))
+  (let [s (mcp-client/over-ring {:handler (fn [_] {:status 500 :headers {} :body "boom"})})
+        r (mcp/list-tools s {})]
+    (is (errors/error? r))
+    (is (re-find #"500" (:message r)))))
 
 (deftest url-and-type-guards
   (testing "only http and https urls"

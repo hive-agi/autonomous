@@ -20,14 +20,14 @@
   (set (map :name (:tools req))))
 
 (defn- drive!
-  "Run the todo flow through `server` (an MCP server for the app): list,
-   add 'milk', and try the admin wipe that the read/write grant cannot see.
+  "Run the todo flow through `server` (an MCP server for the app): add
+   'milk', then try the admin wipe that the read/write grant cannot see.
    Answers the updates emitted for the prompt and the response."
-  [db server]
+  [server]
   (let [model (scripted/model
                ;; turn 1: look at the tools, add a todo
                (fn [req]
-                 (let [names (tool-names req)]
+                 (let [_names (tool-names req)]
                    {:text "" :calls [{:id "c1" :name "add" :arguments {:text "milk"}}]
                     :stop :done :usage {:in 3 :out 1}}))
                ;; turn 2: try the wipe that should not be listed
@@ -46,13 +46,13 @@
                         #(swap! updates conj %))]
     (is (= "end_turn" (:stopReason r)))
     (is (every? #(m/validate schema/SessionNotification %) @updates))
-    {:updates @updates :model model :agent a :sid sid}))
+    {:updates @updates :agent a :sid sid}))
 
 (deftest a-scripted-model-drives-a-real-ring-app-over-ring
   (let [db (atom [])
         handler (fixture/app db)
         server (amcp/over-ring {:handler handler})
-        {:keys [updates model]} (drive! db server)
+        {:keys [updates]} (drive! server)
         listed (:defs (autonomous.agent.turn/registry [server]))
         names (set (map :name listed))]
     (testing "the app state changed through the real Ring chain"
@@ -90,7 +90,7 @@
         url (str "http://127.0.0.1:" port "/mcp")]
     (try
       (let [server (amcp/over-http {:url url})
-            {:keys [updates]} (drive! db server)]
+            {:keys [updates]} (drive! server)]
         (is (pos? port))
         (testing "state changed over the wire"
           (is (= [{:text "milk" :by "agent-1"}] @db)))
@@ -113,10 +113,9 @@
                 (is (some #(and (= "agent-1" (:actor %)) (= "wipe" (:tool %)) (= "forbidden" (:outcome %)))
                           entries2))))))
         (testing "a real tool call round-trips through the model and back"
-          (let [add-update (some (fn [u] (when (and (= "tool_call_update" (:sessionUpdate u))
-                                                    (= "completed" (:status u))) u))
-                                 (map :update updates))]
-            (is (some? (first (filter #(= "completed" (:status %)) (map :update updates))))))))
+          (is (some #(and (= "tool_call_update" (:sessionUpdate %))
+                          (= "completed" (:status %)))
+                    (map :update updates)))))
       (finally
         @(hk/server-stop! srv {:timeout 1000})))))
 

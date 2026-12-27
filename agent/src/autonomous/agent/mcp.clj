@@ -254,6 +254,8 @@
   "JSON-RPC request `method`/`params` on `server`, with one re-initialize
    when a request for an existing session answers 404."
   [server method params]
+  ;; the lock lives in the record, one per server, so concurrent callers on one
+  ;; server share it; clj-kondo cannot see that from the locking form alone
   (locking (:lock server)
     (let [sess (ensure-session server)]
       (if (errors/error? sess)

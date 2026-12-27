@@ -201,7 +201,7 @@
 
 (defrecord Model [url api-key model max-tokens temperature body-extra timeouts retry handlers]
   model/IModel
-  (answer [this request]
+  (answer [_ request]
     (let [cancelled? (let [f (:cancelled? request)]
                        (if (ifn? f) (fn [] (try (boolean (f)) (catch Throwable _ false)))
                            (constantly false)))

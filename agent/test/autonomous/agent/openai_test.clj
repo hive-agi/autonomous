@@ -63,9 +63,7 @@
       (finally ((:stop! stub))))))
 
 (deftest exact-body-for-tools-and-a-tool-result
-  (let [stub (stub-server (fn [_ _] (ok-body nil "tool_calls"))) ;
-        ;; first answer: a tool call; second: final text
-        stub2 (stub-server (fn [_ _] (ok-body "done" "stop")))
+  (let [stub2 (stub-server (fn [_ _] (ok-body "done" "stop")))
         m (openai/model {:url (:url stub2) :api-key "sk" :model "m1"})]
     (try
       (let [a (call m {:messages [{:role :user :content [{:content/kind :text :text "add"}]}]
