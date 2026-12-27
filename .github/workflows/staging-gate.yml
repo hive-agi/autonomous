@@ -113,6 +113,31 @@ jobs:
             exit 1
           fi
 
+  # The agent module (agent/), standalone: propolis and hive-providers only.
+  # The :test alias puts this checkout's runtime and bridge/src on the test
+  # classpath so its suite drives a real autonomous.ring app.
+  jvm-agent:
+    name: JVM suite (agent)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: agent
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: DeLaGuardo/setup-clojure@13.0
+        with:
+          cli: latest
+          bb: latest
+      - name: Resolve declared classpath
+        run: clojure -P -M:test
+      - name: Test
+        run: clojure -M:test --no-color --reporter documentation
+
   bb:
     name: babashka suite
     runs-on: ubuntu-latest

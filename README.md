@@ -10,7 +10,7 @@
 [![staging-gate](https://github.com/hive-agi/autonomous/actions/workflows/staging-gate.yml/badge.svg)](https://github.com/hive-agi/autonomous/actions/workflows/staging-gate.yml)
 [![release](https://github.com/hive-agi/autonomous/actions/workflows/release.yml/badge.svg)](https://github.com/hive-agi/autonomous/actions/workflows/release.yml)
 [![Clojars Project](https://img.shields.io/clojars/v/io.github.hive-agi/autonomous.svg)](https://clojars.org/io.github.hive-agi/autonomous)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
+[![License: MIT + No Capture License 1.1](https://img.shields.io/badge/License-MITNC--1.1-blue.svg)](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE)
 
 <!-- /hive-badges -->
 
@@ -196,6 +196,7 @@ run, and declared tools are described for both generations in
 | [OpenAPI](doc/openapi.md) | an OpenAPI 3 service's operations as agent tools, with no change to the service |
 | [telemetry](doc/telemetry.md) | OpenTelemetry spans of a run: clicks, re-frame events, requests, server spans, agent calls and errors, one trace per cause; findings, metrics, OTLP export |
 | [middleware](doc/middleware.md) | `autonomous.ring`: MCP from the app's own Ring/reitit stack, routes opted in by route data |
+| [agent](agent/README.md) | `autonomous.agent`: a standalone ACP agent whose only tools are an MCP surface, over propolis's ports and hive-providers' OpenAI wire |
 | [sim](doc/sim.md) | provider allowlist on money-moving tools; agents pay a simulated bank over a port-forward |
 | [bb-mcp](doc/bb-mcp.md) | an app fleet mounted inside bb-mcp, beside its own tools |
 | [babashka](doc/babashka.md) | the bridge on babashka (stdio and HTTP) and ClojureWasm (stdio), `bb` tasks, `bb e2e` |
@@ -253,4 +254,5 @@ bindings, resource subscriptions, re-frame2 frames.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT + No Capture License 1.1 (source-available, not OSI open source); see
+[LICENSE](LICENSE). Versions up to 0.3.9 were published under MIT and stay so.

@@ -20,7 +20,7 @@
             [clojure.walk]
             [proved-todo.generated.domain :as contract]))
 
-;; SPDX-License-Identifier: LicenseRef-Proprietary
+;; SPDX-License-Identifier: LicenseRef-MITNC-1.1
 
 (declare snapshot-of execute)
 
