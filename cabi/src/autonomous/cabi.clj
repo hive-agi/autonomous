@@ -35,7 +35,8 @@
             [autonomous.domain.wire :as wire]
             [autonomous.mcp.json :as json]
             [autonomous.ws :as ws]
-            [jolt.ffi :as ffi]))
+            [jolt.ffi :as ffi]
+            [autonomous.ws.frame :as ws-frame]))
 
 ;; =============================================================================
 ;; Pure
@@ -150,9 +151,7 @@
 (defn- ws-reply
   "The frame answering bridge frame `text`, or \"\" when it needs none."
   [text]
-  (if-let [r (some-> (ws/read-frame text) ws/reply)]
-    (wire/print-edn r)
-    ""))
+  (or (some-> (ws/read-frame text) ws/reply ws-frame/response-text) ""))
 
 (ffi/export! "autonomous_set_app"    set-app    [:string] :int)
 (ffi/export! "autonomous_reg_tool"   reg-tool   [:string :string] :string)

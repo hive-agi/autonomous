@@ -1,8 +1,12 @@
 (ns autonomous.ws-link-test
   "The connection loop of autonomous.ws over sockets the test plays the
-   bridge on: when it dials again, and that stop! is the last word. No
-   network. Real sockets are autonomous.bridge.ws-test."
-  (:require [autonomous.ws :as rt]
+   bridge on: when it dials again, that stop! is the last word, and what it
+   sends in place of an answer no frame can hold. No network. Real sockets
+   are autonomous.bridge.ws-test."
+  (:require [autonomous.bridge.ws.codec :as codec]
+            [autonomous.runtime.registry :as registry]
+            [autonomous.ws :as rt]
+            [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]))
 
 (defn- wait-until [ms f]
@@ -92,3 +96,26 @@
         ((:on-open (:on (first @sockets))) #(swap! said conj %))
         (is (= [] @said) "the token stays here")
         (is (= :stopped ((:status conn))))))))
+
+(deftest an-answer-longer-than-a-frame-is-refused-before-it-is-sent
+  (registry/add-tool! :link/big {:description "Answer n characters" :read-only? true
+                                 :input       [:map [:n :int]]
+                                 :handler     (fn [{:keys [n]} _] (str/join (repeat n "€")))})
+  (try
+    (with-link ignore
+      (fn [_conn sockets _seen]
+        (let [said   (atom [])
+              socket (first @sockets)
+              ask    (fn [id n]
+                       (hears socket {:ws/type :request :id id
+                                      :request (pr-str {:op :call :tool "link_big" :args {:n n} :scopes [:read]})})
+                       (wait-until 10000 #(some (fn [text] (let [f (codec/read-frame text)]
+                                                             (when (= id (get-in f [:ok :id])) (:ok f))))
+                                                @said)))
+              answer (fn [frame] (codec/-answer codec/edn :call (:answer frame)))]
+          ((:on-open (:on socket)) #(swap! said conj %))
+          (is (= {:ok "€€€"} (answer (ask 1 3))))
+          (let [{:keys [error]} (answer (ask 2 (quot codec/max-frame-bytes 3)))]
+            (is (= :tool-threw (:type error)) "the bridge can read the frame, and says so to this caller alone")
+            (is (str/includes? (str (:message error)) "a frame may hold"))))))
+    (finally (registry/remove-tool! :link/big))))

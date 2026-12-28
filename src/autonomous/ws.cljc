@@ -32,7 +32,8 @@
                   :connecting :hello :open :reconnecting :refused :stopped
      :websocket   ClojureScript: the WebSocket constructor  [default: global]"
   (:require [autonomous.domain.wire :as wire]
-            [autonomous.runtime.rpc :as rpc])
+            [autonomous.runtime.rpc :as rpc]
+            [autonomous.ws.frame :as ws-frame])
   #?(:clj (:import (java.net URI)
                    (java.net.http HttpClient WebSocket WebSocket$Listener))))
 
@@ -201,8 +202,8 @@
   (try (f) (catch #?(:clj Exception :cljs :default) _ nil)))
 
 (defn- answer! [send! frame]
-  #?(:clj  (future (when-let [r (reply frame)] (send! (wire/print-edn r))))
-     :cljs (when-let [r (reply frame)] (send! (wire/print-edn r)))))
+  #?(:clj  (future (some-> (reply frame) ws-frame/response-text send!))
+     :cljs (some-> (reply frame) ws-frame/response-text send!)))
 
 (defn- close-later!
   "L3 Boundary: close `socket`, if there is one. Nobody waits for it: a
