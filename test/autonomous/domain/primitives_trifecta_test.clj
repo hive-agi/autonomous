@@ -367,6 +367,9 @@
     (is (= {:caller nil :dropped [:trace/traceparent]} (caller/from-meta {:_meta {"traceparent" "nope"}})))
     (is (= [:trace/traceparent]
            (:dropped (caller/from-meta {:_meta {"traceparent" "00-00000000000000000000000000000000-0000000000000000-01"}}))))
+    (is (= {:caller nil :dropped [:trace/traceparent]}
+           (caller/from-meta {:_meta {"traceparent" "01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-more"}}))
+        "a later version's longer header is not the shape a Caller holds")
     (is (= {:caller {:chat-point {:run-id "r" :seq 0 :turn 0}} :dropped [:trace/traceparent]}
            (caller/from-meta {:_meta {"traceparent" "bad"
                                      "io.github.hive-agi/chat-point" {"run-id" "r" "seq" 0 "turn" 0}}}))))
