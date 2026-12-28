@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "description": "The autonomous protocol for JavaScript: let agents operate your app through the tools it declares",
-  "license": "MIT",
+  "license": "LicenseRef-MITNC-1.1",
   "type": "module",
   "exports": {
     ".": {
