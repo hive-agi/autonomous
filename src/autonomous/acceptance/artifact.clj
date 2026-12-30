@@ -4,7 +4,7 @@
    Two artifacts matter to this compiler and both are somebody else's output:
 
      - a generated DomainSpec (`.cljc`, `(ns X)` then `(def spec <edn>)`)
-     - an authz-contract projection (`.edn`, one bare map)
+     - an authority projection (`.edn`, one bare map)
 
    Neither is required as a namespace and neither is transcribed here. The
    spec is READ out of its source file exactly as `hive-domain.module/read-spec`
@@ -82,7 +82,7 @@
       (answer/bind (forms-of f) (partial spec-of-path (str f))))))
 
 (defn read-edn
-  "Ok of the single EDN value in file `path` (an authz-contract projection is
+  "Ok of the single EDN value in file `path` (an authority projection is
    one bare map). Same no-eval rule."
   [path]
   (let [f (io/file path)]
@@ -164,6 +164,6 @@
   {:id (:domain/id spec) :version (:domain/version spec)})
 
 (defn contract-id-of
-  "Identity of an authz-contract projection."
+  "Identity of an authority projection."
   [contract]
   {:id :authz/contract :version (:registry-version contract)})

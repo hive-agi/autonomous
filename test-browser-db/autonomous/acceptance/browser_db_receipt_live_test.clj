@@ -201,8 +201,8 @@
       (finally (.stop server 0)))))
 
 (defn- exercise-addressed-edit [container response-id expected]
-  (let [id "197ccb26-8598-480e-956d-2eac004db994"
-        path (str "/api/reference/groups/" id)
+  (let [id "0b5e11f0-0000-4000-8000-000000000001"
+        path (str "/api/catalog/shelves/" id)
         writes (atom [])
         reads (atom [])
         respond! (fn [_]
@@ -292,10 +292,10 @@
         (exercise-generated-record container true))
       (testing "a real browser edit cannot borrow a different persisted UUID"
         (db/sql container (str "INSERT INTO created_groups (id, name) VALUES "
-                            "('197ccb26-8598-480e-956d-2eac004db994', 'before'), "
+                            "('0b5e11f0-0000-4000-8000-000000000001', 'before'), "
                             "('831452c3-3d30-4944-b23f-4333dd31c989', 'after');"))
         (exercise-addressed-edit container "831452c3-3d30-4944-b23f-4333dd31c989" :incomplete)
-        (exercise-addressed-edit container "197ccb26-8598-480e-956d-2eac004db994" :passed))
+        (exercise-addressed-edit container "0b5e11f0-0000-4000-8000-000000000001" :passed))
       (testing "actual service-only 403 with independent before and after SQL"
         (db/sql container "CREATE TABLE denial_effects (group_id text NOT NULL);")
         (exercise-denial container false :passed)

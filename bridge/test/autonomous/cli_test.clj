@@ -1,6 +1,6 @@
 (ns autonomous.cli-test
   (:require [autonomous.acceptance.export :as export]
-            [autonomous.acceptance.planos-fixture :as fixture]
+            [autonomous.acceptance.shelf-fixture :as fixture]
             [autonomous.cli :as cli]
             [clojure.edn :as edn]
             [clojure.test :refer [deftest is]])

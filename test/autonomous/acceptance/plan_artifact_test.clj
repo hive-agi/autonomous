@@ -1,18 +1,10 @@
 (ns autonomous.acceptance.plan-artifact-test
-  "The REAL released artifacts, read as data and held to their pins.
+  "The two EDN artifacts, read from disk as data and held to their pins.
 
    This namespace is JVM-only (`:require` of a `.clj`, and java.io behind it),
-   because it is the intake boundary: it reads the actual generated
-   `reference.cljc` and the actual authz-contract projection off disk and
-   projects them through the same compiler the portable suite exercises.
-
-   Paths come in as INPUTS, never baked in:
-
-     - `ReferenceArtifact`   the generated DomainSpec at
-                             \u2026/funeraria-domain-spec/modules/reference/
-                             src-generated/funeraria/domain/generated/reference.cljc
-     - `AuthzArtifact`       the authz-contract projection at
-                             \u2026/auth-contract/resources/authz_contract/contract.edn
+   because it is the intake boundary: it reads the DomainSpec file and the
+   authority projection of test/fixtures/acceptance and projects them through
+   the same compiler the portable suite exercises.
 
    Nothing here asserts that a handler mutates anything: authorization on the
    backend is a different proof, and this slice claims only what the wire
@@ -20,45 +12,48 @@
   (:require [autonomous.acceptance.artifact :as artifact]
             [autonomous.acceptance.authority :as authority]
             [autonomous.acceptance.plan :as plan]
-            [autonomous.acceptance.planos-fixture :as fx]
+            [autonomous.acceptance.shelf-fixture :as fx]
             [autonomous.acceptance.wire :as wire]
             [autonomous.domain.answer :as answer]
             [clojure.test :refer [deftest is testing]]))
 
-(def wire-path
-  (or (System/getenv "PLANOS_REFERENCE_DOMAIN_SPEC")
-      (str (System/getProperty "user.home")
-           "/PP/funeraria/libs/funeraria-domain-spec/modules/reference/src-generated/funeraria/domain/generated/reference.cljc")))
+(def wire-path "test/fixtures/acceptance/catalog_spec.edn")
 
-(def authz-path
-  (or (System/getenv "PLANOS_AUTHZ_CONTRACT")
-      (str (System/getProperty "user.home")
-           "/PP/hive/planos-proof-1017/libs/auth-contract/resources/authz_contract/contract.edn")))
+(def authz-path "test/fixtures/acceptance/authority.edn")
+
+(def next-authz-path
+  "The edition after the pinned one."
+  "test/fixtures/acceptance/authority-next.edn")
 
 (defn- read-wire
-  "The real spec, or a refusal. Verified against the fixture's pin."
+  "The spec, or a refusal. Verified against the fixture's pin."
   []
   (answer/bind (artifact/read-spec wire-path)
                #(artifact/verify wire-path fx/wire-pin % artifact/domain-id-of)))
 
-(defn read-authz
-  []
-  (answer/bind (artifact/read-edn authz-path)
-               #(artifact/verify authz-path
+(defn- pinned-authz
+  "The authority projection at `path`, or a refusal when it is not the pinned one."
+  [path]
+  (answer/bind (artifact/read-edn path)
+               #(artifact/verify path
                                  {:artifact/sha256 (:artifact/sha256 fx/authz-pin)
                                   :artifact/wire-version (:artifact/registry-version fx/authz-pin)}
                                  % artifact/contract-id-of)))
 
-;; -----------------------------------------------------------------------------
-;; Intake: the real file is readable as DATA
+(defn read-authz
+  []
+  (pinned-authz authz-path))
 
-(deftest the-real-generated-artifact-reads-as-data
+;; -----------------------------------------------------------------------------
+;; Intake: the file is readable as DATA
+
+(deftest the-generated-artifact-reads-as-data
   (let [a (read-wire)]
     (is (answer/ok? a) (str "intake refused: " (pr-str (:error a))))
     (when (answer/ok? a)
       (let [spec (:ok a)]
         (testing "identity is what the pin says, read from the file not the pin"
-          (is (= :reference/v1 (:domain/id spec)))
+          (is (= :catalog/v1 (:domain/id spec)))
           (is (= "0.1.0" (:domain/version spec))))
         (testing "the projection is a data map with no functions in it"
           (is (map? (:types spec)))
@@ -66,8 +61,8 @@
           (is (every? keyword? (wire/operations-of spec))))
         (testing "provenance comes from the artifact's own metadata"
           (is (= :protobuf (get-in spec [:metadata :source])))
-          (is (= ["reference/v1/reference.proto"
-                  "reference/v1/reference_service.proto"]
+          (is (= ["catalog/v1/catalog.proto"
+                  "catalog/v1/catalog_service.proto"]
                  (vec (get-in spec [:metadata :proto/files])))))))))
 
 (deftest a-drifted-digest-is-a-named-refusal
@@ -81,7 +76,7 @@
                              (:ok (read-wire)) artifact/domain-id-of)]
       (is (= :artifact/drift (answer/outcome a)))
       (is (= (apply str (repeat 64 "0")) (get-in a [:error :data :artifact/sha256 :want])))
-      (is (= "e083babd8f3490bd20a7c2bf8dcf1e8b57cbc65a3cbb755888476ae95d2ef8dd"
+      (is (= "7d0354f7160a9d502237743720f7a514fce2dc1e39b6bfadf93f1ed241d1abd7"
              (get-in a [:error :data :artifact/sha256 :got]))))))
 
 (deftest a-wrong-wire-version-is-a-named-refusal
@@ -91,27 +86,27 @@
     (is (= "0.1.0" (get-in a [:error :data :artifact/wire-version :got])))))
 
 ;; -----------------------------------------------------------------------------
-;; Projection: what the real artifact declares
+;; Projection: what the artifact declares
 
-(deftest the-real-wire-declares-the-group-reads-and-no-group-mutation
+(deftest the-wire-declares-the-shelf-reads-and-no-shelf-mutation
   (let [inv (wire/inventory (:ok (read-wire)))]
-    (testing "the two group operations the domain actually exports"
-      (is (wire/declared? inv :reference.v1/get-group))
-      (is (wire/declared? inv :reference.v1/list-groups)))
-    (testing "and no group mutation at all \u2014 this is the gap, measured"
-      (is (not (wire/declared? inv :reference.v1/create-group)))
-      (is (not (wire/declared? inv :reference.v1/update-group)))
-      (is (not (wire/declared? inv :reference.v1/delete-group))))
+    (testing "the two shelf operations the domain actually exports"
+      (is (wire/declared? inv :catalog.v1/get-shelf))
+      (is (wire/declared? inv :catalog.v1/list-shelves)))
+    (testing "and no shelf mutation at all \u2014 this is the gap, measured"
+      (is (not (wire/declared? inv :catalog.v1/create-shelf)))
+      (is (not (wire/declared? inv :catalog.v1/update-shelf)))
+      (is (not (wire/declared? inv :catalog.v1/delete-shelf))))
     (testing "the inventory carries the artifact's identity independently"
-      (is (= :reference/v1 (:wire/id inv)))
+      (is (= :catalog/v1 (:wire/id inv)))
       (is (= "0.1.0" (:wire/version inv)))
       (is (= :domain-spec/edn (:wire/format inv)))
       (is (<= 20 (count (:wire/operations inv)))))))
 
 ;; -----------------------------------------------------------------------------
-;; The compiler, driven by the REAL artifact
+;; The compiler, driven by the artifact on disk
 
-(deftest the-real-artifact-refuses-the-create-the-fixture-declares
+(deftest the-artifact-refuses-the-create-the-fixture-declares
   (let [inv (:ok (read-wire))
         w   (wire/inventory inv)
         authz (:ok (read-authz))
@@ -120,14 +115,14 @@
     (is (= :wire-operation-undeclared (answer/outcome a))
         (str "expected the compiler's own wire refusal, got: "
              (pr-str (or (:ok a) (:error a)))))
-    (is (= :reference.v1/create-group (get-in a [:error :data :want])))
+    (is (= :catalog.v1/create-shelf (get-in a [:error :data :want])))
     (testing "the refusal is the compiler's, and names the artifact it read"
-      (is (= :reference/v1 (get-in a [:error :data :wire :wire/id])))
+      (is (= :catalog/v1 (get-in a [:error :data :wire :wire/id])))
       (is (= "0.1.0" (get-in a [:error :data :wire :wire/version]))))
     (testing "the declared set it reports is the artifact's, not a fixture's copy"
       (is (= (wire/readable-set w) (get-in a [:error :data :declared]))))))
 
-(deftest the-real-artifact-plans-the-read-it-does-export
+(deftest the-artifact-plans-the-read-it-does-export
   (let [w     (wire/inventory (:ok (read-wire)))
         authz (:ok (read-authz))
         a     (plan/generate (update fx/read-workflow :workflow/context
@@ -135,48 +130,48 @@
     (is (answer/ok? a) (str "refused: " (pr-str (:error a))))
     (let [p (:ok a)
           [select] (:case/steps (first (:plan/cases p)))]
-      (is (= :reference.v1/get-group (get-in select [:op/contract :contract/operation])))
+      (is (= :catalog.v1/get-shelf (get-in select [:op/contract :contract/operation])))
       (is (= :get (get-in select [:op/route :route/method])))
       (testing "the plan names both anchors, and they are not the same revision"
-        (is (= :reference/v1 (get-in p [:plan/anchors :wire :wire/id])))
+        (is (= :catalog/v1 (get-in p [:plan/anchors :wire :wire/id])))
         (is (= "0.1.0" (get-in p [:plan/anchors :wire :wire/version])))
-        (is (= "1.27.0" (get-in p [:plan/anchors :authority :authority/version])))
+        (is (= "2.4.0" (get-in p [:plan/anchors :authority :authority/version])))
         (is (not= (get-in p [:plan/anchors :wire :wire/version])
                   (get-in p [:plan/anchors :authority :authority/version])))))))
 
 ;; -----------------------------------------------------------------------------
-;; The AUTHORITY, read from the real projection
+;; The AUTHORITY, read from the projection
 
-(deftest the-real-authority-grants-the-office-and-not-the-agent
+(deftest the-authority-grants-the-librarian-and-not-the-volunteer
   (let [a (read-authz)]
     (is (answer/ok? a) (str "intake refused: " (pr-str (:error a))))
     (when (answer/ok? a)
       (let [c (:ok a)]
         (testing "the projection is at the pinned registry edition"
-          (is (= "1.27.0" (:registry-version c)))
+          (is (= "2.4.0" (:registry-version c)))
           (is (= "1.0" (:schema-version c))))
-        (testing "escritorio holds WRITE_REFERENCE; agentes does not"
-          (is (authority/granted? c :escritorio :perm/WRITE_REFERENCE))
-          (is (authority/granted? c :escritorio :perm/READ_REFERENCE))
-          (is (not (authority/granted? c :agentes :perm/WRITE_REFERENCE)))
-          (is (not (authority/granted? c :agentes :perm/READ_REFERENCE))))
+        (testing "librarian holds WRITE_CATALOG; volunteer does not"
+          (is (authority/granted? c :librarian :perm/WRITE_CATALOG))
+          (is (authority/granted? c :librarian :perm/READ_CATALOG))
+          (is (not (authority/granted? c :volunteer :perm/WRITE_CATALOG)))
+          (is (not (authority/granted? c :volunteer :perm/READ_CATALOG))))
         (testing "the capability set is derived, so a system role does not leak in"
-          (is (not (contains? (authority/capabilities-of c :escritorio) "funcionario")))
+          (is (not (contains? (authority/capabilities-of c :librarian) "staff")))
           (is (every? #(contains? (:atomic-capabilities c) %)
-                      (authority/capabilities-of c :escritorio))))))))
+                      (authority/capabilities-of c :librarian))))))))
 
-(deftest the-real-authority-refuses-the-denied-persona-through-the-compiler
+(deftest the-authority-refuses-the-denied-persona-through-the-compiler
   (let [w     (wire/inventory (:ok (read-wire)))
         authz (:ok (read-authz))
         a     (plan/generate (update fx/read-workflow :workflow/context
                                      assoc :wire w :authority authz))]
-    (testing "escritorio is granted, so the declared case plans"
+    (testing "librarian is granted, so the declared case plans"
       (is (answer/ok? a) (str "refused: " (pr-str (:error a))))))
-  (testing "the same case, declared for agentes, is refused by the authority"
+  (testing "the same case, declared for volunteer, is refused by the authority"
     (let [wf (-> fx/read-workflow
                  (assoc-in [:workflow/cases 0 :case/steps 0 :step/binding :binding/authority]
-                           {:authority/persona :agentes
-                            :authority/capability :perm/READ_REFERENCE}))
+                           {:authority/persona :volunteer
+                            :authority/capability :perm/READ_CATALOG}))
           a  (plan/generate (update wf :workflow/context
                                     assoc :wire (wire/inventory (:ok (read-wire)))
                                     :authority (:ok (read-authz))))]
@@ -184,10 +179,16 @@
       (is (= :not-granted (get-in a [:error :data :reason]))))))
 
 (deftest the-registry-edition-moved-past-the-pin-and-that-is-visible
-  (testing "the pin records 1.27.0 as the edition this slice was written against"
-    (is (= "1.27.0" (:artifact/registry-version fx/authz-pin)))
-    (is (= "b37504f" (:artifact/commit fx/authz-pin))))
-  (testing "and it records that the checkout has since moved, rather than hiding it"
-    (is (= "1.28.0" (:artifact/current-version fx/authz-pin)))
+  (testing "the pin records 2.4.0 as the edition this slice was written against"
+    (is (= "2.4.0" (:artifact/registry-version fx/authz-pin))))
+  (testing "and it records that a later edition exists, rather than hiding it"
+    (is (= "2.5.0" (:artifact/current-version fx/authz-pin)))
     (is (not= (:artifact/registry-version fx/authz-pin)
-              (:artifact/current-version fx/authz-pin)))))
+              (:artifact/current-version fx/authz-pin))))
+  (testing "the later edition is on disk, and the pin refuses it by name"
+    (is (= (:artifact/current-version fx/authz-pin)
+           (:registry-version (:ok (artifact/read-edn next-authz-path)))))
+    (let [a (pinned-authz next-authz-path)]
+      (is (= :artifact/drift (answer/outcome a)))
+      (is (= (:artifact/sha256 fx/authz-pin)
+             (get-in a [:error :data :artifact/sha256 :want]))))))

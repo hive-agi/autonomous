@@ -13,7 +13,7 @@
 
      1. An expectation is DECLARED, never observed. This namespace never sees
         a trace; `:binding/expect` is copied through verbatim.
-     2. Form state selects the route. `:catalogos/enviar` is one dispatch
+     2. Form state selects the route. `:catalog/submit` is one dispatch
         behind two controls: from no form it CREATES (POST on the collection),
         from a filled form it UPDATES (PUT on the record). A binding that
         declares PUT while carrying no form state has no id to put to, and is
@@ -49,9 +49,9 @@
 
 (def new-form-markers
   "What an application writes in a form slot to mean `a record that does not
-   exist yet`. The Planos app names that form \"novo\"; nil is the same
+   exist yet`. An app may name that form \"new\"; nil is the same
    statement. Both are a NEW record, and both reach :create."
-  #{nil "novo" :novo :form/new})
+  #{nil "new" :new :form/new})
 
 (defn new-form?
   "Is `form` the app's new-record form? See `new-form-markers`."
@@ -401,7 +401,7 @@
                     :op/dispatch    dispatch
                     :op/form-state  (form-state form)
                     ;; args come from a MAP form only: the new-record form is
-                    ;; the string "novo", and taking it for a collection
+                    ;; the string "new", and taking it for a collection
                     ;; would walk its characters
                     :op/args        (if (map? form)
                                       (not-empty (into {} (remove (comp nil? val)) form))

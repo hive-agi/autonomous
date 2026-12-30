@@ -1,0 +1,4 @@
+#kaocha/v1
+{:tests [{:id :shelf-denial-model
+          :test-paths ["test-shelf-denial-model"]
+          :ns-patterns ["-test$"]}]}

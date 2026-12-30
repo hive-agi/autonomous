@@ -1,10 +1,10 @@
-(ns autonomous.acceptance.planos-denial-candidate-test
+(ns autonomous.acceptance.shelf-denial-candidate-test
   (:require [autonomous.acceptance.artifact :as artifact]
             [autonomous.acceptance.denial-fixture :as db]
             [autonomous.acceptance.plan :as plan]
             [autonomous.acceptance.plan-artifact-test :as authz]
             [autonomous.acceptance.plan-route-test :as routes]
-            [autonomous.acceptance.planos-fixture :as fixture]
+            [autonomous.acceptance.shelf-fixture :as fixture]
             [autonomous.acceptance.receipt :as receipt]
             [autonomous.domain.answer :as answer]
             [autonomous.openapi.doc :as doc]
@@ -13,22 +13,21 @@
             [hive-test.evidence :as evidence]))
 
 (def backend-pin
-  {:artifact/commit "cd5eb3047030fca32eef5f7d8d1e81f60270161f"
-   :artifact/patch-sha256 "41b45c1e3cdca49618eeeca78d879a42939a5e36c26ed1fbec5fbc9d2f089afc"
-   :artifact/sha256 "6fbf8b9f963aeda2aa7c69c02fe52b59cfceaa0aa85b45fb34c908fa4b6d2434"})
+  {:artifact/name "catalog-denial.yaml"
+   :artifact/sha256 "0175197a32c1a737bd91b3739d8566147f0b5c9494becc1ebb3b9e8706e9af52"})
 
-(def ^:private record-id "197ccb26-8598-480e-956d-2eac004db994")
-(def ^:private case-id :case/agentes-denied-update)
-(def ^:private path (str "/api/reference/groups/" record-id))
+(def ^:private record-id "0b5e11f0-0000-4000-8000-000000000001")
+(def ^:private case-id :case/volunteer-denied-update)
+(def ^:private path (str "/api/catalog/shelves/" record-id))
 
 (defn candidate-bundle []
-  (let [path (System/getenv "PLANOS_DENIAL_OPENAPI_YAML")
-        digest (when path (artifact/sha256 path))]
+  (let [path "test/fixtures/acceptance/catalog-denial.yaml"
+        digest (artifact/sha256 path)]
     (when-not (= (:artifact/sha256 backend-pin) digest)
-      (throw (ex-info "PLANOS_DENIAL_OPENAPI_YAML must name the pinned patched backend bundle"
+      (throw (ex-info "catalog-denial.yaml is not the pinned document"
                       {:want (:artifact/sha256 backend-pin) :got digest})))
     (let [result (load/load-bundle path)]
-      (or (:ok result) (throw (ex-info "Could not load the patched backend bundle" result))))))
+      (or (:ok result) (throw (ex-info "Could not load the pinned document" result))))))
 
 (defn candidate-workflow [bundle origin]
   (answer/bind
@@ -46,11 +45,11 @@
   (let [result (answer/bind (candidate-workflow bundle origin) plan/generate)]
     (or (:ok result) (throw (ex-info "Could not compile the denial declaration" result)))))
 
-(deftest the-patched-contract-declares-an-authenticated-capability-denial
+(deftest the-denial-document-declares-an-authenticated-capability-denial
   (let [bundle (candidate-bundle)
         root (doc/root-doc bundle)
         response (doc/resolve-node bundle (:root bundle)
-                                   (get-in root ["paths" "/groups/{id}" "put" "responses" "403"]))
+                                   (get-in root ["paths" "/shelves/{id}" "put" "responses" "403"]))
         schema (get-in response ["content" "application/json" "schema"])
         origin "http://127.0.0.1:18493"
         plan (compile-candidate bundle origin)
@@ -62,7 +61,7 @@
            (set (get-in schema ["properties" "reason" "enum"]))))
     (is (= backend-pin (get-in plan [:workflow/contract :contract/http])))
     (is (= :cap/service (:op/capability op)))
-    (is (= {:authority/persona :agentes :authority/capability :perm/WRITE_REFERENCE
+    (is (= {:authority/persona :volunteer :authority/capability :perm/WRITE_CATALOG
             :authority/expect :denied}
            (:op/authority op)))
     (is (= "application/json" (get-in op [:op/route-authority :route/statuses 403 :status/media])))
@@ -86,7 +85,7 @@
           (let [{:keys [result plan writes timeline]}
                 (db/run-direct-denial!
                  container {:path path :record-id record-id :case-id case-id :run-id run-id
-                            :actor "agentes" :refusal refusal :emit-effect? emit-effect?
+                            :actor "volunteer" :refusal refusal :emit-effect? emit-effect?
                             :plan-for-origin #(compile-candidate bundle %)})
                 saved (:ok result)
                 [api db] (:receipt/observations saved)

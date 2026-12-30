@@ -1,7 +1,7 @@
-(ns autonomous.acceptance.planos-denial-model-test
-  "Connect a TLC refusal proof and its counterexamples to the pinned Planos fixture."
+(ns autonomous.acceptance.shelf-denial-model-test
+  "Connect a TLC refusal proof and its counterexamples to the pinned shelf fixture."
   (:require [autonomous.acceptance.denial-fixture :as db]
-            [autonomous.acceptance.planos-denial-candidate-test :as candidate]
+            [autonomous.acceptance.shelf-denial-candidate-test :as candidate]
             [autonomous.acceptance.receipt :as receipt]
             [autonomous.acceptance.testing :as verification]
             [autonomous.domain.answer :as answer]
@@ -81,7 +81,7 @@
    :record-id :protected-row})
 
 (defn- model [expected fault policy property]
-  {:name ::planos-denial-evidence
+  {:name ::shelf-denial-evidence
    :init-state {::phase :requested
                 ::expected expected
                 ::fault fault
@@ -126,7 +126,7 @@
 (defn- replay-witness [container bundle expected witness expected-verdict]
   (let [state (last (:path witness))
         {:keys [path record-id case-id]} expected
-        run-id (str "tlc-planos-" (name (::fault state)))
+        run-id (str "tlc-shelf-" (name (::fault state)))
         {:keys [code reason summary correlation]} (::response state)
         reason (name reason)
         summary (name summary)
@@ -135,7 +135,7 @@
         {:keys [result plan timeline writes]}
         (db/run-direct-denial!
          container {:path path :record-id record-id :case-id case-id :run-id run-id
-                    :actor "agentes" :refusal reason :summary-refusal summary
+                    :actor "volunteer" :refusal reason :summary-refusal summary
                     :response-correlation correlation :emit-effect? (pos? effect-count)
                     :plan-for-origin #(compile-witness bundle % witness)})
         saved (:ok result)
