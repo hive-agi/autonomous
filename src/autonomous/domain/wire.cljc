@@ -11,6 +11,31 @@
   "Longest sequence carried; an infinite seq must not hang a call."
   10000)
 
+(defn whole-text
+  "L0 Promote: text `s` with U+FFFD for each surrogate that lacks its other
+   half: such a one has no UTF-8 form, so no socket can carry it. ClojureWasm
+   strings hold none."
+  [s]
+  #?(:cljw s
+     :cljs (.replace s (js/RegExp. "[\\ud800-\\udfff]" "gu") "\ufffd")
+     :clj  (str/replace s #"[\ud800-\udfff]" "\ufffd")))
+
+(defn- unit-at
+  "L0 Promote: the number of character `i` of `s`."
+  [s i]
+  #?(:cljs (.charCodeAt s i) :default (int (nth s i))))
+
+(defn cut-text
+  "L1 Promote: the first `n` characters of `s`, or one fewer when the cut
+   would come between the two halves of one."
+  [s n]
+  (cond
+    (<= (count s) n)                                      s
+    (and (pos? n)
+         (<= 0xD800 (unit-at s (dec n)) 0xDBFF)
+         (<= 0xDC00 (unit-at s n) 0xDFFF))                (subs s 0 (dec n))
+    :else                                                 (subs s 0 n)))
+
 (defn- wire-key [k]
   (if (or (keyword? k) (string? k)) k (str k)))
 
@@ -67,10 +92,12 @@
   "L1 Promote: `x`, no collection, as a JSON writer accepts it."
   [x]
   (cond
-    (keyword? x)               (name-text x)
-    (or (symbol? x) (uuid? x)) (str x)
+    (string? x)                (whole-text x)
+    (keyword? x)               (whole-text (name-text x))
+    (symbol? x)                (whole-text (str x))
+    (uuid? x)                  (str x)
     (inst? x)                  (inst-text x)
-    (regex? x)                 (regex-source x)
+    (regex? x)                 (whole-text (regex-source x))
     (non-finite? x)            (str x)
     :else                      x))
 
@@ -78,13 +105,13 @@
   "L2 Promote: `x` as data any JSON writer accepts unchanged: keywords keep
    their namespace (:todo/add is \"todo/add\"), sets and seqs become vectors,
    uuids and insts become strings, a regex its pattern text, non-finite
-   numbers become strings (JSON has none). All shaping happens here, so the
-   codec runs with no options: ClojureWasm's write-str takes none and
-   refuses lists and sets."
+   numbers become strings (JSON has none), text is whole characters
+   (`whole-text`). All shaping happens here, so the codec runs with no
+   options: ClojureWasm's write-str takes none and refuses lists and sets."
   [x]
   (cond
     (nil? x)  nil
-    (map? x)  (into {} (map (fn [[k v]] [(name-text k) (->json-data v)])) x)
+    (map? x)  (into {} (map (fn [[k v]] [(whole-text (name-text k)) (->json-data v)])) x)
     (coll? x) (mapv ->json-data x)
     :else     (scalar->json x)))
 
@@ -170,18 +197,38 @@
   [x]
   (and (or (keyword? x) (symbol? x)) (not (prints-as-itself? x))))
 
+(defn- print-plain
+  "L0 Promote: `x` printed unabridged and without metadata or namespace-map
+   shorthand."
+  [x]
+  (binding [*print-length* nil
+            *print-level* nil
+            *print-meta* false
+            *print-namespace-maps* false]
+    (pr-str x)))
+
+(defn- with-whole-text
+  "L1 Promote: `x` with every string and name in it as `whole-text` has it."
+  [x]
+  (walk/postwalk (fn [y]
+                   (cond (string? y)                    (whole-text y)
+                         (or (keyword? y) (symbol? y)) (let [t (name-text y) w (whole-text t)] (if (= t w) y w))
+                         :else                          y))
+                 x))
+
 (defn print-edn
   "`x` printed as EDN text, unabridged and without metadata or namespace-map
    shorthand, so any EDN reader takes it back.
 
    A keyword or symbol whose text is not EDN is printed as the string of
    that text. JSON object keys arrive as keywords, whatever they hold, and a
-   printer escapes only strings."
+   printer escapes only strings. The text is whole characters (`whole-text`),
+   so it has a UTF-8 form."
   [x]
-  (binding [*print-length* nil
-            *print-level* nil
-            *print-meta* false
-            *print-namespace-maps* false]
-    (pr-str (if (some odd-name? (tree-seq coll? seq x))
-              (walk/postwalk #(if (odd-name? %) (name-text %) %) x)
-              x))))
+  (let [named (if (some odd-name? (tree-seq coll? seq x))
+                (walk/postwalk #(if (odd-name? %) (name-text %) %) x)
+                x)
+        text  (print-plain named)]
+    (if (= text (whole-text text))
+      text
+      (whole-text (print-plain (with-whole-text named))))))

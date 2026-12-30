@@ -37,6 +37,8 @@
     autonomous.bridge.http-smoke-test
     autonomous.mcp.transport-test
     autonomous.mcp.http-body-test
+    autonomous.domain.text-test
+    autonomous.ws-text-test
     autonomous.mcp.protocol-strata-test
     autonomous.ring-test
     autonomous.e2e.check-trifecta-test

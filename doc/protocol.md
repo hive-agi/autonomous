@@ -62,6 +62,10 @@ Numbers are JSON numbers, and many readers keep only a double: an integer
 beyond 2^53 loses its last digits in JavaScript. Declare such a value as a
 string.
 
+Text is whole characters. A surrogate without its other half has no UTF-8
+form: a sender MUST escape it or put U+FFFD in its place, and SHOULD cut a
+long text between characters.
+
 A receiver MAY refuse a message whose arrays and objects nest more than 128
 deep, as it refuses text that is not JSON. The bridge does. An answer too deep
 costs its own call and nothing else: the caller gets an `error`, and other

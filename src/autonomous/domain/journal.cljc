@@ -99,7 +99,7 @@
                                     (into [] (comp (take max-detail-items) (map walk)) x))
                 (string? x)     (if (> (count x) max-detail-chars)
                                   (do (reset! cut? true)
-                                      (str (subs x 0 max-detail-chars) cut-marker))
+                                      (str (wire/cut-text x max-detail-chars) cut-marker))
                                   x)
                 :else           x))]
       [(wire/->wire (walk v)) @cut?])))
