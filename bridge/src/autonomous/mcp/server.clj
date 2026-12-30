@@ -63,14 +63,22 @@
   [srv session]
   (fleet/surface (:fleet srv) session))
 
+(defn- revision
+  "L0 Promote: the MCP revision `session` negotiated, else the newest: a
+   client may call before it initializes."
+  [session]
+  (or (:protocolVersion session) (first p/supported-versions)))
+
 (defn list-tools
-  "L2 Pipeline: MCP tool definitions `session` may call: built-ins its
-   scopes allow, then the app's (an app tool cannot shadow a built-in
-   name). In a fleet, the tools of every app that is up, prefixed by app."
+  "L2 Pipeline: MCP tool definitions `session` may call, in the revision it
+   negotiated: built-ins its scopes allow, then the app's (an app tool
+   cannot shadow a built-in name). In a fleet, the tools of every app that
+   is up, prefixed by app."
   [srv session]
-  (let [own (:tools (manifest/project (builtin-snapshot srv) (s/grant session)))
-        app (remove #(contains? (:builtins srv) (:name %)) (:tools (app-surface srv session)))]
-    (mapv p/->mcp-tool (concat own app))))
+  (let [own      (:tools (manifest/project (builtin-snapshot srv) (s/grant session)))
+        app      (remove #(contains? (:builtins srv) (:name %)) (:tools (app-surface srv session)))
+        protocol (revision session)]
+    (mapv #(p/->mcp-tool % protocol) (concat own app))))
 
 (defn- call-builtin
   "L2 Pipeline: {:answer :session} of planning and running builtin
@@ -113,12 +121,6 @@
    an error, or nil for no reply at all."
   [session response]
   {:response response :session session})
-
-(defn- revision
-  "L0 Promote: the MCP revision `session` negotiated, else the newest: a
-   client may call before it initializes."
-  [session]
-  (or (:protocolVersion session) (first p/supported-versions)))
 
 (defn- call-response
   "L1 Promote: the step result of a tools/call `answer`, in the revision

@@ -28,7 +28,7 @@ A tool is something an agent may do. Register one with `reg-tool`:
 |---|---|---|
 | `:description` | what the tool does, written for the agent | required |
 | `:input` | malli schema of the args map; must describe a map | `[:map]` |
-| `:output` | malli schema of the result, advertised as `outputSchema` | none |
+| `:output` | malli schema of the result, advertised as `outputSchema` from MCP 2025-06-18 on | none |
 | `:handler` | `(fn [args grant] value)`; may return a promise or future | required for `:kind :fn` |
 | `:kind` | invocation strategy (see Extending) | `:fn` |
 | `:read-only?` | true when the tool changes nothing | `false` |

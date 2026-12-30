@@ -16,6 +16,7 @@
   []
   (a/reset-registry!)
   (a/reg-tool :todo/add {:description "Add a todo" :input [:map [:text :string]]
+                         :output [:map [:added :string]]
                          :handler (fn [{:keys [text]} _grant] {:added text})})
   (a/reg-tool :todo/sync {:description "Never settles" :handler (fn [_ _] (promise))}))
 
@@ -61,6 +62,18 @@
   (let [result (call-result "2025-06-18" "todo_add" {:text "milk"})]
     (is (= {:added "milk"} (json/read-json (text result))))
     (is (= {:added "milk"} (:structuredContent result)))))
+
+(deftest an-output-schema-is-listed-exactly-where-structured-content-is-answered
+  (doseq [[revision structured?] {"2024-11-05" false "2025-03-26" false "2025-06-18" true}]
+    (testing revision
+      (let [srv    (srv)
+            listed (get-in (server/handle srv (on-revision srv revision) (request "tools/list" {}))
+                           [:response :result :tools])
+            tool   (some #(when (= "todo_add" (:name %)) %) listed)
+            result (call-result revision "todo_add" {:text "milk"})]
+        (is (some? tool))
+        (is (= structured? (contains? tool :outputSchema)))
+        (is (= structured? (contains? result :structuredContent)))))))
 
 (deftest a-client-that-never-initialized-gets-the-newest-revision
   (is (= {:added "milk"}

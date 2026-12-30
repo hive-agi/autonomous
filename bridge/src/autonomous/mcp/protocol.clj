@@ -74,24 +74,29 @@
     (when (or (string? id) (number? id)) id)))
 
 (defn ->mcp-tool
-  "L1 Promote: MCP tool definition of a manifest tool entry."
-  [t]
-  (let [annotations (or (:annotations t)
-                        (let [hints (keep (fn [[source target]]
-                                            (when (contains? t source)
-                                              [target (get t source)]))
-                                          [[:read-only? :readOnlyHint]
-                                           [:destructive? :destructiveHint]
-                                           [:idempotent? :idempotentHint]
-                                           [:open-world? :openWorldHint]])]
-                          (when (seq hints) (into {} hints))))]
-    (into {} (remove (comp nil? val))
-          (cond-> {:name (:name t)
-                   :title (:title t)
-                   :description (:description t)
-                   :inputSchema (or (:input-schema t) {:type "object"})
-                   :annotations annotations}
-            (:output-schema t) (assoc :outputSchema (:output-schema t))))))
+  "L1 Promote: MCP tool definition of a manifest tool entry in protocol
+   `version` (the newest by default). The output schema is left out of a
+   version that does not define it: such a client also gets no
+   structuredContent to check against it."
+  ([t] (->mcp-tool t (first supported-versions)))
+  ([t version]
+   (let [annotations (or (:annotations t)
+                         (let [hints (keep (fn [[source target]]
+                                             (when (contains? t source)
+                                               [target (get t source)]))
+                                           [[:read-only? :readOnlyHint]
+                                            [:destructive? :destructiveHint]
+                                            [:idempotent? :idempotentHint]
+                                            [:open-world? :openWorldHint]])]
+                           (when (seq hints) (into {} hints))))]
+     (into {} (remove (comp nil? val))
+           (cond-> {:name (:name t)
+                    :title (:title t)
+                    :description (:description t)
+                    :inputSchema (or (:input-schema t) {:type "object"})
+                    :annotations annotations}
+             (and (:output-schema t) (revisions/feature? version :output-schema))
+             (assoc :outputSchema (:output-schema t)))))))
 
 (defn ->mcp-resource
   "L1 Promote: MCP resource definition of a manifest resource entry."
