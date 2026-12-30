@@ -19,6 +19,7 @@
             [autonomous.acceptance.wire :as wire]
             [autonomous.acceptance.witness :as witness]
             [autonomous.domain.answer :as answer]
+            [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]))
 
 (def ^:private ctx
@@ -308,6 +309,35 @@
       (is (answer/ok? a))
       (is (= :put (get-in a [:ok :op/route :route/method])))
       (is (= "/api/catalog/shelves/abc" (get-in a [:ok :op/route :route/path]))))))
+
+(deftest a-missing-or-unknown-effect-is-refused-by-its-own-name
+  (doseq [form [nil "blank" {:id 1}]
+          [effect refusal] {nil :unsupplied-effect, :archive :unknown-effect}]
+    (is (= refusal (answer/outcome (binding/resolve-binding
+                                    ctx (assoc (fx/action-binding {:id :op/x :effect :create :form form})
+                                               :binding/effect effect)))))))
+
+(deftest an-app-names-its-own-new-form
+  (let [resolved (fn [ctx effect form]
+                   (binding/resolve-binding ctx (fx/action-binding {:id :op/x :effect effect :form form})))
+        own      (assoc ctx :new-form-markers #{"blank" :blank})]
+    (testing "a marker the caller declares creates, beside the default ones"
+      (doseq [form ["blank" :blank "new" :new nil]]
+        (let [a (resolved own :create form)]
+          (is (answer/ok? a) (pr-str form (:error a)))
+          (is (= :form/new (get-in a [:ok :op/form-state]))))))
+    (testing "a marker nobody declared is refused by name, whatever the effect"
+      (doseq [effect [:create :update :delete :read]
+              form   ["blank" :blank]]
+        (let [a (resolved ctx effect form)]
+          (is (= :contradictory-binding (answer/outcome a)) (pr-str effect form))
+          (is (= form (get-in a [:error :data :unknown-marker])))
+          (is (str/includes? (str (get-in a [:error :message])) (pr-str form))))))
+    (testing "a workflow's app declares them for the whole plan"
+      (let [wf (assoc-in fx/writer-workflow
+                         [:workflow/cases 0 :case/steps 0 :step/binding :binding/form] "blank")]
+        (is (= :contradictory-binding (answer/outcome (plan/generate wf))))
+        (is (answer/ok? (plan/generate (assoc-in wf [:workflow/app :app/new-form-markers] ["blank"]))))))))
 
 (deftest a-save-that-declares-put-with-no-record-is-a-contradiction
   (let [a (binding/resolve-binding ctx (fx/action-binding {:id :op/x :effect :update :form nil}))]

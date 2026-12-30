@@ -50,13 +50,24 @@
 (def new-form-markers
   "What an application writes in a form slot to mean `a record that does not
    exist yet`. An app may name that form \"new\"; nil is the same
-   statement. Both are a NEW record, and both reach :create."
+   statement. Both are a NEW record, and both reach :create. An app adds its
+   own through `:new-form-markers` in the ctx of `resolve-binding`."
   #{nil "new" :new :form/new})
 
 (defn new-form?
-  "Is `form` the app's new-record form? See `new-form-markers`."
-  [form]
-  (contains? new-form-markers form))
+  "Is `form` the app's new-record form: one of `new-form-markers`, or of the
+   app's own `markers`?"
+  ([form] (new-form? form nil))
+  ([form markers]
+   (or (contains? new-form-markers form) (contains? (set markers) form))))
+
+(defn unknown-marker?
+  "Is `form` a string, keyword or symbol that is no new-record form? It says
+   neither a new record nor which one, so no effect covers it."
+  ([form] (unknown-marker? form nil))
+  ([form markers]
+   (and (or (string? form) (keyword? form) (symbol? form))
+        (not (new-form? form markers)))))
 
 (defn form-effect
   "The effect `form` reaches on its own.
@@ -64,14 +75,16 @@
    A new-record form has nothing yet to address, so a save CREATES. A form
    carrying `:id` addresses an existing record, so a save UPDATES. Anything
    else is unaddressable, and no effect covers it."
-  [form]
-  (cond
-    (new-form? form)                     :create
-    (and (map? form) (some? (:id form))) :update
-    :else                                nil))
+  ([form] (form-effect form nil))
+  ([form markers]
+   (cond
+     (new-form? form markers)             :create
+     (and (map? form) (some? (:id form))) :update
+     :else                                nil)))
 
-(defn form-state [form]
-  (if (new-form? form) :form/new :form/existing))
+(defn form-state
+  ([form] (form-state form nil))
+  ([form markers] (if (new-form? form markers) :form/new :form/existing)))
 
 (defn form-agrees?
   "Does `form` carry what `effect` needs to address its route?
@@ -80,26 +93,40 @@
    dispatch reaches both and only the form tells them apart. Delete and read
    are separate controls with their own dispatches, so they are not derived
    from a save's form state; they simply need an addressed record (:delete) or
-   nothing at all (:read). Holding all four to the create/update split would
+   nothing at all (:read), never an unknown marker. Holding all four to the create/update split would
    refuse every delete, which is a plan the app really serves."
-  [effect form]
-  (case effect
-    (:create :update) (= effect (form-effect form))
-    :delete           (and (map? form) (some? (:id form)))
-    :read             true
-    false))
+  ([effect form] (form-agrees? effect form nil))
+  ([effect form markers]
+   (case effect
+     (:create :update) (= effect (form-effect form markers))
+     :delete           (and (map? form) (some? (:id form)))
+     :read             (not (unknown-marker? form markers))
+     false)))
 
 (defn form-defect
   "Why `form` cannot reach `effect`, or nil when it can."
-  [effect form]
-  (when-not (form-agrees? effect form)
-    {:from-form {:effect (form-effect form) :state (form-state form)}
-     :declared  {:effect effect}
-     :needs     (case effect
-                  :create :form/new
-                  :update :form/existing
-                  :delete :form/existing
-                  :read   :form/any)}))
+  ([effect form] (form-defect effect form nil))
+  ([effect form markers]
+   (when-not (form-agrees? effect form markers)
+     (cond-> {:from-form {:effect (form-effect form markers) :state (form-state form markers)}
+              :declared  {:effect effect}
+              :needs     (case effect
+                           :create :form/new
+                           :update :form/existing
+                           :delete :form/existing
+                           :read   :form/any)}
+       (unknown-marker? form markers) (assoc :unknown-marker form)))))
+
+(defn- form-defect-text
+  "The sentence that tells the author of a binding what `defect` (form-defect)
+   found."
+  [{:keys [from-form declared unknown-marker] :as defect}]
+  (if (contains? defect :unknown-marker)
+    (str "the binding declares " (name (:effect declared)) " with the form "
+         (pr-str unknown-marker) ", which is no new-form marker this compile knows;"
+         " name it in :new-form-markers when the app means a new record")
+    (str "the binding declares " (name (:effect declared)) " but its form state ("
+         (name (:state from-form)) ") cannot reach it")))
 
 ;; =============================================================================
 ;; Route templates
@@ -225,7 +252,9 @@
    or a refusal naming exactly what is missing.
 
    `ctx` is {:controls {control-id decl} :routes [served route]
-             :transitions {event transition} :contract anchor-or-nil}.
+             :transitions {event transition} :contract anchor-or-nil
+             :new-form-markers [marker]}, the last one optional: what this
+   app writes in a form slot for a new record, beside `new-form-markers`.
 
    The binding DECLARES, and this checks rather than infers:
 
@@ -254,7 +283,8 @@
         declared    (:binding/expect binding)
         revision    (get-in binding [:binding/contract :contract/revision])
         want-method (get effects effect)
-        form-effect* (form-effect form)
+        markers     (:new-form-markers ctx)
+        form-error  (when want-method (form-defect effect form markers))
         route-authority (:route ctx)
         route-operation (route-op binding)
         authority-claim (:binding/authority binding)
@@ -281,12 +311,8 @@
                       (str (pr-str effect) " is not an effect this compiler knows")
                       {:want effect :known (vec (sort (keys effects)))})
 
-      (form-defect effect form)
-      (answer/refusal :contradictory-binding
-                      (str "the binding declares " (name effect)
-                           " but its form state (" (name (form-state form))
-                           ") cannot reach it")
-                      (form-defect effect form))
+      form-error
+      (answer/refusal :contradictory-binding (form-defect-text form-error) form-error)
 
       (nil? declared)
       (answer/refusal :unsupplied-expectation
@@ -399,7 +425,7 @@
                     :op/step        (:binding/step binding)
                     :op/control     control
                     :op/dispatch    dispatch
-                    :op/form-state  (form-state form)
+                    :op/form-state  (form-state form markers)
                     ;; args come from a MAP form only: the new-record form is
                     ;; the string "new", and taking it for a collection
                     ;; would walk its characters
