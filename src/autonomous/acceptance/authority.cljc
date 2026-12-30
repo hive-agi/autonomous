@@ -56,7 +56,7 @@
    what a write is."
   [contract]
   (when contract
-    {:authority/id      :authz/contract
+    {:authority/id      :authority/contract
      :authority/version (:registry-version contract)
      :authority/schema  (:schema-version contract)}))
 

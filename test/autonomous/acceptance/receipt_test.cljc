@@ -941,7 +941,7 @@
         (is (= :svc/v1 (get-in anchors [:wire :wire/id])))
         (is (= "0.3.0" (get-in anchors [:wire :wire/version])))
         (is (= :domain-spec/edn (get-in anchors [:wire :wire/format])))
-        (is (= :authz/contract (get-in anchors [:authority :authority/id])))
+        (is (= :authority/contract (get-in anchors [:authority :authority/id])))
         (is (= "2.4.0" (get-in anchors [:authority :authority/version])))
         (is (not= (get-in anchors [:wire :wire/version])
                   (get-in anchors [:authority :authority/version]))

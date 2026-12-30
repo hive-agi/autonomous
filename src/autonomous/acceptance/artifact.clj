@@ -166,4 +166,4 @@
 (defn contract-id-of
   "Identity of an authority projection."
   [contract]
-  {:id :authz/contract :version (:registry-version contract)})
+  {:id :authority/contract :version (:registry-version contract)})
