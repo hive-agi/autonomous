@@ -171,13 +171,19 @@
   (respond session (when (contains? msg :id)
                      (p/error (:id msg) :internal (or (ex-message e) (str e))))))
 
+(defn- message?
+  "L1 Promote: is JSON value `msg` a JSON-RPC request or notification?"
+  [msg]
+  (or (p/request? msg) (p/notification? msg)))
+
 (defn handle
-  "L2 Pipeline: response (or nil) and next session for one parsed message.
+  "L2 Pipeline: response (or nil) and next session for one parsed message,
+   any JSON value: one that is no JSON-RPC message is an invalid request.
    Never throws: an internal failure becomes a JSON-RPC internal error."
   [srv session msg]
   (cond
-    (and (not (p/request? msg)) (not (and (not (contains? msg :id)) (p/notification? msg))))
-    (respond session (p/error (:id msg) :invalid-request "not a JSON-RPC 2.0 request"))
+    (not (message? msg))
+    (respond session (p/error (when (map? msg) (:id msg)) :invalid-request "not a JSON-RPC 2.0 request"))
 
     (unhandled-notification? msg) (respond session nil)
 

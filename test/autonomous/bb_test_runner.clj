@@ -37,6 +37,7 @@
     autonomous.bridge.http-smoke-test
     autonomous.mcp.transport-test
     autonomous.mcp.http-body-test
+    autonomous.mcp.any-message-test
     autonomous.domain.text-test
     autonomous.ws-text-test
     autonomous.mcp.protocol-strata-test
