@@ -87,7 +87,7 @@ message Call {
   // :approval, a human Decision the answer carries.
   optional Approval approval = 10;
 
-  // :caller, the agent<->app join key (S7, card 20261127155655-4ebda860).
+  // :caller, the agent<->app join key (S7).
   optional Caller caller = 11;
 }
 

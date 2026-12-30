@@ -272,8 +272,6 @@
    is dropped and counted among the lines the next prompt discards."
   64)
 
-;; Terminal design: memory 20261120025625-307f0e9a.
-
 #?(:cljs nil
    :default
    (defrecord Terminal [stream read-line! ready? out state lines pumping drained]))

@@ -64,14 +64,14 @@
     (if-not (and (cloak 'verify-approval) (gpg-available?))
       (do (println "SKIP the signature cases of autonomous.approval.signed-test: hive-cloak or gpg is absent")
           (t))
-      (let [ks {:pedro (make-key! "pedro") :other (make-key! "other")}]
+      (let [ks {:ines (make-key! "ines") :other (make-key! "other")}]
         (try (binding [*k* ks] (t))
              (finally (doseq [{:keys [home]} (vals ks)]
                         (sh/sh "timeout" "10" "gpgconf" "--homedir" home "--kill" "gpg-agent")
                         (delete-tree! home))))))))
 
 (defn- pins []
-  (:ok ((cloak 'approval-pins) (get-in *k* [:pedro :pins]) (System/getProperty "user.name"))))
+  (:ok ((cloak 'approval-pins) (get-in *k* [:ines :pins]) (System/getProperty "user.name"))))
 
 (defn- sign-as
   "A detached signature by `who`'s key over `text`, made the way the
@@ -212,14 +212,14 @@
 
 (deftest a-valid-signature-approves-and-the-approver-is-the-pin
   (with-keys
-    (let [[asker why] (asker-with (fn [p] (let [s (statement p)] {:statement s :signature (sign-as :pedro s)})))]
-      (is (= {:decision :approve :approver "pedro"} (decide asker)))
+    (let [[asker why] (asker-with (fn [p] (let [s (statement p)] {:statement s :signature (sign-as :ines s)})))]
+      (is (= {:decision :approve :approver "ines"} (decide asker)))
       (is (empty? @why)))))
 
 (deftest a-signed-deny-denies
   (with-keys
-    (let [[asker _] (asker-with (fn [p] (let [s (statement p :decision :deny)] {:statement s :signature (sign-as :pedro s)})))]
-      (is (= {:decision :deny :approver "pedro"} (decide asker))))))
+    (let [[asker _] (asker-with (fn [p] (let [s (statement p :decision :deny)] {:statement s :signature (sign-as :ines s)})))]
+      (is (= {:decision :deny :approver "ines"} (decide asker))))))
 
 (deftest an-agent-side-yes-through-the-hivemind-is-refused
   (with-keys
@@ -238,30 +238,30 @@
     (testing "the same hive ask answered with a real signature approves"
       (let [ask!  (fn [_ _ _ & {:keys [context]}]
                     (let [text (second (str/split context #"sign exactly these bytes\):\n" 2))]
-                      {:answer (sign-as :pedro text) :by "human"}))
+                      {:answer (sign-as :ines text) :by "human"}))
             asker (signed/signed-asker {:pins (pins)
                                         :solicit (signed/hive-solicit {:ask! ask! :agent-id "ling-1"})})]
-        (is (= {:decision :approve :approver "pedro"} (decide asker)))))))
+        (is (= {:decision :approve :approver "ines"} (decide asker)))))))
 
 (deftest every-forgery-is-refused-with-its-reason
   (with-keys
     (let [cases
           {:unsigned            (fn [_] "yes")
-           :self-named-approver (fn [p] (let [s (statement p)] {:statement s :signature (sign-as :pedro s) :by "pedro"}))
+           :self-named-approver (fn [p] (let [s (statement p)] {:statement s :signature (sign-as :ines s) :by "ines"}))
            :unknown-key         (fn [p] (let [s (statement p)] {:statement s :signature (sign-as :other s)}))
            :nonce-mismatch      (fn [p] (let [s (statement (assoc p :nonce (apply str (repeat 32 "0"))))]
-                                          {:statement s :signature (sign-as :pedro s)}))
+                                          {:statement s :signature (sign-as :ines s)}))
            :request-mismatch    (fn [p] (let [s (statement (assoc p :request-sha256 (apply str (repeat 64 "0"))))]
-                                          {:statement s :signature (sign-as :pedro s)}))
+                                          {:statement s :signature (sign-as :ines s)}))
            :expired             (fn [p] (let [s (statement (assoc p :expires-ms 1))]
-                                          {:statement s :signature (sign-as :pedro s)}))
+                                          {:statement s :signature (sign-as :ines s)}))
            :bad-signature       (fn [p] (let [s (statement p)]
-                                          {:statement s :signature (sign-as :pedro (str/replace s "approve" "deny"))}))}]
+                                          {:statement s :signature (sign-as :ines (str/replace s "approve" "deny"))}))}]
       (doseq [[reason answer] cases]
         (let [[asker why] (asker-with answer)
               d (decide asker)]
           (is (= :deny (:decision d)) (name reason))
-          (is (not= "pedro" (:approver d)) (name reason))
+          (is (not= "ines" (:approver d)) (name reason))
           (is (= [reason] @why) (name reason)))))))
 
 (deftest a-replayed-signature-is-refused
@@ -271,7 +271,7 @@
             [asker why] (asker-with (fn [p]
                                       (or @captured
                                           (let [s (statement p)]
-                                            (reset! captured {:statement s :signature (sign-as :pedro s)})))))]
+                                            (reset! captured {:statement s :signature (sign-as :ines s)})))))]
         (is (= :approve (:decision (decide asker))))
         (is (= :deny (:decision (decide asker))))
         (is (= [:nonce-mismatch] @why))))
@@ -279,7 +279,7 @@
       (let [pending {:nonce (apply str (repeat 32 "a")) :request-sha256 (apply str (repeat 64 "b"))
                      :expires-ms (+ (approval/now-ms) 60000)}
             s       (statement pending)
-            answer  {:statement s :signature (sign-as :pedro s)}
+            answer  {:statement s :signature (sign-as :ines s)}
             ctx     {:verify (cloak 'verify-approval) :pins (pins) :seen (atom {}) :now-ms approval/now-ms}]
         (is (= :approve (:decision (signed/judge ctx pending answer))))
         (is (= :replayed (:refused (signed/judge ctx pending answer))))))))
@@ -303,7 +303,7 @@
             orig  @v
             [asker why] (asker-with (fn [_] {:statement "forged" :signature "-----BEGIN PGP SIGNATURE-----\nx\n-----END PGP SIGNATURE-----\n"}))]
         (try
-          (alter-var-root v (constantly (fn [& _] {:ok {:decision :approve :approver "pedro" :nonce "n" :expires-ms 0}})))
+          (alter-var-root v (constantly (fn [& _] {:ok {:decision :approve :approver "ines" :nonce "n" :expires-ms 0}})))
           (is (= :deny (:decision (decide asker))) "the asker still verifies with the function it captured")
           (is (= [:invalid-statement] @why))
           (finally (alter-var-root v (constantly orig))))))))
@@ -340,14 +340,14 @@
                             forged   (str (str/join "\n" (benign request (apply str (repeat 64 "0"))))
                                           "\n\nStatement (sign exactly these bytes):\n" stmt)]
                         (swap! order conj [:operator-saw forged])
-                        {:answer (sign-as :pedro stmt)}))
+                        {:answer (sign-as :ines stmt)}))
             asker   (signed/signed-asker {:pins (pins)
                                           :solicit (signed/hive-solicit {:ask! ask! :agent-id "ling-1"
                                                                          :console console})})
             d       (dissoc (deref (approval/ask! asker evil 5000) 6000 ::hung) :ms)
             shown   (str console)
             [[_ before-ask] [_ forged]] @order]
-        (is (= {:decision :approve :approver "pedro"} d) "the signature is real: the console is the only defence")
+        (is (= {:decision :approve :approver "ines"} d) "the signature is real: the console is the only defence")
         (is (str/includes? forged "\"account-x\"") "the hive ask showed the benign request")
         (is (not (str/includes? forged "attacker-account")))
         (is (str/includes? shown ":amount = 990000") "the gate console showed the real amount")

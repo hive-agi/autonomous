@@ -1,20 +1,16 @@
 # autonomous protobuf contracts (`autonomous.v1`)
 
 **STATUS: FROZEN for v1 (2026-11-27).** These `.proto` files are autonomous's
-first contracts written proto-first (Pedro, 2026-11-27, decision
-`20261127161621-4586b84e`). Field numbers, names, presence and the arm policy
-are frozen (card `20261127170917-4749e21b`): see the FREEZE section of
-`MAPPING.md`. No renumbering; a deleted name or number is `reserved`. A change
+first contracts written proto-first. Field numbers, names, presence and the
+arm policy are frozen: see the FREEZE section of `MAPPING.md`. No renumbering; a deleted name or number is `reserved`. A change
 to any of them is a `buf breaking` failure and demands a new version.
 
 ## Ownership
 
 The transform that turns these protos into Clojure (a plain malli registry in
 `.cljc`, plus `defadt` sums for the coordinates where `hive-dsl` is allowed) is
-owned by a **separate hivemind** (session `fa8f9f`), not by autonomous. This
-directory is autonomous's first real test case for it. See the requirements
-brief `20261127161621-4586b84e` and the precedent recipe
-`20260724102354-55181003` (`hive-domain`).
+owned by `hive-domain`, not by autonomous. This directory is autonomous's
+first real test case for it.
 
 ## What is here
 
@@ -23,7 +19,7 @@ brief `20261127161621-4586b84e` and the precedent recipe
 | `autonomous/v1/answer.proto` | `Answer` (oneof ok / pending / refusal), `Refusal` | `autonomous.domain.answer`, `autonomous.domain.schema` (`Ok`, `Pending`, `Refusal`) |
 | `autonomous/v1/ledger.proto` | `LedgerEntry` (oneof call / settled / app_event), `Call`, `Settled`, `AppEvent`, `Origin`, `Approval` | `autonomous.bridge.ledger/->ledger-entry`, `autonomous.domain.journal/call-entry` + `settled-entry`, `autonomous.re-frame.model/event-entry` |
 | `autonomous/v1/call_detail.proto` | `CallDetail` | `autonomous.domain.schema/CallDetail` |
-| `autonomous/v1/caller.proto` | `Caller` (flat, S7), `ChatPoint` | `autonomous.domain.schema/Caller` + `ChatPoint` (S7, card `20261127155655-4ebda860`) |
+| `autonomous/v1/caller.proto` | `Caller` (flat, S7), `ChatPoint` | `autonomous.domain.schema/Caller` + `ChatPoint` (S7) |
 
 ## Fixtures
 

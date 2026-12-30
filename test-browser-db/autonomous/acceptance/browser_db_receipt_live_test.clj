@@ -293,8 +293,8 @@
       (testing "a real browser edit cannot borrow a different persisted UUID"
         (db/sql container (str "INSERT INTO created_groups (id, name) VALUES "
                             "('0b5e11f0-0000-4000-8000-000000000001', 'before'), "
-                            "('831452c3-3d30-4944-b23f-4333dd31c989', 'after');"))
-        (exercise-addressed-edit container "831452c3-3d30-4944-b23f-4333dd31c989" :incomplete)
+                            "('0b5e11f0-0000-4000-8000-000000000002', 'after');"))
+        (exercise-addressed-edit container "0b5e11f0-0000-4000-8000-000000000002" :incomplete)
         (exercise-addressed-edit container "0b5e11f0-0000-4000-8000-000000000001" :passed))
       (testing "actual service-only 403 with independent before and after SQL"
         (db/sql container "CREATE TABLE denial_effects (group_id text NOT NULL);")

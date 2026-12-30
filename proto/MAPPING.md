@@ -101,7 +101,7 @@ never be reused. The wire is pinned by the descriptor in
    family and any type an app invents), `Call.outcome` / `Settled.outcome`
    (`:ok` / `:pending` / a refusal type), tool names and sources are **strings**,
    never enums. The transform emits a `defadt` only for a **real oneof** and for
-   **enums** (fa8f9f, card answer Q2), so these stay open.
+   **enums** (a settled question), so these stay open.
 6. **`ORIGIN_UNSPECIFIED` is a wire-only sentinel.** `Origin` is a closed enum
    whose `= 0` value is `ORIGIN_UNSPECIFIED`; it is recorded on the wire but
    **refused on domain admission** rather than admitted as a business value
@@ -214,7 +214,7 @@ They are carried as `google.protobuf.Value`, which maps to JSON data. The
 | map | object | keys stringified |
 
 **The ACL REFUSES what JSON cannot represent; it never stringifies silently**
-(fa8f9f, card answer Q1). On the **proto/JSON** wire:
+(a settled question). On the **proto/JSON** wire:
 
 - **A keyword in VALUE position is refused** (`:contract/edn-only-value`,
   `:what :keyword`). A keyword as a *map key* is fine (stringified); a keyword
@@ -320,7 +320,7 @@ Mirrors `autonomous.domain.journal/call-entry`.
 | `answer_truncated` | `answer/truncated?` | `:answer/truncated?` | `journal/with-answer` (S6) | mirrored |
 | `error` | `error` | `:error` | `journal/call-entry` | mirrored |
 | `approval` | `approval` | `:approval` | `journal/call-entry`, `with-approval` | mirrored |
-| `caller` | `caller` | `:caller` | S7 (card `20261127155655-4ebda860`) | **new** (in flight; shape pinned later) |
+| `caller` | `caller` | `:caller` | S7 | **new** (in flight; shape pinned later) |
 
 Notes:
 - **`outcome`**: `answer/outcome` returns the keyword `:ok`, `:pending`, or the
@@ -413,9 +413,8 @@ Mirrors `autonomous.domain.schema/CallDetail` (a `{:closed true}` map).
 
 ### Caller reconcile (S7 landed)
 
-S7 landed on branch `feat/caller-coordinate` @ `633ece9` (card
-`20261127155655-4ebda860`). The EDN shape there is **FLAT**:
-`autonomous.domain.schema/Caller` is
+S7 landed on branch `feat/caller-coordinate` @ `633ece9`. The EDN
+shape there is **FLAT**: `autonomous.domain.schema/Caller` is
 
 ```clojure
 [:map
@@ -484,7 +483,7 @@ Mirrors `autonomous.domain.schema/ChatPoint` (S7) and the chat-point type
 
 - `run_id` keeps the kebab spelling from ChatPoint (`:run-id`), **not** the
   snake `run_id` the ledger's `->view` would suggest. The join key uses the
-  existing chat-point names (Pedro's correction on the card), so the ChatPoint
+  existing chat-point names, so the ChatPoint
   spelling wins.
 - **`Correlation` message is REMOVED** from this draft; its two fields are
   inlined as `Caller.run_task_id` and `Caller.run_attempt`. Field numbers 2 and
@@ -503,7 +502,7 @@ Mirrors `autonomous.domain.schema/ChatPoint` (S7) and the chat-point type
    cross-language portability, these five fields switch to `bytes`.
 2. **`Refusal.type`: string vs enum.** String, because the set is open
    (`ErrorType` is `:keyword`, apps invent types). An enum would freeze it.
-   Confirm with the transform hivemind that open keyword sets stay strings.
+   Confirm with the transform's owner that open keyword sets stay strings.
 3. **`LedgerEntry` body: oneof vs the current `:entry/data` EDN string.** The
    draft structures it; a codec must still be able to read the old EDN string
    (v1 readers) if the durable record is not migrated at once.
