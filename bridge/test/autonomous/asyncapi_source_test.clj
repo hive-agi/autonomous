@@ -15,11 +15,11 @@
             [clojure.test :refer [deftest is testing]]
             [autonomous.asyncapi.read :as read]))
 
-(def bundle (:ok (load/load-bundle "test/fixtures/asyncapi/nats-events.yaml")))
+(def bundle (:ok (load/load-bundle "test/fixtures/asyncapi/library-events.yaml")))
 
-(def expose {"crm.phone.state.v1" {:scope :crm/read :capacity 3}})
+(def expose {"desk.scanner.state.v1" {:scope :desk/read :capacity 3}})
 
-(def phone {:Phone "whatsapp" :From "closed" :To "open" :At "2026-11-19T12:00:00Z"})
+(def scanner {:Scanner "north desk" :Before "asleep" :Now "awake" :SeenAt "2026-11-19T12:00:00Z"})
 
 (defn- connected
   "A bus and a port on it, with a deterministic clock."
@@ -30,20 +30,20 @@
      [b (:ok (port/connect :asyncapi.memory/bus
                            {:bus b :at (fn [] (swap! c inc))}))])))
 
-(defn- granted [actor] {:actor actor :scopes #{:crm/read :read}})
+(defn- granted [actor] {:actor actor :scopes #{:desk/read :read}})
 
 (defn- with-surface [f]
   (let [[b p] (connected)
         s     (:ok (asyncapi/surface bundle {:port p :expose expose}))
-        uri   (str "asyncapi://crm.phone.state.v1")
+        uri   (str "asyncapi://desk.scanner.state.v1")
         res   (get-in s [:resources uri])]
     (try (f b s uri res) (finally (asyncapi/stop! (:live s))))))
 
 (deftest a-resource-answers-what-was-published-since-its-last-read
   (with-surface
     (fn [b _ uri res]
-      (memory/publish! b "crm.phone.state.v1" phone)
-      (memory/publish! b "crm.phone.state.v1" (assoc phone :To "closed"))
+      (memory/publish! b "desk.scanner.state.v1" scanner)
+      (memory/publish! b "desk.scanner.state.v1" (assoc scanner :Now "asleep"))
       (let [a ((:read res) (granted "agent-a"))]
         (is (answer/ok? a))
         (is (= 2 (count (get-in a [:ok :messages]))) "both messages, oldest first")
@@ -55,18 +55,18 @@
 (deftest a-second-read-answers-only-the-new-messages
   (with-surface
     (fn [b _ _ res]
-      (memory/publish! b "crm.phone.state.v1" phone)
+      (memory/publish! b "desk.scanner.state.v1" scanner)
       ((:read res) (granted "agent-a"))
-      (memory/publish! b "crm.phone.state.v1" (assoc phone :To "unknown"))
+      (memory/publish! b "desk.scanner.state.v1" (assoc scanner :Now "silent"))
       (let [a ((:read res) (granted "agent-a"))]
         (is (= 1 (count (get-in a [:ok :messages]))))
-        (is (= "unknown" (get-in a [:ok :messages 0 :payload :To])))
+        (is (= "silent" (get-in a [:ok :messages 0 :payload :Now])))
         (is (= 2 (get-in a [:ok :cursor])))))))
 
 (deftest cursors-are-per-reader-and-per-session
   (with-surface
     (fn [b _ _ res]
-      (memory/publish! b "crm.phone.state.v1" phone)
+      (memory/publish! b "desk.scanner.state.v1" scanner)
       (is (= 1 (count (get-in ((:read res) (granted "a")) [:ok :messages]))))
       (testing "another actor still sees the message"
         (is (= 1 (count (get-in ((:read res) (granted "b")) [:ok :messages])))))
@@ -79,9 +79,9 @@
 (deftest actor-and-session-names-cannot-alias-a-cursor
   (with-surface
     (fn [b _ _ res]
-      (memory/publish! b "crm.phone.state.v1" phone)
+      (memory/publish! b "desk.scanner.state.v1" scanner)
       (is (= 1 (get-in ((:read res) (granted "a/s")) [:ok :cursor])))
-      (is (= [phone]
+      (is (= [scanner]
              (mapv :payload
                    (get-in ((:read res) (assoc (granted "a") :session "s"))
                            [:ok :messages])))))))
@@ -90,7 +90,7 @@
   (with-surface
     (fn [b s _ res]
       (let [first-page (promise) resume (promise) calls (atom 0)
-            uri "asyncapi://crm.phone.state.v1"
+            uri "asyncapi://desk.scanner.state.v1"
             entry (get-in s [:live :taps uri])
             page-fn (fn [store reader t limit]
                       (when (= 1 (swap! calls inc))
@@ -99,22 +99,22 @@
                       (read/claim-page store reader t limit))
             read-page #(read/read-tap (:tap entry) (:store entry) entry
                                       (granted "a") page-fn)]
-        (memory/publish! b "crm.phone.state.v1" phone)
+        (memory/publish! b "desk.scanner.state.v1" scanner)
         (is (some? res) "the registry exposes the same resource")
         (let [delayed (future (read-page))]
           (try
             (is (true? (deref first-page 5000 false)))
-            (memory/publish! b "crm.phone.state.v1" phone)
+            (memory/publish! b "desk.scanner.state.v1" scanner)
             (is (= [1 2] (mapv :seq (get-in (read-page) [:ok :messages]))))
             (finally (deliver resume true)))
-          (is (= {:subject "crm.phone.state.v1" :cursor 2 :messages [] :dropped 0}
+          (is (= {:subject "desk.scanner.state.v1" :cursor 2 :messages [] :dropped 0}
                  (:ok (deref delayed 5000 nil))))
           (is (= 2 (get-in (read-page) [:ok :cursor]))))))))
 
 (deftest the-ring-is-bounded-per-resource
   (with-surface
     (fn [b _ _ res]
-      (dotimes [i 5] (memory/publish! b "crm.phone.state.v1" (assoc phone :n i)))
+      (dotimes [i 5] (memory/publish! b "desk.scanner.state.v1" (assoc scanner :n i)))
       (let [a ((:read res) (granted "a"))]
         (is (= 3 (count (get-in a [:ok :messages]))) "capacity 3")
         (is (= 5 (get-in a [:ok :cursor])))
@@ -124,9 +124,9 @@
 (deftest dropped-is-reported-once-to-the-reader-that-missed
   (with-surface
     (fn [b _ _ res]
-      (dotimes [i 2] (memory/publish! b "crm.phone.state.v1" phone))
+      (dotimes [i 2] (memory/publish! b "desk.scanner.state.v1" scanner))
       ((:read res) (granted "a"))
-      (dotimes [i 5] (memory/publish! b "crm.phone.state.v1" phone))
+      (dotimes [i 5] (memory/publish! b "desk.scanner.state.v1" scanner))
       (let [first-read  ((:read res) (granted "a"))
             second-read ((:read res) (granted "a"))]
         (is (= 2 (get-in first-read [:ok :dropped])))
@@ -135,8 +135,8 @@
 (deftest a-non-conforming-payload-is-kept-and-flagged
   (with-surface
     (fn [b _ _ res]
-      (memory/publish! b "crm.phone.state.v1" {:Phone "whatsapp"})
-      (memory/publish! b "crm.phone.state.v1" phone)
+      (memory/publish! b "desk.scanner.state.v1" {:Scanner "north desk"})
+      (memory/publish! b "desk.scanner.state.v1" scanner)
       (let [ms (get-in ((:read res) (granted "a")) [:ok :messages])]
         (is (= 2 (count ms)) "the bad one is not dropped")
         (is (false? (:conforms? (first ms))))
@@ -146,15 +146,15 @@
 (deftest a-subject-outside-the-filter-never-reaches-the-tap
   (with-surface
     (fn [b _ _ res]
-      (memory/publish! b "user.events.created" {:user_id "u"})
-      (memory/publish! b "crm.phone.state.v1" phone)
+      (memory/publish! b "member.events.joined" {:card "LF000001"})
+      (memory/publish! b "desk.scanner.state.v1" scanner)
       (is (= 1 (count (get-in ((:read res) (granted "a")) [:ok :messages])))))))
 
 (deftest stop-unsubscribes-and-nothing-arrives-after
   (let [[b p] (connected)
         s     (:ok (asyncapi/surface bundle {:port p :expose expose}))
-        res   (get-in s [:resources "asyncapi://crm.phone.state.v1"])]
-    (memory/publish! b "crm.phone.state.v1" phone)
+        res   (get-in s [:resources "asyncapi://desk.scanner.state.v1"])]
+    (memory/publish! b "desk.scanner.state.v1" scanner)
     (asyncapi/stop! (:live s))
     (is (empty? (memory/subscribers-of b)) "every subscription is gone")
     (is (= 1 (count (get-in ((:read res) (granted "a")) [:ok :messages])))
@@ -175,8 +175,8 @@
                           ((:subscribe p) filter handler))))]
     (is (answer/refused?
          (asyncapi/surface bundle {:port broken
-                                   :expose {"crm.phone.state.v1" {}
-                                            "user.events.created" {}}})))
+                                   :expose {"desk.scanner.state.v1" {}
+                                            "member.events.joined" {}}})))
     (is (empty? (memory/subscribers-of b)))))
 
 (deftest a-missing-or-broken-port-is-refused
@@ -192,9 +192,9 @@
                 #(asyncapi/install! bundle {:port p :expose expose}))]
     (try
       (is (answer/ok? a))
-      (is (= ["asyncapi://crm.phone.state.v1"] (get-in a [:ok :registered])))
-      (let [r (get-in @st [:resources "asyncapi://crm.phone.state.v1"])]
-        (is (= #{:crm/read} (:scopes r)))
+      (is (= ["asyncapi://desk.scanner.state.v1"] (get-in a [:ok :registered])))
+      (let [r (get-in @st [:resources "asyncapi://desk.scanner.state.v1"])]
+        (is (= #{:desk/read} (:scopes r)))
         (is (fn? (:read r)))
         (is (= "application/json" (:mime r))))
       (finally (asyncapi/stop! (get-in a [:ok :live]))))))
@@ -202,13 +202,13 @@
 (deftest runtime-reads-return-one-page-value
   (let [[b p] (connected)
         st (registry/instance)
-        uri "asyncapi://crm.phone.state.v1"
+        uri "asyncapi://desk.scanner.state.v1"
         installed (registry/with-instance st #(asyncapi/install! bundle {:port p :expose expose}))]
     (try
-      (memory/publish! b "crm.phone.state.v1" phone)
+      (memory/publish! b "desk.scanner.state.v1" scanner)
       (let [value (registry/with-instance st #(invoke/read! uri (granted "a")))]
         (is (= 1 (get-in value [:ok :value :cursor])))
-        (is (= phone (get-in value [:ok :value :messages 0 :payload])))
+        (is (= scanner (get-in value [:ok :value :messages 0 :payload])))
         (is (not (contains? (get-in value [:ok :value]) :ok))))
       (finally (asyncapi/stop! (get-in installed [:ok :live]))))))
 
@@ -219,8 +219,8 @@
       (is (answer/ok? s))
       (is (= "asyncapi" (get-in s [:ok :app :name])) "the default app name")
       (is (empty? (get-in s [:ok :tools])) "a source of resources derives no tools")
-      (is (= #{"asyncapi://crm.phone.state.v1"} (set (keys (get-in s [:ok :resources])))))
+      (is (= #{"asyncapi://desk.scanner.state.v1"} (set (keys (get-in s [:ok :resources])))))
       (testing "the resource spec compiles the way the registry compiles it"
-        (is (answer/ok? (affordance/->resource "asyncapi://crm.phone.state.v1"
-                                               (get-in s [:ok :resources "asyncapi://crm.phone.state.v1"])))))
+        (is (answer/ok? (affordance/->resource "asyncapi://desk.scanner.state.v1"
+                                               (get-in s [:ok :resources "asyncapi://desk.scanner.state.v1"])))))
       (finally (asyncapi/stop! (get-in s [:ok :live]))))))

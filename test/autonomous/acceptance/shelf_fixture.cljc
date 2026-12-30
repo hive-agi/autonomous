@@ -1,5 +1,5 @@
-(ns autonomous.acceptance.planos-fixture
-  "The pinned Planos slice, as DECLARED data.
+(ns autonomous.acceptance.shelf-fixture
+  "The shelves of an invented library catalog, as DECLARED data.
 
    Three anchors are deliberately kept apart here, because conflating them is
    exactly how a generated suite comes to assert a contract that does not
@@ -8,18 +8,18 @@
      1. the APP declaration  - controls, dispatches and served routes. This is
                                the application's own vocabulary and is declared
                                here, because nothing else owns it.
-     2. the WIRE artifact    - the released DomainSpec. It is NOT transcribed:
+     2. the WIRE artifact    - the DomainSpec file. It is NOT transcribed:
                                `wire-pin` names its identity and digest, and
-                               the test reads the real file through
+                               the test reads the file through
                                autonomous.acceptance.artifact. An operation
                                this fixture lists that the artifact does not
                                export is a wire gap, and the compiler refuses
                                it rather than planning it.
-     3. the AUTHORITY        - the authz-contract projection. Also not
+     3. the AUTHORITY        - the authority projection. Also not
                                transcribed: `authz-pin` names its revision and
                                digest, and the capability of a persona is
                                DERIVED from the projection's own composites.
-                               A fixture that listed WRITE_REFERENCE holders by
+                               A fixture that listed WRITE_CATALOG holders by
                                hand would re-introduce the duplicate this slice
                                exists to remove.
 
@@ -37,72 +37,60 @@
 ;; =============================================================================
 
 (def wire-pin
-  "Identity of the released DomainSpec this slice is written against.
-
-   funeraria-domain-spec v0.9.0, commit 2cf9540c14cc26520042a9ea1bf3c8b556d3486b,
-   modules/reference/src-generated/funeraria/domain/generated/reference.cljc.
+  "Identity of the DomainSpec this slice is written against,
+   test/fixtures/acceptance/catalog_spec.edn.
 
    The digest is what makes a checkout difference a named refusal: the wrong
    artifact is a different contract, never a new normal."
-  {:artifact/sha256       "e083babd8f3490bd20a7c2bf8dcf1e8b57cbc65a3cbb755888476ae95d2ef8dd"
-   :artifact/wire-id      :reference/v1
+  {:artifact/sha256       "7d0354f7160a9d502237743720f7a514fce2dc1e39b6bfadf93f1ed241d1abd7"
+   :artifact/wire-id      :catalog/v1
    :artifact/wire-version "0.1.0"
-   :artifact/format       :domain-spec/edn
-   :artifact/revision     "funeraria-domain-spec@v0.9.0"
-   :artifact/commit       "2cf9540c14cc26520042a9ea1bf3c8b556d3486b"})
+   :artifact/format       :domain-spec/edn})
 
 (def authz-pin
-  "Identity of the authz-contract projection this slice is written against.
-
-   registry 1.27.0, schema 1.0, as projected at auth-contract commit
-   b37504f (feat(contract): projecao do registry 1.27.0 com o alias
-   /NotasFalecimento). The checkout has since moved to 1.28.0; both numbers are
-   recorded so the drift is visible instead of silently re-baselined."
-  {:artifact/sha256            "89e2b47f454cfb6a08f29fdc659ca498601fd6ba6e5201eba405da96b993d4ad"
-   :artifact/registry-version  "1.27.0"
+  "Identity of the authority projection this slice is written against,
+   test/fixtures/acceptance/authority.edn: registry 2.4.0, schema 1.0. A later
+   edition, 2.5.0, lies beside it; both numbers are recorded so the drift is
+   visible instead of silently re-baselined."
+  {:artifact/sha256            "c209f2927e28a139efcc39d59b887c0842d2e815825d14e24a67a06f82b23be7"
+   :artifact/registry-version  "2.4.0"
    :artifact/schema-version    "1.0"
-   :artifact/revision          "auth-contract@b37504f"
-   :artifact/commit            "b37504f"
-   :artifact/current-version   "1.28.0"})
+   :artifact/current-version   "2.5.0"})
 
 ;; =============================================================================
 ;; The app declaration
 ;; =============================================================================
 
 (def controls
-  "The four controls planos-action-graph.edn records on :page/catalogos."
-  {:planos/selecionar {:control/label "Planos"    :control/dispatch [:catalogos/catalogo]}
-   :planos/cadastrar  {:control/label "Cadastrar" :control/dispatch [:catalogos/enviar]}
-   :planos/salvar     {:control/label "Salvar"    :control/dispatch [:catalogos/enviar]}
-   :planos/excluir    {:control/label "Excluir"   :control/dispatch [:reference/delete-groups]}})
+  "The four controls of the shelf page."
+  {:shelf/open   {:control/label "Shelves"   :control/dispatch [:catalog/open]}
+   :shelf/add    {:control/label "Add"       :control/dispatch [:catalog/submit]}
+   :shelf/save   {:control/label "Save"      :control/dispatch [:catalog/submit]}
+   :shelf/remove {:control/label "Take down" :control/dispatch [:catalog/take-down]}})
 
 (def transitions
-  "Where each dispatch ends, from the graph's :events + :routes."
-  {:catalogos/catalogo      {:transition/http [{:method :get :path "/api/reference/groups"}]}
-   :catalogos/enviar        {:transition/http [{:method :post :path "/api/reference/groups"}
-                                               {:method :put  :path "/api/reference/groups/{id}"}]}
-   :reference/delete-groups {:transition/http [{:method :delete :path "/api/reference/groups/{id}"}]}})
+  "Where each dispatch ends."
+  {:catalog/open      {:transition/http [{:method :get :path "/api/catalog/shelves"}]}
+   :catalog/submit    {:transition/http [{:method :post :path "/api/catalog/shelves"}
+                                         {:method :put  :path "/api/catalog/shelves/{id}"}]}
+   :catalog/take-down {:transition/http [{:method :delete :path "/api/catalog/shelves/{id}"}]}})
 
 (def routes
-  "The routes sisf-reference serves, with their handler QNs.
+  "The routes the invented catalog service serves, with their handler QNs.
 
    These are the APP's served routes, which is a different document from the
    wire artifact: a route says where a request lands, the DomainSpec says which
-   domain operation exists. The office-writer receipt recorded POST
-   /api/reference/groups answering 201 at sisf-reference
-   cd5eb3047030fca32eef5f7d8d1e81f60270161f; the primary checkout mounts the
-   GET routes and its OpenAPI advertises createGroup. That difference is pin
-   drift on the route document and is recorded, not resolved here."
-  [{:route/method :get    :route/template "/api/reference/groups"
-    :route/handler 'sisf-reference.internal.presentation/Handlers.ListGroups}
-   {:route/method :get    :route/template "/api/reference/groups/{id}"
-    :route/handler 'sisf-reference.internal.presentation/Handlers.GetGroup}
-   {:route/method :post   :route/template "/api/reference/groups"
-    :route/handler 'sisf-reference.internal.presentation/Handlers.CreateGroup}
-   {:route/method :put    :route/template "/api/reference/groups/{id}"
-    :route/handler 'sisf-reference.internal.presentation/Handlers.UpdateGroup}
-   {:route/method :delete :route/template "/api/reference/groups/{id}"
-    :route/handler 'sisf-reference.internal.presentation/Handlers.DeleteGroup}])
+   domain operation exists."
+  [{:route/method :get    :route/template "/api/catalog/shelves"
+    :route/handler 'larkfield-catalog.http/Handlers.ListShelves}
+   {:route/method :get    :route/template "/api/catalog/shelves/{id}"
+    :route/handler 'larkfield-catalog.http/Handlers.GetShelf}
+   {:route/method :post   :route/template "/api/catalog/shelves"
+    :route/handler 'larkfield-catalog.http/Handlers.CreateShelf}
+   {:route/method :put    :route/template "/api/catalog/shelves/{id}"
+    :route/handler 'larkfield-catalog.http/Handlers.UpdateShelf}
+   {:route/method :delete :route/template "/api/catalog/shelves/{id}"
+    :route/handler 'larkfield-catalog.http/Handlers.DeleteShelf}])
 
 (def reliance
   "The AUTHORITY revision this slice is pinned to, and nothing else.
@@ -110,16 +98,16 @@
    No grants table: who holds what is DERIVED from the projection the compile
    reads (autonomous.acceptance.authority), so this file cannot disagree with
    it. Only the revision anchor lives here."
-  {:contract/version         "1.27.0"
-   :contract/known-revisions ["1.27.0"]})
+  {:contract/version         "2.4.0"
+   :contract/known-revisions ["2.4.0"]})
 
 (def ^:private handler
-  {:create 'sisf-reference.internal.presentation/Handlers.CreateGroup
-   :update 'sisf-reference.internal.presentation/Handlers.UpdateGroup
-   :delete 'sisf-reference.internal.presentation/Handlers.DeleteGroup
-   ;; a read of the collection addresses the collection: ListGroups, not
-   ;; GetGroup, which takes an id the collection path does not carry
-   :read   'sisf-reference.internal.presentation/Handlers.ListGroups})
+  {:create 'larkfield-catalog.http/Handlers.CreateShelf
+   :update 'larkfield-catalog.http/Handlers.UpdateShelf
+   :delete 'larkfield-catalog.http/Handlers.DeleteShelf
+   ;; a read of the collection addresses the collection: ListShelves, not
+   ;; GetShelf, which takes an id the collection path does not carry
+   :read   'larkfield-catalog.http/Handlers.ListShelves})
 
 (def ^:private expected
   {:create {:expect/method :post :expect/status 201}
@@ -137,16 +125,16 @@
   "The wire operation each effect is declared against.
 
    These are CLAIMS about the released artifact, and the compiler checks them
-   against it. Two of the three mutation claims are false for reference/v1
-   v0.1.0 - it exports GetGroup and ListGroups and no mutation at all - which
+   against it. Two of the three mutation claims are false for catalog/v1
+   v0.1.0 - it exports GetShelf and ListShelves and no mutation at all - which
    is the gap this slice measures rather than papers over."
-  {:create :reference.v1/create-group
-   :update :reference.v1/update-group
-   :delete :reference.v1/delete-group
-   :read   :reference.v1/get-group})
+  {:create :catalog.v1/create-shelf
+   :update :catalog.v1/update-shelf
+   :delete :catalog.v1/delete-shelf
+   :read   :catalog.v1/get-shelf})
 
 (defn action-binding
-  "One declared write against the Planos collection.
+  "One declared write against the shelf collection.
 
    The repetition the declarations carry is real: the base path, the authority
    revision, the handler the route is served by, the declared status and the
@@ -162,15 +150,15 @@
   {:binding/id             id
    :binding/control        (or control
                                (case effect
-                                 :create :planos/cadastrar
-                                 :update :planos/salvar
-                                 :delete :planos/excluir
-                                 :read   :planos/selecionar))
+                                 :create :shelf/add
+                                 :update :shelf/save
+                                 :delete :shelf/remove
+                                 :read   :shelf/open))
    :binding/dispatch       (or dispatch
                                (case effect
-                                 :delete [:reference/delete-groups]
-                                 [:catalogos/catalogo]))
-   :binding/base-path      "/api/reference/groups"
+                                 :delete [:catalog/take-down]
+                                 [:catalog/open]))
+   :binding/base-path      "/api/catalog/shelves"
    :binding/form           form
    :binding/effect         effect
    :binding/expect         (get expected effect)
@@ -191,22 +179,21 @@
   {:step/name name :step/binding action :checks (vec checks)})
 
 (def writer-workflow
-  "The writer case: create, then edit, then delete - the three writes the
-   office-writer receipt exercised end to end.
+  "The writer case: create, then edit, then delete - three writes.
 
    Compiled WITHOUT a wire anchor this plans as declared, which is the legacy
    behaviour a caller that supplies no artifact keeps. Compiled WITH the
-   reference/v1 v0.1.0 anchor it is refused at the first step, because that
-   artifact declares no create-group: the case cannot be planned against a
+   catalog/v1 v0.1.0 anchor it is refused at the first step, because that
+   artifact declares no create-shelf: the case cannot be planned against a
    contract the wire does not export."
-  {:workflow/id      :wf/planos-write
+  {:workflow/id      :wf/shelf-write
    :workflow/version "1"
-   :workflow/contract {:contract/version "1.27.0"}
+   :workflow/contract {:contract/version "2.4.0"}
    :workflow/context {:contract reliance}
    :workflow/app {:app/controls controls :app/routes routes :app/transitions transitions}
    :workflow/cases
-   [{:case/id      :case/escritorio-write
-     :case/persona :escritorio
+   [{:case/id      :case/librarian-write
+     :case/persona :librarian
      :case/intent  :intent/write
      :case/expects {:route-answered    {:expect/status 201}
                     :effect-written    {:expect/status 200}
@@ -218,17 +205,17 @@
             (check :create :route-answered))
       (step :update
             (action-binding {:id :op/update :effect :update
-                             :form {:id "34ad904f-50f0-4380-af42-05e32115246a"
-                                    :name "PGS-combined-20261128212756-Plano"
-                                    :description "Descri\u00e7\u00e3o revisada em homologa\u00e7\u00e3o"}})
+                             :form {:id "0b5e11f0-0000-4000-8000-000000000003"
+                                    :name "Atlases, east wall"
+                                    :description "Maps \u2014 \u00e9dition fa\u00e7ade"}})
             (check :update :effect-written))
       (step :delete
             (action-binding {:id :op/delete :effect :delete
-                             :form {:id "34ad904f-50f0-4380-af42-05e32115246a"}})
+                             :form {:id "0b5e11f0-0000-4000-8000-000000000003"}})
             (check :delete :effect-deleted))]}]})
 
 (defn- http-action-binding [action operation]
-  (-> (action-binding (assoc action :dispatch [:catalogos/enviar]))
+  (-> (action-binding (assoc action :dispatch [:catalog/submit]))
       (update :binding/contract dissoc :contract/operation)
       (assoc-in [:binding/contract :contract/openapi-operation] operation)))
 
@@ -243,8 +230,8 @@
   [step-name operation origin form value]
   (let [action (http-action-binding {:id (keyword "op" (name step-name))
                                      :effect step-name :form form
-                                     :authority {:authority/persona :escritorio
-                                                 :authority/capability :perm/WRITE_REFERENCE}}
+                                     :authority {:authority/persona :librarian
+                                                 :authority/capability :perm/WRITE_CATALOG}}
                                     operation)
         id (:id form)
         status (get-in action [:binding/expect :expect/status])
@@ -269,30 +256,30 @@
    Edit addresses a separately seeded UUID and requires that UUID in its response."
   [origin create-value update-form]
   (assoc writer-workflow
-         :workflow/id :wf/planos-native-write
+         :workflow/id :wf/shelf-native-write
          :workflow/cases
-         [{:case/id :case/escritorio-write
-           :case/persona :escritorio
+         [{:case/id :case/librarian-write
+           :case/persona :librarian
            :case/intent :intent/write
-           :case/steps [(browser-write-step :create "createGroup" origin nil create-value)
-                        (browser-write-step :update "updateGroup" origin update-form
+           :case/steps [(browser-write-step :create "createShelf" origin nil create-value)
+                        (browser-write-step :update "updateShelf" origin update-form
                                             (dissoc update-form :id))]}]))
 
 (defn native-direct-denial-workflow
-  "Declare an authenticated direct edit by a persona missing WRITE_REFERENCE."
+  "Declare an authenticated direct edit by a persona missing WRITE_CATALOG."
   [origin update-form]
   (let [expect {:expect/status 403 :expect/refusal "capability-denied"}
         action (-> (http-action-binding {:id :op/denied-update :effect :update :form update-form
-                                         :authority {:authority/persona :agentes
-                                                     :authority/capability :perm/WRITE_REFERENCE
+                                         :authority {:authority/persona :volunteer
+                                                     :authority/capability :perm/WRITE_CATALOG
                                                      :authority/expect :denied}}
-                                        "updateGroup")
+                                        "updateShelf")
                    (assoc :binding/expect (assoc expect :expect/method :put)))]
     (assoc writer-workflow
-           :workflow/id :wf/planos-native-denial
+           :workflow/id :wf/shelf-native-denial
            :workflow/cases
-           [{:case/id :case/agentes-denied-update
-             :case/persona :agentes
+           [{:case/id :case/volunteer-denied-update
+             :case/persona :volunteer
              :case/intent :intent/denial
              :case/steps
              [(assoc (step :update action
@@ -307,60 +294,58 @@
 (def read-workflow
   "A case whose only step names an operation the released wire DOES export.
 
-   :reference.v1/get-group is in reference/v1 v0.1.0, so this plans with the
+   :catalog.v1/get-shelf is in catalog/v1 v0.1.0, so this plans with the
    anchor supplied. It is the positive half of the same check: the compiler is
    not refusing mutations out of hand, it is reading the artifact."
-  {:workflow/id      :wf/planos-read
+  {:workflow/id      :wf/shelf-read
    :workflow/version "1"
-   :workflow/contract {:contract/version "1.27.0"}
+   :workflow/contract {:contract/version "2.4.0"}
    :workflow/context {:contract reliance}
    :workflow/app {:app/controls controls :app/routes routes :app/transitions transitions}
    :workflow/cases
-   [{:case/id      :case/escritorio-read
-     :case/persona :escritorio
+   [{:case/id      :case/librarian-read
+     :case/persona :librarian
      :case/intent  :intent/read
      :case/expects {:route-answered {:expect/status 200}}
      :case/steps
      [(step :select
             (action-binding {:id :op/read :effect :read
-                             :form {:id "34ad904f-50f0-4380-af42-05e32115246a"}
-                             :operation :reference.v1/get-group
-                             :authority {:authority/persona :escritorio
-                                         :authority/capability :perm/READ_REFERENCE}})
+                             :form {:id "0b5e11f0-0000-4000-8000-000000000003"}
+                             :operation :catalog.v1/get-shelf
+                             :authority {:authority/persona :librarian
+                                         :authority/capability :perm/READ_CATALOG}})
             (check :select :route-answered))]}]})
 
 (def denial-workflow
-  "The denial case: the agentes persona reaches no catalog at all.
+  "The denial case: the volunteer persona reaches no catalog at all.
 
    The app still DECLARES all four controls - the point is that the authority
-   withholds the persona, not that the UI is absent. The receipt records seven
-   refused actions, zero reference mutation requests, HTTP unchanged and
-   Postgres unchanged.
+   withholds the persona, not that the UI is absent.
 
-   `:perm/READ_REFERENCE` is the capability the step needs, and in registry
-   1.27.0 the agentes composite does not carry it while the escritorio one
+   `:perm/READ_CATALOG` is the capability the step needs, and in registry
+   2.4.0 the volunteer composite does not carry it while the librarian one
    does. That is a fact projected from the artifact, not a table kept here."
-  {:workflow/id      :wf/planos-denial
+  {:workflow/id      :wf/shelf-denial
    :workflow/version "1"
-   :workflow/contract {:contract/version "1.27.0"}
+   :workflow/contract {:contract/version "2.4.0"}
    :workflow/context {:contract reliance}
    :workflow/app {:app/controls controls :app/routes routes :app/transitions transitions}
    :workflow/cases
-   [{:case/id      :case/agentes-denied
-     :case/persona :agentes
+   [{:case/id      :case/volunteer-denied
+     :case/persona :volunteer
      :case/intent  :intent/denial
      :case/expects {:route-answered {:expect/refusal "not-available"}}
      :case/steps
      [(step :select
             (-> (action-binding {:id :op/denied-select :effect :read
-                                 :form {:id "34ad904f-50f0-4380-af42-05e32115246a"}
-                                 :operation :reference.v1/get-group})
+                                 :form {:id "0b5e11f0-0000-4000-8000-000000000003"}
+                                 :operation :catalog.v1/get-shelf})
                 ;; This step declares NO :authority requirement, and that is the
                 ;; point: the denial is the declared OUTCOME (the persona is
                 ;; refused at run time), not a capability the step needs to
                 ;; compile. Declaring the capability here would make the
                 ;; compiler refuse the very case whose job is to record the
-                ;; refusal. That agentes holds no READ_REFERENCE is proven
+                ;; refusal. That volunteer holds no READ_CATALOG is proven
                 ;; separately, from the projection itself.
                 (assoc :binding/expect {:expect/refusal "not-available"}))
             (check :select :route-answered))]}]})

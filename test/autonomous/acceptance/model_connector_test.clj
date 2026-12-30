@@ -3,7 +3,7 @@
    Samples retain sampled provenance; one generated form travels through the
    existing planner, runner and replay path against a hermetic service."
   (:require [autonomous.acceptance.plan :as plan]
-            [autonomous.acceptance.planos-fixture :as fixture]
+            [autonomous.acceptance.shelf-fixture :as fixture]
             [autonomous.acceptance.receipt :as receipt]
             [autonomous.acceptance.testing :as testing]
             [autonomous.domain.answer :as answer]
@@ -151,7 +151,7 @@
         compiled (testing/compile-sampled generated-workflow sample)]
     (is (false? (m/validate form-schema invalid)))
     (is (= :route-not-served (answer/outcome compiled)))
-    (is (= "/api/reference/groups/"
+    (is (= "/api/catalog/shelves/"
            (get-in compiled [:error :data :want :path])))))
 
 (deftest generated-plan-runs-and-replays-through-the-existing-receipt-path
@@ -163,7 +163,7 @@
         p (:ok compiled)
         svc (service-adapter sample)
         request {:plan p :run/id (str "sample-" seed "-" (name (:sample/label sample)))
-                 :run/case :case/escritorio-write}
+                 :run/case :case/librarian-write}
         run (receipt/run {:diagnosis diagnosis :adapters [(:adapter svc)] :sensors []}
                          request)
         r (:ok run)

@@ -5,10 +5,11 @@
 
    CallEntry  the entry of one tool call: actor, tool, outcome and duration,
               plus the CallDetail the app opted into: the session, the args
-              as sent with redacted paths, an Ok call's answer (bounded),
-              the refusal."
+              as sent with redacted paths, an Ok call's answer, the
+              refusal, each bounded."
   (:require [autonomous.domain.answer :as answer]
-            [autonomous.domain.wire :as wire]))
+            [autonomous.domain.wire :as wire]
+            [clojure.string :as str]))
 
 (def empty-journal {:seq 0 :entries []})
 
@@ -34,10 +35,24 @@
 
 (def redacted "<redacted>")
 
+(defn- key-text
+  "L0: the text of map key or path step `k`, a keyword's without its colon."
+  [k]
+  (if (keyword? k) (subs (str k) 1) (str k)))
+
+(defn- names-key?
+  "L0: does path step `step` name map key `k`? Keys are compared by name, so
+   :token names :token, \"token\" and :user/token; a step with a namespace
+   names only the key with the same whole text."
+  [step k]
+  (or (= step k)
+      (= (key-text step) (key-text k))
+      (and (or (keyword? k) (symbol? k)) (= (key-text step) (name k)))))
+
 (defn- mask-path
   "L1: `v` with the value at `path` replaced by `replacement`; the empty
-   path is `v` itself. Maps and vectors are stepped through: a missing
-   key, an index out of range or a non-integer step into a vector is an
+   path is `v` itself. Maps (every key the step names, `names-key?`) and
+   vectors are stepped through: a missing key, an index out of range or a non-integer step into a vector is an
    absent path and adds nothing. nil holds nothing to hide and is kept.
    Any other value the path stops at before it is consumed (a string, a
    set, a number) is masked whole, because the path promised a secret
@@ -47,7 +62,8 @@
     replacement
     (let [[k & more] path]
       (cond
-        (map? v)    (if (contains? v k) (assoc v k (mask-path replacement (get v k) more)) v)
+        (map? v)    (reduce (fn [m mk] (assoc m mk (mask-path replacement (get m mk) more)))
+                            v (filterv #(names-key? k %) (keys v)))
         (vector? v) (if (and (int? k) (< -1 k (count v)))
                       (assoc v k (mask-path replacement (nth v k) more))
                       v)
@@ -56,7 +72,9 @@
 
 (defn redact-paths
   "`m` with the value at every path of `paths` (vectors of keys or
-   indices) replaced by `replacement`, default `redacted`. A path that
+   indices) replaced by `replacement`, default `redacted`. Keys are
+   compared by name: [:token] also masks the string key token and
+   :user/token. A path that
    misses a map key or a vector index adds nothing; the empty path
    replaces `m` itself. A path that stops at any other non-nil value
    before it is consumed (a string where a vector of cookies was
@@ -68,15 +86,29 @@
    (reduce (partial mask-path replacement) m paths)))
 
 (def max-detail-items
-  "The most items a journaled detail value (:args or :answer) keeps in any
-   sequence or set; shared by both, so neither can blow up an entry (the
+  "The most items a journaled detail value (:args, :answer or :error) keeps in
+   any sequence or set; shared, so none of them can blow up an entry (the
    ledger prints the whole entry as one string)."
   wire/max-items)
 
 (def max-detail-chars
-  "The longest string kept in a journaled detail value (:args or :answer);
-   the rest is cut and cut-marker appended. Shared by both."
+  "The longest string kept in a journaled detail value (:args, :answer or
+   :error); the rest is cut and cut-marker appended."
   1000)
+
+(def max-detail-nodes
+  "The most values, at every depth together, one journaled detail value keeps."
+  (* 2 max-detail-items))
+
+(def max-detail-text
+  "The most characters of strings, keywords and keys, together, one journaled
+   detail value keeps."
+  100000)
+
+(def max-detail-depth
+  "How deep the collections of a journaled detail value nest; what lies deeper
+   is replaced by cut-marker."
+  100)
 
 (def cut-marker
   "L0: what a string the journal's size bound cut ends with."
@@ -94,41 +126,116 @@
               :else       x))]
     (marked (wire/->wire v))))
 
-(defn- bounded-detail
-  "L0 Promote: wire-form `v` bounded for the journal, the one definition
-   shared by :args and :answer: any sequence or set keeps its first
-   max-detail-items, any string its first max-detail-chars (cut-marker
-   appended). Answers [bounded cut?]; cut? is true when anything was cut,
-   at any depth. Never throws."
+(defn marked?
+  "L1: does wire-form `v` hold a value or a key that redaction masked or the
+   size bound cut, at any depth?"
   [v]
-  (let [cut? (atom false)]
-    (letfn [(walk [x]
+  (cond
+    (string? v) (or (= redacted v) (str/ends-with? v cut-marker))
+    (map? v)    (boolean (some (fn [[k x]] (or (marked? k) (marked? x))) v))
+    (coll? v)   (boolean (some marked? v))
+    :else       false))
+
+(defn- bounded-detail
+  "L0 Promote: `v` in wire form, bounded for the journal, the one definition
+   shared by :args, :answer, :error and :caller. Any collection, a map
+   included, keeps its first max-detail-items; any string, keyword or key its
+   first max-detail-chars (as a string, cut-marker appended); all of it
+   together max-detail-nodes values and max-detail-text characters, nested
+   max-detail-depth deep. Answers [bounded cut?]; cut? is true when anything
+   was cut or dropped. Reads no more of an endless sequence than it keeps."
+  [v]
+  (let [cut?  (volatile! false)
+        nodes (volatile! max-detail-nodes)
+        chars (volatile! max-detail-text)]
+    (letfn [(cut [x] (vreset! cut? true) x)
+            (text [x s]
+              (let [room (min max-detail-chars @chars)
+                    n    (count s)]
+                (vswap! chars - (min n room))
+                (if (> n room) (cut (str (wire/cut-text s room) cut-marker)) x)))
+            (fill [to depth step x]
+              (loop [acc (transient to), xs (seq x), n 0]
+                (cond
+                  (nil? xs) (persistent! acc)
+                  (or (= n max-detail-items) (not (pos? @nodes)) (not (pos? @chars)))
+                  (cut (persistent! acc))
+                  :else (do (vswap! nodes dec)
+                            (recur (conj! acc (step depth (first xs))) (next xs) (inc n))))))
+            (entry [depth [k y]]
+              (let [k (if (or (keyword? k) (string? k)) k (str k))]
+                [(text k (if (keyword? k) (key-text k) k)) (walk depth y)]))
+            (walk [depth x]
               (cond
-                (map? x)        (into {} (map (fn [[k y]] [k (walk y)])) x)
-                (set? x)        (do (when (> (count x) max-detail-items) (reset! cut? true))
-                                    (into #{} (comp (take max-detail-items) (map walk)) x))
-                (sequential? x) (do (when (or (wire/cut? x) (> (count x) max-detail-items)) (reset! cut? true))
-                                    (into [] (comp (take max-detail-items) (map walk)) x))
-                (string? x)     (if (> (count x) max-detail-chars)
-                                  (do (reset! cut? true)
-                                      (str (wire/cut-text x max-detail-chars) cut-marker))
-                                  x)
-                :else           x))]
-      [(wire/->wire (walk v)) @cut?])))
+                (or (nil? x) (boolean? x) (int? x) (double? x)) x
+                (string? x)                      (text x x)
+                (or (keyword? x) (symbol? x))    (text x (str x))
+                (number? x)                      (text x (str x))
+                (or (uuid? x) (inst? x))         x
+                (and (coll? x) (zero? depth))    (cut cut-marker)
+                (map? x)                         (fill {} (dec depth) entry x)
+                (set? x)                         (fill #{} (dec depth) walk x)
+                (sequential? x)                  (do (when (wire/cut? x) (cut x))
+                                                     (fill [] (dec depth) walk x))
+                (wire/exception-data x)          (walk depth (wire/exception-data x))
+                :else                            (let [w (wire/->wire x)]
+                                                   (if (coll? w) (walk depth w) (text w (str w))))))]
+      (let [bounded (walk max-detail-depth v)]
+        [bounded @cut?]))))
+
+(def ^:private entry-parts
+  "The first steps that send a :redact path into another part of the entry
+   than the args."
+  #{:answer :error :caller :approval})
+
+(defn- paths-under
+  "L0: the rests of the `redact` paths that start at `part`."
+  [part redact]
+  (into [] (comp (filter #(= part (first %))) (map rest)) redact))
+
+(defn- mask-echoes
+  "L0: map `m` with the `redact` paths that point into the args masked inside
+   every map it holds under a key named input or args: the args, echoed. Any
+   other `m` is unchanged."
+  [m redact]
+  (let [paths (into [] (remove #(contains? entry-parts (first %))) redact)]
+    (if (and (map? m) (seq paths))
+      (into m (keep (fn [[k v]]
+                      (when (and (map? v) (contains? #{"input" "args"} (key-text k)))
+                        [k (redact-paths v paths)])))
+            m)
+      m)))
 
 (defn- with-answer
   "L0 Promote: `entry` with the Ok value of Answer `ans` kept as :answer, in
    wire form, bounded by the shared detail bound (bounded-detail), with the
-   :redact paths that start at :answer masked inside it, and
+   :redact paths that start at :answer masked inside it, the paths into the
+   args masked where it echoes them (mask-echoes), and
    :answer/truncated? true when the bound cut it. An Ok answers only: a
    Pending or a refusal leaves the entry unchanged. Total: never throws."
   [entry ans detail]
   (if (answer/ok? ans)
     (let [redact       (:redact detail)
-          paths        (into [] (comp (filter #(= :answer (first %))) (map rest)) redact)
           [value cut?] (bounded-detail (:ok ans))]
-      (cond-> (assoc entry :answer (redact-paths value paths))
+      (cond-> (assoc entry :answer (-> (mask-echoes value redact)
+                                       (redact-paths (paths-under :answer redact))))
         cut? (assoc :answer/truncated? true)))
+    entry))
+
+(defn- with-error
+  "L0 Promote: `entry` with the refusal of Answer `ans` kept as :error,
+   bounded by the shared detail bound (bounded-detail), with the :redact
+   paths that start at :error masked inside it, the paths into the args
+   masked where its :data echoes them (mask-echoes), and :error/truncated?
+   true when the bound cut it. A refusal only: an Ok or a Pending leaves the
+   entry unchanged. Total: never throws."
+  [entry ans detail]
+  (if (answer/refused? ans)
+    (let [redact       (:redact detail)
+          [value cut?] (bounded-detail (:error ans))
+          value        (if (map? (:data value)) (update value :data mask-echoes redact) value)]
+      (cond-> (assoc entry :error (redact-paths value (paths-under :error redact)))
+        cut? (assoc :error/truncated? true)))
     entry))
 
 (defn- with-caller
@@ -140,9 +247,8 @@
    entry without a caller is unchanged. Total: never throws."
   [entry detail]
   (if-let [c (:caller detail)]
-    (let [paths        (into [] (comp (filter #(= :caller (first %))) (map rest)) (:redact detail))
-          [value cut?] (bounded-detail c)]
-      (cond-> (assoc entry :caller (redact-paths value paths))
+    (let [[value cut?] (bounded-detail c)]
+      (cond-> (assoc entry :caller (redact-paths value (paths-under :caller (:redact detail))))
         cut? (assoc :caller/truncated? true)))
     entry))
 
@@ -166,7 +272,8 @@
    with :args? the args as sent, bounded, :redact paths replaced,
    :args/truncated? true when the bound cut them; with :answers? an Ok
    answer's value, bounded, :redact paths under :answer masked,
-   :answer/truncated? when cut; with :errors? a refusal's :error."
+   :answer/truncated? when cut; with :errors? a refusal's :error, bounded,
+   :redact paths under :error masked, :error/truncated? when cut."
   [tool-name args grant ans ms detail]
   (let [[bounded cut?] (when (:args? detail) (bounded-detail (or args {})))]
     (cond-> {:kind    :autonomous/call
@@ -190,7 +297,7 @@
       (with-answer ans detail)
 
       (and (:errors? detail) (answer/refused? ans))
-      (assoc :error (shown (:error ans)))
+      (with-error ans detail)
 
       :always
       (with-caller detail)
@@ -200,8 +307,9 @@
 
 (defn settled-entry
   "The entry saying how the async call parked as `id` ended: Answer `ans`.
-   With the app's CallDetail :errors? on, a refusal's :error is kept, as
-   call-entry keeps it for a call refused at once; with :answers? on, an Ok
+   With the app's CallDetail :errors? on, a refusal's :error is kept,
+   bounded, :redact paths under :error masked, :error/truncated? when cut,
+   as call-entry keeps it for a call refused at once; with :answers? on, an Ok
    answer's value is kept, bounded, :redact paths under :answer masked,
    :answer/truncated? when cut, as call-entry keeps it. A human approval
    Decision the answer carries is kept as :approval (see call-entry)."
@@ -213,7 +321,7 @@
     (with-answer ans detail)
 
     (and (:errors? detail) (answer/refused? ans))
-    (assoc :error (shown (:error ans)))
+    (with-error ans detail)
 
     :always
     (with-approval ans detail)))

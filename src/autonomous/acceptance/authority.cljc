@@ -1,12 +1,13 @@
 (ns autonomous.acceptance.authority
-  "Project an authz-contract projection into per-persona capabilities.
+  "Project an authority document into per-persona capabilities.
 
-   The authority is `libs/auth-contract/resources/authz_contract/contract.edn`,
-   the kcctl projection of `terraform/keycloak-terraform/services/registry.yaml`.
+   The document is one EDN map another project releases: `:registry-version`,
+   `:schema-version`, `:atomic-capabilities` and `:composites`, a map of
+   persona name to the names its composite role holds.
    A persona's capabilities are derived here from that projection \u2014 the
    INTERSECTION of its composite with the atomic capabilities the same document
    declares \u2014 so no member is written down by hand and a system role that
-   rides along inside a composite (`\"funcionario\"`) never reads as a
+   rides along inside a composite (`\"staff\"`) never reads as a
    capability.
 
    Pure. Data in, a capability set out.")
@@ -55,7 +56,7 @@
    what a write is."
   [contract]
   (when contract
-    {:authority/id      :authz/contract
+    {:authority/id      :authority/contract
      :authority/version (:registry-version contract)
      :authority/schema  (:schema-version contract)}))
 

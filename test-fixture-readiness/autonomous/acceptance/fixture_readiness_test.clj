@@ -146,7 +146,7 @@
         (is (= (mapv (fn [[run-id]] {:run/id run-id :run/case :case/denial}) variants)
                @calls))))))
 
-(def ^:private span-service "sisf-reference-fixture")
+(def ^:private span-service "larkfield-catalog-fixture")
 (def ^:private trace-check-id :check/trace)
 
 (defn- traced-case-plan [origin]

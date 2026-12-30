@@ -36,6 +36,17 @@
          (<= 0xDC00 (unit-at s n) 0xDFFF))                (subs s 0 (dec n))
     :else                                                 (subs s 0 n)))
 
+(defn exception-data
+  "What `->wire` makes of exception `x`: {:class :message}, with :data when it carries
+   ex-data. nil when `x` is no exception."
+  [x]
+  (when (instance? #?(:clj Throwable :cljs js/Error) x)
+    (let [data (ex-data x)]
+      (cond-> {:class   #?(:clj  (.getName (class x))
+                           :cljs (if (instance? ExceptionInfo x) "ExceptionInfo" (str (.-name x))))
+               :message (ex-message x)}
+        (some? data) (assoc :data data)))))
+
 (defn- wire-key [k]
   (if (or (keyword? k) (string? k)) k (str k)))
 
@@ -85,6 +96,7 @@
     (sequential? x) (bounded ->wire x)
     #?@(:cljs [(array? x) (->wire (vec x))
                (object? x) (->wire (js->clj x))])
+    (exception-data x) (->wire (exception-data x))
     :else           (str x)))
 
 (defn- name-text

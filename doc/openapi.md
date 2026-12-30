@@ -8,14 +8,14 @@ change to the service. Only the operations you name become tools.
          '[autonomous.openapi.load :as load]
          '[autonomous.openapi.invoke :as oinv])
 
-(def spec (:ok (load/load-bundle "libs/openapi/sisf-payment.yaml"))) ; follows ./common.yaml refs
+(def spec (:ok (load/load-bundle "api/lending.yaml"))) ; follows ./common.yaml refs
 
 (openapi/install! spec
-  {:prefix    "payment"                                   ; tools payment_getPayment, ...
-   :base-url  "https://staging.example/api/payment"       ; required, never taken from `servers`
+  {:prefix    "lending"                                   ; tools lending_getLoan, ...
+   :base-url  "https://staging.example/api/lending"       ; required, never taken from `servers`
    :principal (oinv/bearer (fn [grant] (token-for (:actor grant))))
-   :expose    {"getPayment"   {:scope :payment/read}
-               "listPayments" {:scope :payment/read}}})
+   :expose    {"getLoan"   {:scope :lending/read}
+               "listLoans" {:scope :lending/read}}})
 ```
 
 ## How it works

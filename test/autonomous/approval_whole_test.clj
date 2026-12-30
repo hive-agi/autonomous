@@ -117,10 +117,10 @@
     (is (= journal/cut-marker (peek (get-in (first (trace/dump)) [:attrs :autonomous.args :to]))) "in a trace")
     (is (= journal/cut-marker (peek (get-in (trace/error-info (ex-info "no" {:rows long})) [:data :rows])))))
   (testing "a refusal kept in the journal"
-    (is (= [1 journal/cut-marker]
-           (let [cut (with-meta [1] (meta (wire/->wire (range (inc wire/max-items)))))]
-             (get-in (journal/settled-entry "p1" {:error {:type :x :message "m" :data {:rows cut}}} {:errors? true})
-                     [:error :data :rows])))))
+    (let [cut   (with-meta [1] (meta (wire/->wire (range (inc wire/max-items)))))
+          entry (journal/settled-entry "p1" {:error {:type :x :message "m" :data {:rows cut}}} {:errors? true})]
+      (is (= [1] (get-in entry [:error :data :rows])))
+      (is (true? (:error/truncated? entry)))))
   (testing "a stack trace"
     (let [deep  (try ((fn f [n] (if (zero? n) (throw (ex-info "no" {})) (inc (f (dec n))))) 60)
                      (catch Exception e e))

@@ -5,7 +5,7 @@
             [clojure.edn :as edn]
             [clojure.string :as str]
             [clojure.test :refer [deftest is]]
-            [autonomous.acceptance.planos-fixture :as fixture])
+            [autonomous.acceptance.shelf-fixture :as fixture])
   (:import (java.io File StringWriter)))
 
 (defn- workflow-file []
@@ -35,7 +35,7 @@
         (is (str/includes? first-dot "1  CREATE"))
         (is (< (.indexOf first-dot "1  CREATE") (.indexOf first-dot "2  UPDATE")))
         (is (< (.indexOf first-dot "2  UPDATE") (.indexOf first-dot "3  DELETE")))
-        (is (str/includes? first-dot "reference.v1/create-group"))
+        (is (str/includes? first-dot "catalog.v1/create-shelf"))
         (is (str/includes? first-dot "Expected HTTP 201"))
         (is (str/includes? (dot/graph->dot {:graph/nodes [{:node/id :w :node/type :workflow
                                                            :node/source-id "quote\\\"\nline"}]
@@ -64,7 +64,7 @@
 
 (deftest graph-cli-renders-a-real-png-without-writing-binary-to-stdout
   (let [f (workflow-file)
-        output (File. "target/codex-acceptance-smoke/planos-acceptance.png")
+        output (File. "target/codex-acceptance-smoke/shelf-acceptance.png")
         out (StringWriter.)
         stderr (StringWriter.)]
     (.mkdirs (.getParentFile output))

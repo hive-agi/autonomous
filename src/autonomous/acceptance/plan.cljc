@@ -119,7 +119,8 @@
      {:workflow/id      :wf/…
       :workflow/version \"…\"
       :workflow/contract anchor-or-nil
-      :workflow/app     {:app/controls {…} :app/routes […] :app/transitions {…}}
+      :workflow/app     {:app/controls {…} :app/routes […] :app/transitions {…}
+                         :app/new-form-markers [\"blank\"]}
       :workflow/cases   [{:case/id … :case/persona … :case/intent … :case/steps […]}]}
 
    A step's check can supply :check/expect. Otherwise it uses the case's
@@ -136,7 +137,8 @@
         ;; declaration stay visibly the same document
         ctx (merge {:controls    (:app/controls app)
                     :routes      (:app/routes app)
-                    :transitions (:app/transitions app)}
+                    :transitions (:app/transitions app)
+                    :new-form-markers (:app/new-form-markers app)}
                    (:workflow/context workflow))
         planned (reduce (fn [acc c]
                           (answer/bind acc (fn [cs]

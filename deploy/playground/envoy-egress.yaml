@@ -1,7 +1,6 @@
 # The eg-blw Envoy proxy's egress is an allowlist, one CiliumNetworkPolicy per
-# destination in envoy-gateway-system (like envoy-blw-to-remark42). This one
-# lets it reach the playground's page/API and MCP ports, and nothing else of
-# the namespace (not the bridge's websocket port).
+# destination in envoy-gateway-system. This one lets it reach the
+# playground's page/API and MCP ports, and nothing else of the namespace (not the bridge's websocket port).
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:

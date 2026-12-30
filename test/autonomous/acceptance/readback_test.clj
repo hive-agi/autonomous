@@ -1,6 +1,6 @@
 (ns autonomous.acceptance.readback-test
   (:require [autonomous.acceptance.plan :as compiler]
-            [autonomous.acceptance.planos-fixture :as planos]
+            [autonomous.acceptance.shelf-fixture :as shelf]
             [autonomous.acceptance.receipt :as receipt]
             [autonomous.acceptance.receipt-test :refer [reference-diagnosis]]
             [autonomous.domain.answer :as answer]
@@ -68,17 +68,17 @@
 (deftest workflow-compilation-preserves-browser-and-readback-declarations
   (let [target (-> (get-in plan [:plan/cases 0 :case/checks 1 :check/readback])
                    (assoc-in [:readback/request :request/method] :post)
-                   (assoc-in [:readback/request :request/path] "/api/reference/groups"))
+                   (assoc-in [:readback/request :request/path] "/api/catalog/shelves"))
         declared {:expect/present true :expect/value {:name "after"}}
-        workflow (-> planos/writer-workflow
+        workflow (-> shelf/writer-workflow
                      (assoc-in [:workflow/cases 0 :case/steps 0 :step/capability] :cap/browser)
                      (assoc-in [:workflow/cases 0 :case/expects :readback-independent] declared)
                      (update-in [:workflow/cases 0 :case/steps 0 :checks]
-                                conj (assoc (planos/check :create :readback-independent)
+                                conj (assoc (shelf/check :create :readback-independent)
                                             :check/readback target)))
         result (compiler/generate workflow)
         compiled (:ok result)
-        joined (-> (receipt/checks-of compiled :case/escritorio-write) :ok second)]
+        joined (-> (receipt/checks-of compiled :case/librarian-write) :ok second)]
     (is (= :cap/browser (get-in compiled [:plan/cases 0 :case/steps 0 :op/capability]))
         (pr-str result))
     (is (= target (:check/readback joined)))
@@ -126,7 +126,7 @@
 (deftest the-creation-response-binds-the-generated-record-for-run-and-replay
   (let [workflow (assoc-in plan [:plan/cases 0 :case/checks 1 :check/readback]
                            {:readback/request route :readback/record-source :browser-response})
-        record {:record/id "197ccb26-8598-480e-956d-2eac004db994"
+        record {:record/id "0b5e11f0-0000-4000-8000-000000000001"
                 :record/version "2026-11-29T12:00:00.123456Z"}
         read! (fn [lookup] {:readback/identity lookup
                             :readback/record (assoc record :record/value {:name "after"})})
@@ -153,8 +153,8 @@
           (is (empty? @calls)))))))
 
 (deftest an-update-response-must-name-the-declared-record
-  (let [id "197ccb26-8598-480e-956d-2eac004db994"
-        other-id "831452c3-3d30-4944-b23f-4333dd31c989"
+  (let [id "0b5e11f0-0000-4000-8000-000000000001"
+        other-id "0b5e11f0-0000-4000-8000-000000000002"
         path (str "/api/groups/" id)
         addressed (assoc request :request/path path)
         workflow (-> plan
@@ -192,7 +192,7 @@
 
 (deftest a-declared-postgresql-precision-joins-the-measured-microsecond
   (let [target {:readback/request route :readback/record-source :browser-response}
-        record {:record/id "197ccb26-8598-480e-956d-2eac004db994"
+        record {:record/id "0b5e11f0-0000-4000-8000-000000000001"
                 :record/version "2026-11-29T12:00:00.123456789Z"}
         observe (fn [precision version]
                   (let [workflow (assoc-in plan [:plan/cases 0 :case/checks 1 :check/readback]

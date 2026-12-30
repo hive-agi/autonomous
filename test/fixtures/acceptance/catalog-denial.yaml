@@ -1,0 +1,111 @@
+# The catalog of Larkfield Library. Invented for the tests.
+openapi: 3.1.0
+info:
+  title: Larkfield Catalog API
+  version: 1.0.0
+  description: The catalog, where a refused update says why.
+servers:
+  - url: https://larkfield.example/api/catalog
+paths:
+  /shelves:
+    get:
+      operationId: listShelves
+      summary: Every shelf
+      tags: [shelves]
+      responses:
+        "200":
+          description: The shelves
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: "#/components/schemas/Shelf"}
+        "500": {$ref: "./common.yaml#/components/responses/Broken"}
+    post:
+      operationId: createShelf
+      summary: Put up a shelf
+      tags: [shelves]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/ShelfText"}
+      responses:
+        "201":
+          description: The new shelf
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Shelf"}
+        "400": {$ref: "./common.yaml#/components/responses/Malformed"}
+        "401": {$ref: "./common.yaml#/components/responses/SignIn"}
+        "403": {$ref: "./common.yaml#/components/responses/NotYours"}
+        "500": {$ref: "./common.yaml#/components/responses/Broken"}
+  /shelves/{id}:
+    parameters:
+      - $ref: "./common.yaml#/components/parameters/ShelfId"
+    get:
+      operationId: getShelf
+      summary: One shelf
+      tags: [shelves]
+      responses:
+        "200":
+          description: The shelf
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Shelf"}
+        "404": {$ref: "./common.yaml#/components/responses/Missing"}
+        "500": {$ref: "./common.yaml#/components/responses/Broken"}
+    put:
+      operationId: updateShelf
+      summary: Relabel a shelf
+      tags: [shelves]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/ShelfText"}
+      responses:
+        "200":
+          description: The shelf as it reads now
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Shelf"}
+        "400": {$ref: "./common.yaml#/components/responses/Malformed"}
+        "403":
+          description: Signed in, but not allowed to relabel
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error, reason]
+                properties:
+                  error: {type: string}
+                  reason:
+                    type: string
+                    enum: [capability-denied, scope-denied, scope-claim-missing]
+        "404": {$ref: "./common.yaml#/components/responses/Missing"}
+        "500": {$ref: "./common.yaml#/components/responses/Broken"}
+    delete:
+      operationId: deleteShelf
+      summary: Take a shelf down
+      tags: [shelves]
+      responses:
+        "204": {description: It is gone}
+        "404": {$ref: "./common.yaml#/components/responses/Missing"}
+        "500": {$ref: "./common.yaml#/components/responses/Broken"}
+components:
+  schemas:
+    ShelfText:
+      type: object
+      required: [name]
+      properties:
+        name: {type: string, maxLength: 60}
+        description: {type: string}
+    Shelf:
+      allOf:
+        - $ref: "#/components/schemas/ShelfText"
+        - type: object
+          required: [id, updated_at]
+          properties:
+            id: {$ref: "./common.yaml#/components/schemas/ShelfId"}
+            updated_at: {type: string, format: date-time}

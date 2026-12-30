@@ -296,17 +296,17 @@
    :workflow/contract {:contract/version "1.0.0"}
    :workflow/context {:contract contract}
    :workflow/app
-   {:app/controls    {:svc/create {:control/dispatch [:svc/enviar]}
-                      :svc/delete {:control/dispatch [:svc/excluir]}}
+   {:app/controls    {:svc/create {:control/dispatch [:svc/submit]}
+                      :svc/delete {:control/dispatch [:svc/remove]}}
     :app/routes      [{:route/method :post   :route/template "/api/things"
                        :route/handler ::create}
                       {:route/method :delete :route/template "/api/things/{id}"
                        :route/handler ::delete}]
-    :app/transitions {:svc/enviar  {:transition/http [{:method :post :path "/api/things"}]}
-                      :svc/excluir {:transition/http [{:method :delete :path "/api/things/{id}"}]}}}
+    :app/transitions {:svc/submit {:transition/http [{:method :post :path "/api/things"}]}
+                      :svc/remove {:transition/http [{:method :delete :path "/api/things/{id}"}]}}}
    :workflow/cases
    [{:case/id      :case/preview-write
-     :case/persona :escritorio
+     :case/persona :librarian
      :case/intent  :intent/write
      :case/expects {:route-answered       {:expect/status 201}
                     :effect-written       {:expect/status 201}
@@ -316,7 +316,7 @@
      :case/steps
      [{:step/name "create"
        :step/binding {:binding/id :op/create :binding/control :svc/create
-                      :binding/dispatch [:svc/enviar]
+                      :binding/dispatch [:svc/submit]
                       :binding/base-path "/api/things" :binding/form nil
                       :binding/effect :create
                       :binding/expect {:expect/status 201}
@@ -328,7 +328,7 @@
                 {:check/step "create" :check/obligation :readback-independent}]}
       {:step/name "delete"
        :step/binding {:binding/id :op/delete :binding/control :svc/delete
-                      :binding/dispatch [:svc/excluir]
+                      :binding/dispatch [:svc/remove]
                       :binding/base-path "/api/things" :binding/form {:id "new-id"}
                       :binding/effect :delete
                       :binding/expect {:expect/status 204}

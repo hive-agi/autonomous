@@ -1,5 +1,5 @@
 (ns autonomous.acceptance.route
-  "Project an OpenAPI document's operations into the ROUTE authority a Planos
+  "Project an OpenAPI document's operations into the ROUTE authority a
    write binding is checked against.
 
    Two authorities now sit under one binding, and they answer DIFFERENT
@@ -7,11 +7,11 @@
    that is not served at the operation it names:
 
      autonomous.acceptance.wire   an OpenAPI-shaped DomainSpec: which domain
-                                  OPERATION exists (`:reference.v1/create-group`)
+                                  OPERATION exists (`:catalog.v1/create-shelf`)
      this namespace               an OpenAPI document: which HTTP route serves
                                   it, over which method, answering which
-                                  statuses (`createGroup` = POST
-                                  /api/reference/groups, 201 and 403)
+                                  statuses (`createShelf` = POST
+                                  /api/catalog/shelves, 201 and 403)
 
    So the identity here is the document's OWN `operationId`, never a name this
    namespace invents, and the method, the path and the statuses are READ from
@@ -60,8 +60,8 @@
 
 (defn server-base-path
   "The path prefix of the document's first `servers` URL, `\"\"` when the
-   document declares no server. \"https://localhost:10000/api/reference\"
-   answers \"/api/reference\"."
+   document declares no server. \"https://localhost:10000/api/catalog\"
+   answers \"/api/catalog\"."
   [doc]
   (if-let [url (get-in doc ["servers" 0 "url"])]
     (let [path (or (second (re-find #"^[a-zA-Z][a-zA-Z0-9+.\-]*://[^/?#]*(/[^?#]*)?" (str url)))
@@ -72,8 +72,8 @@
 (defn served-path
   "The template a request actually lands on: `base` (a server's path prefix)
    composed with the document's own `path`. Slashes are normalised, so a
-   document path of \"/groups\" under \"/api/reference\" answers
-   \"/api/reference/groups\" — which is what the application mounts."
+   document path of \"/shelves\" under \"/api/catalog\" answers
+   \"/api/catalog/shelves\" — which is what the application mounts."
   [base path]
   (let [p (str/replace (str path) #"/+$" "")]
     (if (str/blank? base) p (str (str/replace base #"/+$" "") p))))

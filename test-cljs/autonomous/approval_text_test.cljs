@@ -16,7 +16,7 @@
       (is (re-find #"^a\\u" s) (pr-str c)))))
 
 (deftest safe-text-escapes-the-same-way-on-js
-  (is (= "Pix R$ 10,00 \\u2014 a\\u00e7\\u00e3o \\u{1f600}" (approval/safe-text "Pix R$ 10,00 — ação 😀")))
+  (is (= "Fine \\u00a3 4.50 \\u2014 caf\\u00e9 \\u{1f600}" (approval/safe-text "Fine £ 4.50 — café 😀")))
   (is (= "a\\u0022b\\u005cc" (approval/safe-text "a\"b\\c"))))
 
 (deftest shown-actor-is-the-same-on-js

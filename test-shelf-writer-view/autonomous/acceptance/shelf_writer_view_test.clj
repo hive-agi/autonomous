@@ -1,12 +1,12 @@
-(ns autonomous.acceptance.planos-writer-view-test
+(ns autonomous.acceptance.shelf-writer-view-test
   (:require [autonomous.acceptance.browser-receipt-live-test :as browser-live]
             [autonomous.acceptance.browser-witness :as browser]
             [autonomous.acceptance.denial-fixture :as db]
             [autonomous.acceptance.plan :as plan]
             [autonomous.acceptance.plan-artifact-test :as authz]
             [autonomous.acceptance.plan-route-test :as routes]
-            [autonomous.acceptance.planos-denial-candidate-test :as candidate]
-            [autonomous.acceptance.planos-fixture :as fixture]
+            [autonomous.acceptance.shelf-denial-candidate-test :as candidate]
+            [autonomous.acceptance.shelf-fixture :as fixture]
             [autonomous.acceptance.receipt :as receipt]
             [autonomous.domain.answer :as answer]
             [autonomous.domain.wire :as wire]
@@ -23,11 +23,11 @@
            [java.time Instant]
            [java.util UUID]))
 
-(def ^:private collection-path "/api/reference/groups")
-(def ^:private existing-id "197ccb26-8598-480e-956d-2eac004db994")
-(def ^:private create-value {:name "Plano novo" :description "Criado"})
-(def ^:private update-value {:name "Plano existente" :description "Alterado"})
-(def ^:private case-id :case/escritorio-write)
+(def ^:private collection-path "/api/catalog/shelves")
+(def ^:private existing-id "0b5e11f0-0000-4000-8000-000000000001")
+(def ^:private create-value {:name "New shelf" :description "Put up"})
+(def ^:private update-value {:name "Old shelf" :description "Relabelled"})
+(def ^:private case-id :case/librarian-write)
 
 (defn- require-ok [result]
   (or (:ok result) (throw (ex-info "Writer fixture operation failed" result))))
@@ -56,7 +56,7 @@
 
 (defn- independent-read [container lookup]
   (let [id (UUID/fromString (:record/id lookup))
-        row (database-row container (str "SELECT " row-sql " FROM writer_groups WHERE id = '" id "';"))]
+        row (database-row container (str "SELECT " row-sql " FROM writer_shelves WHERE id = '" id "';"))]
     {:readback/identity lookup :readback/record (record-view row)}))
 
 (defn- response [container ^HttpExchange exchange]
@@ -64,13 +64,13 @@
     (cond
       (= ["POST" collection-path] [(.getRequestMethod exchange) path])
       [201 (json/write-str
-            (database-row container (str "INSERT INTO writer_groups (name, description) "
-                                         "VALUES ('Plano novo', 'Criado') RETURNING " row-sql ";")))]
+            (database-row container (str "INSERT INTO writer_shelves (name, description) "
+                                         "VALUES ('New shelf', 'Put up') RETURNING " row-sql ";")))]
 
       (= ["PUT" (str collection-path "/" existing-id)] [(.getRequestMethod exchange) path])
       [200 (json/write-str
-            (database-row container (str "UPDATE writer_groups SET name = 'Plano existente', "
-                                         "description = 'Alterado', updated_at = clock_timestamp() "
+            (database-row container (str "UPDATE writer_shelves SET name = 'Old shelf', "
+                                         "description = 'Relabelled', updated_at = clock_timestamp() "
                                          "WHERE id = '" existing-id "' RETURNING " row-sql ";")))]
 
       :else [404 "{}"])))
@@ -186,7 +186,7 @@
         (mount/unregister! host id)))))
 
 (defn- run-writer [container bundle fault]
-  (db/sql container (str "TRUNCATE writer_groups; INSERT INTO writer_groups "
+  (db/sql container (str "TRUNCATE writer_shelves; INSERT INTO writer_shelves "
                          "VALUES ('" existing-id "', now(), 'Before', 'Before');"))
   (let [requests (atom [])
         reads (atom [])
@@ -206,7 +206,7 @@
           (let [adapter (browser/adapter {:obligations [:route-answered :app-state :rendered]
                                          :capture #(capture driver session origin steps %)})
                 saved (require-ok
-                       (hosted-run! "planos-writer"
+                       (hosted-run! "shelf-writer"
                                    {:diagnosis evidence/diagnose
                                      :adapters [adapter]
                                      :readback (fn [lookup]
@@ -225,10 +225,10 @@
 
 (deftest writer-proof-correlates-the-response-state-dom-and-postgresql
   (let [bundle (candidate/candidate-bundle)
-        edit-step :case/escritorio-write.update]
+        edit-step :case/librarian-write.update]
     (db/with-postgres
       (fn [container]
-        (db/sql container (str "CREATE TABLE writer_groups (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), "
+        (db/sql container (str "CREATE TABLE writer_shelves (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), "
                                "updated_at timestamptz NOT NULL DEFAULT clock_timestamp(), "
                                "name text NOT NULL, description text NOT NULL);"))
         (doseq [[fault verdict state-status render-status]
@@ -282,9 +282,9 @@
                                                   (nth observations view-index)))
                                  [:ok :replay/verdict]))))))))))))
 
-(deftest the-host-can-run-the-service-only-planos-denial
+(deftest the-host-can-run-the-service-only-shelf-denial
   (let [bundle (candidate/candidate-bundle)
-        case-id :case/agentes-denied-update]
+        case-id :case/volunteer-denied-update]
     (db/with-postgres
       (fn [container]
         (db/prepare-protected-record! container existing-id)
@@ -292,11 +292,11 @@
           (let [{:keys [result writes timeline]}
                 (db/run-direct-denial!
                  container {:path (str collection-path "/" existing-id)
-                            :record-id existing-id :actor "agentes" :case-id case-id
+                            :record-id existing-id :actor "volunteer" :case-id case-id
                             :run-id (str "hosted-denial-" (name verdict))
                             :refusal "capability-denied" :emit-effect? effect?
                             :plan-for-origin #(candidate/compile-candidate bundle %)
-                            :execute #(hosted-run! "planos-denial" %1 %2)})]
+                            :execute #(hosted-run! "shelf-denial" %1 %2)})]
             (is (= verdict (get-in result [:ok :receipt/verdict])) (pr-str result))
             (is (= ["PUT"] writes))
             (is (= [:before :dispatch :after] timeline))))))))
