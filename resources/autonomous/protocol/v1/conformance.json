@@ -579,6 +579,60 @@
       ]
     },
     {
+      "id": "async/an-actor-owns-from-any-session",
+      "level": "async",
+      "says": "a pending result of a named actor is that actor's in every session, and no one else's in its own",
+      "steps": [
+        {
+          "request": {"op": "call", "tool": "kit_slow", "actor": "ada", "session": "s-1", "scopes": ["read"]},
+          "expect": {"pending": {"$type": "string"}},
+          "bind": {"id": ["pending"]}
+        },
+        {
+          "request": {"op": "poll", "id": {"$get": "id"}, "actor": "eve", "session": "s-1", "scopes": ["read"]},
+          "expect": {"error": {"type": {"$or": ["not-owner", "unknown-pending"]}}}
+        },
+        {
+          "request": {"op": "poll", "id": {"$get": "id"}, "actor": "ada", "session": "s-2", "scopes": ["read"]},
+          "expect": {"ok": {"done": true}},
+          "within-ms": 5000
+        },
+        {
+          "request": {"op": "call", "tool": "kit_slow", "actor": "ada", "session": "s-1", "scopes": ["read"]},
+          "expect": {"pending": {"$type": "string"}},
+          "bind": {"id": ["pending"]}
+        },
+        {
+          "request": {"op": "poll", "id": {"$get": "id"}, "actor": "ada", "session": "s-1", "scopes": ["read"]},
+          "expect": {"ok": {"done": true}},
+          "within-ms": 5000
+        }
+      ]
+    },
+    {
+      "id": "async/a-name-does-not-open-another-session",
+      "level": "async",
+      "says": "a pending result of an anonymous call is not for a named actor of another session",
+      "steps": [
+        {
+          "request": {"op": "call", "tool": "kit_slow", "session": "s-1", "scopes": ["read"]},
+          "expect": {"pending": {"$type": "string"}},
+          "bare": true,
+          "bind": {"id": ["pending"]}
+        },
+        {
+          "request": {"op": "poll", "id": {"$get": "id"}, "actor": "eve", "session": "s-2", "scopes": ["read"]},
+          "expect": {"error": {"type": {"$or": ["not-owner", "unknown-pending"]}}}
+        },
+        {
+          "request": {"op": "poll", "id": {"$get": "id"}, "session": "s-1", "scopes": ["read"]},
+          "expect": {"ok": {"done": true}},
+          "bare": true,
+          "within-ms": 5000
+        }
+      ]
+    },
+    {
       "id": "journal/a-call-is-recorded",
       "level": "journal",
       "says": "every call is an entry: who, which tool, how it ended, in sequence",

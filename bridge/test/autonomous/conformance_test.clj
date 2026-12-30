@@ -306,7 +306,21 @@
     (fn [send r] (let [a (send r)]
                    (cond-> a (get-in a ["ok" "entries"])
                            (update-in ["ok" "entries"] (partial mapv #(update % "at" quot 1000))))))
-    "lease/is-recorded"]])
+    "lease/is-recorded"]
+   ["takes the session of a poll for its actor"
+    (fn [send r] (send (cond-> r (and (= "poll" (get r "op")) (get r "session"))
+                               (assoc "actor" (str "session " (get r "session"))))))
+    "async/an-actor-owns-from-any-session"]
+   ["lets a named actor collect what a session started"
+    (let [of-session (atom {})]
+      (fn [send r]
+        (let [a (send r)]
+          (when (and (= "call" (get r "op")) (nil? (get r "actor")) (get a "pending"))
+            (swap! of-session assoc (get a "pending") (get r "session")))
+          (if-let [session (and (= "poll" (get r "op")) (get r "actor") (@of-session (get r "id")))]
+            (send (-> r (dissoc "actor") (assoc "session" session)))
+            a))))
+    "async/a-name-does-not-open-another-session"]])
 
 (def ^:private impatient-suite
   "The suite, waiting one second at most: a mutant that never does what a
