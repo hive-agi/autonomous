@@ -79,6 +79,30 @@
       (with-meta v {::cut? true})
       v)))
 
+(def max-depth
+  "Deepest nesting taken from a peer. Whatever walks a value calls itself
+   once per level, so a few kilobytes of brackets could end a thread."
+  128)
+
+(defn- shallow?
+  "L1: do the collections and the exceptions `->wire` would keep of `x` nest
+   at most `depth` deep?"
+  [depth x]
+  (let [x (or (exception-data x) x)]
+    (or (not (coll? x))
+        (and (pos? depth)
+             (every? #(shallow? (dec depth) %)
+                     (if (map? x) (concat (keys x) (vals x)) (take max-items x)))))))
+
+(defn- exception->wire
+  "L1 Promote: exception `x` as its `exception-data` through `f`, or as the text
+   \"class: message\" when its data nests deeper than `max-depth`."
+  [f x]
+  (let [data (exception-data x)]
+    (if (shallow? max-depth data)
+      (f data)
+      (str (:class data) ": " (:message data)))))
+
 (defn ->wire
   "L1 Promote: `x` as data every bridge can print and read back.
 
@@ -96,7 +120,7 @@
     (sequential? x) (bounded ->wire x)
     #?@(:cljs [(array? x) (->wire (vec x))
                (object? x) (->wire (js->clj x))])
-    (exception-data x) (->wire (exception-data x))
+    (exception-data x) (exception->wire ->wire x)
     :else           (str x)))
 
 (defn- name-text
@@ -142,11 +166,6 @@
     (map? x)  (into {} (map (fn [[k v]] [(whole-text (name-text k)) (->json-data v)])) x)
     (coll? x) (mapv ->json-data x)
     :else     (scalar->json x)))
-
-(def max-depth
-  "Deepest nesting taken from a peer. Whatever walks a value calls itself
-   once per level, so a few kilobytes of brackets could end a thread."
-  128)
 
 (defn nested-within?
   "L1 Promote: do the collections of `x` nest at most `depth` deep?"

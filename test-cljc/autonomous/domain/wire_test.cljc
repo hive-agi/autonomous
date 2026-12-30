@@ -73,3 +73,15 @@
         (is (= journal/max-detail-items (count (get-in entry [:args :many]))))
         (is (true? (:args/truncated? entry)))
         (is (nil? (:error/truncated? entry)))))))
+
+(deftest an-exception-that-nests-too-deep-crosses-as-text
+  (doseq [[label x] [["deep data" (ex-info "boom" {:v (nth (iterate vector 1) 5000)})]
+                     ["exceptions in exceptions"
+                      (nth (iterate #(ex-info "outer" {:cause %}) (ex-info "inner" {})) 5000)]]]
+    (testing label
+      (is (string? (wire/->wire x)))
+      (is (str/ends-with? (wire/->wire x) (str ": " (ex-message x))))
+      (is (= {:x (wire/->wire x)} (wire/->wire {:x x})))))
+  (testing "what is not too deep is data, an endless list included"
+    (is (= {:a [1 {:b 2}]} (:data (wire/->wire (ex-info "boom" {:a [1 {:b 2}]})))))
+    (is (= wire/max-items (count (get-in (wire/->wire (ex-info "boom" {:s (range)})) [:data :s]))))))
