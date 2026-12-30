@@ -727,7 +727,7 @@ function createLink({ url, open, status, retry }) {
       if (!status.ended) current = open(link)
     },
 
-    /** `ws` is gone. Its close and a refusal both say so, and the first counts. */
+    /** `ws` is gone. Its close, its error before it opened and a refusal say so; the first counts. */
     lost(ws, { code, reason }) {
       if (ws !== current) return
       current = null
@@ -774,11 +774,17 @@ async function onMessage(ws, data, parts) {
 /** A socket to `url` that says `hello` and hands what it hears to the link of `parts`. */
 function openSocket(Socket, url, hello, parts) {
   const ws = new Socket(url)
-  ws.onopen = () => ws.send(JSON.stringify(hello))
+  let opened = false
+  ws.onopen = () => {
+    opened = true
+    ws.send(JSON.stringify(hello))
+  }
   ws.onmessage = (event) => {
     onMessage(ws, event.data, parts).catch(() => {}) // no JSON, or the socket went away and a close event follows
   }
-  ws.onerror = () => {} // a close event always follows
+  ws.onerror = () => { // not every host closes a socket that never opened
+    if (!opened) parts.link.lost(ws, { code: 1006, reason: '' })
+  }
   ws.onclose = (event) => parts.link.lost(ws, event)
   return ws
 }
