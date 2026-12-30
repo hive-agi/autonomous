@@ -73,6 +73,7 @@
     autonomous.asyncapi-core-test
     autonomous.asyncapi-source-test
     autonomous.json-spec-test
+    autonomous.bb-mcp.call-log-test
     autonomous.bb-mcp.mount-test
     sim.control-test])
 

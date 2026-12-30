@@ -21,21 +21,24 @@
        (catch Exception _unknown-so-unlogged false)))
 
 (defn- wrapped
-  "bb-mcp's log writer `write`, called for loggable tools only."
+  "bb-mcp's log writer `write`, called for loggable tools only; `write`
+   itself when it already is one of these."
   [write]
-  (fn [tool-name & more]
-    (when (loggable? tool-name) (apply write tool-name more))))
+  (if (::wrapped (meta write))
+    write
+    (with-meta (fn [tool-name & more]
+                 (when (loggable? tool-name) (apply write tool-name more)))
+      {::wrapped true})))
 
-(defonce ^:private installed
-  (delay (if-let [writer (resolve 'bb-mcp.core/log-tool-call)]
-           (do (alter-var-root writer wrapped) true)
-           (binding [*out* *err*]
-             (println "[autonomous.bb-mcp] this bb-mcp has no bb-mcp.core/log-tool-call:"
-                      "whether it logs the calls of app tools is unknown")
-             false))))
+(defonce ^:private said-missing
+  (delay (binding [*out* *err*]
+           (println "[autonomous.bb-mcp] this bb-mcp has no bb-mcp.core/log-tool-call:"
+                    "whether it logs the calls of app tools is unknown"))))
 
 (defn install!
-  "Boundary: wrap bb-mcp's log writer, once per process; false (and a line on
-   stderr) when this bb-mcp has none to wrap."
+  "Boundary: wrap bb-mcp's log writer unless it is wrapped as it stands now;
+   false (and, once per process, a line on stderr) when this bb-mcp has none."
   []
-  @installed)
+  (if-let [writer (resolve 'bb-mcp.core/log-tool-call)]
+    (do (alter-var-root writer wrapped) true)
+    (do @said-missing false)))
