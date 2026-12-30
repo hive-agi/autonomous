@@ -26,15 +26,21 @@
       v
       rpc/protocol-version)))
 
+(defn- session-of
+  "Pure: session `ses` as a map: itself, or {:id ses} when it is a session id."
+  [ses]
+  (if (or (nil? ses) (map? ses)) ses {:id ses}))
+
 (defn protocol-headers
   "Pure: the headers every request to a remote carries: `ident`, the MCP
    protocol revision, `accept`, and the id when there is a session. `ses` is
-   {:id :revision}; without a :revision (before initialize is answered) the
-   header names this bridge's own."
+   {:id :revision} or the id alone; without a :revision (before initialize is
+   answered) the header names this bridge's own."
   [ident accept ses]
-  (cond-> (assoc ident "accept" accept
-                 "mcp-protocol-version" (or (:revision ses) rpc/protocol-version))
-    (:id ses) (assoc "mcp-session-id" (str (:id ses)))))
+  (let [{:keys [id revision]} (session-of ses)]
+    (cond-> (assoc ident "accept" accept
+                   "mcp-protocol-version" (or revision rpc/protocol-version))
+      id (assoc "mcp-session-id" (str id)))))
 
 (defn- post
   "Answer of JSON-RPC message `msg` to `target`'s endpoint with `ident`
@@ -109,7 +115,7 @@
   "Answer of `msg` sent in session `ses` as `grant`: the JSON-RPC reply
    unwrapped. A session is never lent to another actor."
   [client source target grant ses msg timeout-ms]
-  (let [ses (if (map? ses) ses {:id ses})]
+  (let [ses (session-of ses)]
     (answer/let-answer
      [_     (if (and (:actor ses) (not= (:actor ses) (:actor grant)))
               (answer/refusal :channel/session-owner

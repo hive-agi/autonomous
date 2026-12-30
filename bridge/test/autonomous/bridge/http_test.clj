@@ -859,6 +859,14 @@
                                            {:actor "agent-a"} 2000)))
         (is (= ["notifications/initialized" rpc/protocol-version] (peek @seen)) (pr-str odd))))))
 
+(deftest protocol-headers-take-a-session-or-its-id
+  (let [headers #(ses/protocol-headers {"authorization" "x"} "text/event-stream" %)
+        bare    {"authorization" "x" "accept" "text/event-stream" "mcp-protocol-version" rpc/protocol-version}]
+    (is (= bare (headers nil)))
+    (is (= (assoc bare "mcp-session-id" "sid-1") (headers "sid-1") (headers {:id "sid-1"})))
+    (is (= (assoc bare "mcp-session-id" "sid-1" "mcp-protocol-version" "2025-03-26")
+           (headers {:id "sid-1" :revision "2025-03-26"})))))
+
 (deftest credential-config-promotes-references-only
   (let [entry {:app "todo" :channel :http :url remote-url
                :credentials (credential-policy)}
