@@ -238,6 +238,15 @@ func requestString(req map[string]any, key string) (*string, bool) {
 	return &s, true
 }
 
+// requestActor is who asks, nil for nobody: an empty name is no name.
+func requestActor(req map[string]any) (*string, bool) {
+	actor, ok := requestString(req, "actor")
+	if actor != nil && *actor == "" {
+		return nil, ok
+	}
+	return actor, ok
+}
+
 func requestScopes(req map[string]any) ([]string, bool) {
 	v, present := req["scopes"]
 	if !present || v == nil {
@@ -260,7 +269,7 @@ func requestScopes(req map[string]any) ([]string, bool) {
 
 // HandleRequest answers one Request, which must be a decoded JSON object.
 func (rt *Runtime) HandleRequest(req map[string]any) map[string]any {
-	actor, ok := requestString(req, "actor")
+	actor, ok := requestActor(req)
 	if !ok {
 		return errAnswer("bad-request", "actor must be a string or null")
 	}

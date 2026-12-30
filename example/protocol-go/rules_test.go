@@ -80,6 +80,20 @@ func TestAnAnonymousCallBelongsToItsSession(t *testing.T) {
 	}
 }
 
+func TestAnEmptyActorNameIsNoName(t *testing.T) {
+	h := NewHTTPHandler(kitRuntime(), "secret")
+	id, _ := ask(t, h, `{"op":"call","tool":"kit_slow","actor":"","session":"s-1"}`)["pending"].(string)
+	if got := errorType(ask(t, h, fmt.Sprintf(`{"op":"poll","id":%q,"actor":"","session":"s-2"}`, id))); got != "not-owner" {
+		t.Errorf("an empty name in another session: %q, want not-owner", got)
+	}
+	if got := ask(t, h, fmt.Sprintf(`{"op":"poll","id":%q,"session":"s-1"}`, id)); got["error"] != nil {
+		t.Errorf("nobody in its own session: %v", got)
+	}
+	if got := errorType(ask(t, h, `{"op":"lease","actor":"","scopes":["write"]}`)); got != "forbidden" {
+		t.Errorf("a lease for an empty name: %q, want forbidden", got)
+	}
+}
+
 func TestHTTPRefusalsNameTheirType(t *testing.T) {
 	h := NewHTTPHandler(kitRuntime(), "secret")
 	if rec := post(t, h, "wrong", `{}`, nil); !strings.Contains(rec.Body.String(), `"auth/unauthorized"`) {
