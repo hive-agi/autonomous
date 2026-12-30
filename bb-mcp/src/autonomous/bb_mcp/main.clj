@@ -14,12 +14,10 @@
    project directory. With no app configured it is plain bb-mcp. Fleet
    naming is always on, so an app tool can never shadow a bb-mcp tool."
   (:require [autonomous.bb-mcp.addon :as fleet-addon]
-            [autonomous.bb-mcp.host :as host]
             [autonomous.bb-mcp.mount :as mount]
             [autonomous.cli :as cli]
             [autonomous.config :as config]
             [bb-mcp.core :as bb]
-            [bb-mcp.protocol :as proto]
             [bb-mcp.tools.hive :as hive]
             [clojure.java.io :as io]
             [hive-addon.protocol :as addon]))
@@ -93,11 +91,24 @@
     (do (when-let [e (:error res)] (log "fleet not mounted:" (:message e) (pr-str (:problems e))))
         [])))
 
+(defn init!
+  "Boundary: mount the fleet that command-line `args` and the environment
+   configure into this process's bb-mcp; answers the zero-arg fn that removes
+   it and shuts it down. With no arguments it is a bb-mcp extension: name it
+   in BB_MCP_EXTENSIONS as autonomous.bb-mcp.main/init!."
+  ([] (init! nil))
+  ([args]
+   (let [env   (into {} (System/getenv))
+         actor (or (get env "AUTONOMOUS_ACTOR") (mount/actor env))
+         m     (mount-of (collect args env) actor)
+         stop  (mount/serve! m {:actor (constantly actor)})]
+     (fn []
+       (stop)
+       (run! addon/shutdown! m)))))
+
 (defn -main [& args]
-  (let [env   (into {} (System/getenv))
-        actor (or (get env "AUTONOMOUS_ACTOR") (mount/actor env))
-        m     (mount-of (collect args env) actor)]
-    (hive/init!)
-    (bb/run-server (host/mounted (proto/stdio-transport) m {:actor (constantly actor)}))
-    (doseq [a m] (addon/shutdown! a))
+  (hive/init!)
+  (let [stop (init! args)]
+    (bb/run-server)
+    (stop)
     (System/exit 0)))

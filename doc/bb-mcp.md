@@ -30,16 +30,25 @@ say which ling did what.
 | namespace | role |
 |---|---|
 | `autonomous.bb-mcp.addon` | IAddon `autonomous.fleet` over a fleet server: live tool list, one session per agent, MCP CallToolResults; hooks `:mount/owns?`, `:mount/call`, `:mount/fingerprint` |
-| `autonomous.bb-mcp.mount` | IAddons as `bb-mcp.tool/Tool` records; routes a name to its owning addon |
-| `autonomous.bb-mcp.host` | decorates bb-mcp's public `Transport` and runs its public `run-server`: tools/list merged, owned tools/call answered on their own future, `listChanged` advertised and sent when an app comes or goes |
-| `autonomous.bb-mcp.main` | entry: collect config, initialize the addon, serve |
+| `autonomous.bb-mcp.mount` | IAddons as `bb-mcp.tool/Tool` records; `serve!` registers them as one tool source with `bb-mcp.tool-sources` and announces a changed list |
+| `autonomous.bb-mcp.main` | entry: `init!` collects the config, initializes the addon and registers it; `-main` serves bb-mcp with it |
 
-No bb-mcp code is modified (convention: plug a brick, never edit another
-addon's core). bb-mcp has no public tool-source seam yet: its
-`tool-sources` vector is private and fixed, so the brick decorates the
-transport instead. When bb-mcp gains a registry of tool sources, the
-Tools from `autonomous.bb-mcp.mount/tools` plug into it unchanged and the
-host decorator goes away.
+No bb-mcp code is modified: `bb-mcp.tool-sources` is its public seam for
+added tools. bb-mcp lists, calls and cancels them like its own, and a source
+can add a tool but never replace one of bb-mcp's.
+
+bb-mcp asks every source on every lookup, so the source answers the last
+look at the fleet and no call waits for a slow app. A watcher looks again
+every two seconds; when the list moved, the client gets
+`notifications/tools/list_changed`. An app that goes away leaves the list,
+and a call to one of its tools answers that app's own refusal.
+
+A stock bb-mcp head, with `autonomous.bb-mcp.main` on its classpath, mounts
+the same fleet as an extension:
+
+```sh
+BB_MCP_EXTENSIONS=autonomous.bb-mcp.main/init!
+```
 
 Tests: `bb test` (suite `autonomous.bb-mcp.mount-test`, stub channels, runs
 bb-mcp's own `run-server`).
