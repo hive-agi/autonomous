@@ -186,6 +186,18 @@ event and read any app-db path. They require `:admin`, so an agent without it
 neither sees nor calls them. Still, install them only in development builds
 (the example passes `goog.DEBUG`).
 
+## What an approval request holds
+
+A `require-approval` tool asks a human about the whole call. A call whose
+request could not hold all of its arguments is refused `:approval-unshowable`
+before anybody is asked, and the tool does not run: a list of more than 10000
+items, values nested more than 128 deep, two map keys or set items with the
+same text, text with half a character, or an object that is not data. The
+refusal names what it met and the limit. Two things are shown in a shorter
+form, and say so: a value behind a `:redact` path is `<redacted>`, in the
+request and in its hash, and the terminal prompt cuts a long value or path
+with a `(+N chars)` note.
+
 ## The signed approval gate's console
 
 `autonomous.approval.signed` prints each request on the gate's own console

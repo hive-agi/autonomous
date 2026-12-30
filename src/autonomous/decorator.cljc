@@ -4,6 +4,7 @@
   (:require [autonomous.approval :as approval]
             [autonomous.domain.answer :as answer]
             [autonomous.domain.journal :as journal]
+            [autonomous.domain.whole :as whole]
             [autonomous.domain.wire :as wire]
             [autonomous.thenable :as thenable]
             [malli.core :as m]
@@ -35,7 +36,9 @@
   "L1 Tool -> Tool: every call waits for a human's Verdict from `asker`
    (autonomous.approval/Asker) and is Pending meanwhile. Approve runs the
    tool once; deny refuses :approval-denied, no Verdict within
-   `timeout-ms` refuses :approval-timeout, and neither runs it. Throws
+   `timeout-ms` refuses :approval-timeout, and neither runs it. A call
+   that a request cannot hold whole (autonomous.domain.whole/problem) is
+   refused :approval-unshowable at once, and nobody is asked. Throws
    ex-info :autonomous/error :invalid-approval on a bad option."
   [{:keys [asker timeout-ms] :as opts}]
   (when-not (and (approval/asker? asker) (pos-int? timeout-ms) (< timeout-ms max-approval-ms))
@@ -86,6 +89,18 @@
    :args    (journal/redact-paths (wire/->wire (or args {})) redact)
    :actor   (:actor grant)
    :session (:session grant)})
+
+(defn- unshowable
+  "L1: the complete refusal of a call whose approval request would not hold
+   the whole of `args`, the actor and the session, naming the limit it
+   passed; nil when it does (autonomous.domain.whole/problem)."
+  [args grant]
+  (when-let [p (some whole/problem [(or args {}) (:actor grant) (:session grant)])]
+    (answer/complete
+     (answer/refusal :approval-unshowable
+                     (str "nobody was asked and the tool did not run: an approval request must show"
+                          " the whole call, and " (whole/explain p))
+                     p))))
 
 (defn- strip-approval
   "L1 Promote: `v` without :autonomous/approval metadata."
@@ -271,9 +286,10 @@
     (cond
       (and al (ambiguous-path? (:path al) args)) (ambiguous al)
       (and al (allowlisted? al args)) (unstamped (run))
-      approval (let [{:keys [asker timeout-ms]} approval]
-                 (thenable/chain (approval/ask! asker (approval-request tool args grant redact) timeout-ms)
-                                 (partial decided run)))
+      approval (or (unshowable args grant)
+                   (let [{:keys [asker timeout-ms]} approval]
+                     (thenable/chain (approval/ask! asker (approval-request tool args grant redact) timeout-ms)
+                                     (partial decided run))))
       al       (not-allowed al)
       :else    (unstamped (run)))))
 

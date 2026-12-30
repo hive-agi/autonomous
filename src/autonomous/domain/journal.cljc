@@ -82,6 +82,18 @@
   "L0: what a string the journal's size bound cut ends with."
   "<cut>")
 
+(defn shown
+  "L0 Promote: `v` in wire form for a trace or the journal: a list cut at
+   wire/max-items ends with cut-marker."
+  [v]
+  (letfn [(marked [x]
+            (cond
+              (map? x)    (into {} (map (fn [[k y]] [k (marked y)])) x)
+              (set? x)    (into #{} (map marked) x)
+              (vector? x) (cond-> (mapv marked x) (wire/cut? x) (conj cut-marker))
+              :else       x))]
+    (marked (wire/->wire v))))
+
 (defn- bounded-detail
   "L0 Promote: wire-form `v` bounded for the journal, the one definition
    shared by :args and :answer: any sequence or set keeps its first
@@ -95,7 +107,7 @@
                 (map? x)        (into {} (map (fn [[k y]] [k (walk y)])) x)
                 (set? x)        (do (when (> (count x) max-detail-items) (reset! cut? true))
                                     (into #{} (comp (take max-detail-items) (map walk)) x))
-                (sequential? x) (do (when (> (count x) max-detail-items) (reset! cut? true))
+                (sequential? x) (do (when (or (wire/cut? x) (> (count x) max-detail-items)) (reset! cut? true))
                                     (into [] (comp (take max-detail-items) (map walk)) x))
                 (string? x)     (if (> (count x) max-detail-chars)
                                   (do (reset! cut? true)
@@ -178,7 +190,7 @@
       (with-answer ans detail)
 
       (and (:errors? detail) (answer/refused? ans))
-      (assoc :error (:error ans))
+      (assoc :error (shown (:error ans)))
 
       :always
       (with-caller detail)
@@ -201,7 +213,7 @@
     (with-answer ans detail)
 
     (and (:errors? detail) (answer/refused? ans))
-    (assoc :error (:error ans))
+    (assoc :error (shown (:error ans)))
 
     :always
     (with-approval ans detail)))

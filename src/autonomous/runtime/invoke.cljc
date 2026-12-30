@@ -237,7 +237,7 @@
                                   :error.type (str (get-in a [:error :type]))}}
     (answer/pending? a) {:attrs {:autonomous.outcome :pending :autonomous.pending (:pending a)}}
     :else               {:attrs (cond-> {:autonomous.outcome :ok}
-                                  (trace/payloads?) (assoc :autonomous.result (wire/->wire (:ok a))))}))
+                                  (trace/payloads?) (assoc :autonomous.result (journal/shown (:ok a))))}))
 
 (defn call!
   "Plan and run a call of `tool-name` with `args` for `grant` through the
@@ -254,7 +254,7 @@
                 (trace/start tool-name :agent/call
                              {:actor (:actor grant)
                               :attrs (cond-> {:autonomous.tool tool-name}
-                                       (trace/payloads?) (assoc :autonomous.args (wire/->wire args)))}))
+                                       (trace/payloads?) (assoc :autonomous.args (journal/shown args)))}))
          ans  (trace/with-context (or (trace/context-of span) (trace/current))
                 #(case (:plan/action plan)
                    :invoke (run-invoke plan grant (:interceptors snap))

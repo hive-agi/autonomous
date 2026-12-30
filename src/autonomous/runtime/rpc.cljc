@@ -72,7 +72,7 @@
 (defmethod handle :trace-mark [req grant]
   (requires grant #{:read}
             #(answer/ok {:trace-id (trace/mark! (:label req) {:actor (:actor grant)
-                                                               :attrs (some-> (:attrs req) wire/->wire)})
+                                                               :attrs (some-> (:attrs req) journal/shown)})
                          :recorded? (trace/enabled?)})))
 
 (defmethod handle :trace-config [req grant]

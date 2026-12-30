@@ -53,20 +53,36 @@
   [x]
   (or (nil? x) (string? x) (number? x) (boolean? x) (keyword? x) (symbol? x) (uuid? x) (inst? x)))
 
+(defn cut?
+  "L0: is vector `x` a list that `->wire` cut at `max-items`? Its metadata
+   says so; equality and printing do not see it."
+  [x]
+  (true? (::cut? (meta x))))
+
+(defn- bounded
+  "L0: the first `max-items` of sequence `x`, each through `f`, as a vector
+   that is `cut?` when there were more."
+  [f x]
+  (let [v (into [] (comp (take max-items) (map f)) x)]
+    (if (or (cut? x) (and (= max-items (count v)) (seq (drop max-items x))))
+      (with-meta v {::cut? true})
+      v)))
+
 (defn ->wire
   "L1 Promote: `x` as data every bridge can print and read back.
 
    Keeps nil, strings, numbers, booleans, keywords, symbols, uuids, insts and
    collections of them. Records become maps, seqs become vectors of at most
-   `max-items`, a regex becomes its pattern text, JavaScript arrays and
-   objects become ClojureScript data, and anything else becomes its `str`."
+   `max-items` (`cut?` when there were more), a regex becomes its pattern
+   text, JavaScript arrays and objects become ClojureScript data, and
+   anything else becomes its `str`."
   [x]
   (cond
     (scalar? x)     x
     (regex? x)      (regex-source x)
     (map? x)        (into {} (map (fn [[k v]] [(wire-key k) (->wire v)])) x)
     (set? x)        (into #{} (map ->wire) x)
-    (sequential? x) (into [] (comp (take max-items) (map ->wire)) x)
+    (sequential? x) (bounded ->wire x)
     #?@(:cljs [(array? x) (->wire (vec x))
                (object? x) (->wire (js->clj x))])
     :else           (str x)))

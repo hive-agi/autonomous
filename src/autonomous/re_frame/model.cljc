@@ -16,7 +16,7 @@
    Actor      who dispatched an event, the :autonomous/actor coeffect; nil
               for the app itself."
   (:require [autonomous.domain.answer :as answer]
-            [autonomous.domain.wire :as wire]))
+            [autonomous.domain.journal :as journal]))
 
 (def redacted "<redacted>")
 
@@ -159,7 +159,7 @@
     (some? actor)    (assoc :actor actor)
     (some? cause)    (assoc :cause cause)
     (some? trace-id) (assoc :trace-id trace-id)
-    payloads?        (assoc :payload (wire/->wire (vec (rest event))))))
+    payloads?        (assoc :payload (journal/shown (vec (rest event))))))
 
 (defn event-entry
   "L3 Promote: journal entry for re-frame `event` with metadata `m`: the
@@ -342,7 +342,7 @@
   "Attributes of the span of `event` (payload only when `payloads?`)."
   [event payloads?]
   (cond-> {:re-frame.event.id (first event)}
-    payloads? (assoc :re-frame.event.payload (wire/->wire (vec (rest event))))))
+    payloads? (assoc :re-frame.event.payload (journal/shown (vec (rest event))))))
 
 (defn effects-span-attrs
   "Attributes an event span ends with: what changed in app-db, which

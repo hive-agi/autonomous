@@ -9,6 +9,8 @@
   '[autonomous.domain.answer-railway-test
     autonomous.approval-test
     autonomous.require-approval-test
+    autonomous.approval-whole-test
+    autonomous.domain.whole-test
     autonomous.approval.signed-test
     autonomous.provider-allowlist-test
     autonomous.surface-test
