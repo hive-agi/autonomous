@@ -51,21 +51,21 @@
 
 (defn- mask-path
   "L1: `v` with the value at `path` replaced by `replacement`; the empty
-   path is `v` itself. Maps (every key the step names, `names-key?`) and
-   vectors are stepped through: a missing key, an index out of range or a non-integer step into a vector is an
-   absent path and adds nothing. nil holds nothing to hide and is kept.
-   Any other value the path stops at before it is consumed (a string, a
+   path is `v` itself. Maps (every key `(names? step key)` answers true for)
+   and vectors are stepped through: a missing key, an index out of range or
+   a non-integer step into a vector is an absent path and adds nothing.
+   nil holds nothing to hide and is kept. Any other value the path stops at before it is consumed (a string, a
    set, a number) is masked whole, because the path promised a secret
    somewhere inside it. Never throws."
-  [replacement v path]
+  [names? replacement v path]
   (if (empty? path)
     replacement
     (let [[k & more] path]
       (cond
-        (map? v)    (reduce (fn [m mk] (assoc m mk (mask-path replacement (get m mk) more)))
-                            v (filterv #(names-key? k %) (keys v)))
+        (map? v)    (reduce (fn [m mk] (assoc m mk (mask-path names? replacement (get m mk) more)))
+                            v (filterv #(names? k %) (keys v)))
         (vector? v) (if (and (int? k) (< -1 k (count v)))
-                      (assoc v k (mask-path replacement (nth v k) more))
+                      (assoc v k (mask-path names? replacement (nth v k) more))
                       v)
         (nil? v)    v
         :else       replacement))))
@@ -83,7 +83,15 @@
    a vector the path's indices reach."
   ([m paths] (redact-paths m paths redacted))
   ([m paths replacement]
-   (reduce (partial mask-path replacement) m paths)))
+   (reduce (partial mask-path names-key? replacement) m paths)))
+
+(defn redact-exact
+  "`redact-paths` with keys compared exactly: [:id] masks :id, and neither
+   \"id\" nor :owner/id. For a value that is used, not only kept: a tool's
+   output, a refusal's data, the args a human is asked about."
+  ([m paths] (redact-exact m paths redacted))
+  ([m paths replacement]
+   (reduce (partial mask-path = replacement) m paths)))
 
 (def max-detail-items
   "The most items a journaled detail value (:args, :answer or :error) keeps in
@@ -163,8 +171,9 @@
                   :else (do (vswap! nodes dec)
                             (recur (conj! acc (step depth (first xs))) (next xs) (inc n))))))
             (entry [depth [k y]]
-              (let [k (if (or (keyword? k) (string? k)) k (str k))]
-                [(text k (if (keyword? k) (key-text k) k)) (walk depth y)]))
+              (let [k    (if (or (keyword? k) (string? k)) k (str k))
+                    kept (text k (if (keyword? k) (key-text k) k))]
+                [kept (if (= k kept) (walk depth y) (cut cut-marker))]))
             (walk [depth x]
               (cond
                 (or (nil? x) (boolean? x) (int? x) (double? x)) x

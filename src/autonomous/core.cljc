@@ -111,7 +111,8 @@
                args, and (a path that starts with :answer) into the answer,
                (a path that starts with :error) into the refusal, and (a
                path that starts with :caller) into the caller. Keys are compared
-               by name. A path into the args also masks them where an answer
+               by name here, and exactly in the args a human is asked to
+               approve. A path into the args also masks them where an answer
                or a refusal's data echoes them under input or args. A secret
                inside a message or inside a map key is not covered: mask the
                whole message with [:error :message]

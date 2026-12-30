@@ -196,7 +196,12 @@ same text, text with half a character, or an object that is not data. The
 refusal names what it met and the limit. Two things are shown in a shorter
 form, and say so: a value behind a `:redact` path is `<redacted>`, in the
 request and in its hash, and the terminal prompt cuts a long value or path
-with a `(+N chars)` note.
+with a `(+N chars)` note and a line that says the shown text is not whole.
+
+The human does not see what is behind `<redacted>`, and the hash does not
+cover it: two calls that differ only behind a `:redact` path have the same
+hash. Do not redact a value that the human must judge. Here a path matches
+exact keys only: `[:id]` hides `:id`, not `"id"` and not `:owner/id`.
 
 ## The signed approval gate's console
 
@@ -260,9 +265,11 @@ authenticated them, so whoever can post to that endpoint can be anyone:
 - `:redact` reaches the args, the args echoed under a key named `input` or
   `args` in an answer or in a refusal's data, and, with a path that starts
   with `:answer`, `:error`, `:caller` or `:approval`, that part of the entry.
-  Keys are compared by name, so `[:token]` masks `"token"` as well. An
+  In the journal keys are compared by name, so `[:token]` masks `"token"` and
+  `:user/token` as well. `redact-output`, `redact-refusal` and the arguments
+  shown for approval compare keys exactly: `[:token]` masks `:token` only. An
   exception kept as data is its class, message and data, so a path can mask
-  inside its data.
+  inside its data; one whose data nests more than 128 deep is kept as text.
 - `:redact` does not find a secret inside a message or another text (mask the
   whole message with `[:error :message]`), inside a map key, or in args
   echoed under any other key.

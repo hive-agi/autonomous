@@ -200,7 +200,8 @@
    :approval masks inside that part of the entry; any other masks inside the
    args, and inside a map kept under a key named input or args in an answer
    or in a refusal's data, where a tool echoes its args. Keys are compared by
-   name: :token names the string key token and :user/token too.
+   name: :token names the string key token and :user/token too. The args a
+   human is asked to approve are masked with exact keys instead.
 
    Not covered, whatever the paths: a secret inside a text (a message, an
    exception's message), unless the path masks the whole text; a secret

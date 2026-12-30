@@ -86,7 +86,7 @@
    capping) is the asker's (autonomous.approval/prompt-lines)."
   [tool args grant redact]
   {:tool    (:name tool)
-   :args    (journal/redact-paths (wire/->wire (or args {})) redact)
+   :args    (journal/redact-exact (wire/->wire (or args {})) redact)
    :actor   (:actor grant)
    :session (:session grant)})
 
@@ -334,13 +334,14 @@
 (defn- apply-redactions
   "L1: wire-form `value` with every redaction of `redactions` applied in order."
   [value redactions]
-  (reduce (fn [v {:keys [paths replacement]}] (journal/redact-paths v paths replacement))
+  (reduce (fn [v {:keys [paths replacement]}] (journal/redact-exact v paths replacement))
           value redactions))
 
 (defn redact-output
-  "L1 Tool -> Tool: mask output paths (vectors of keys/indices) the way
-   the journal masks args (autonomous.domain.journal/redact-paths): a
-   missing key or index adds nothing, and a path that stops at a string,
+  "L1 Tool -> Tool: mask output paths (vectors of keys/indices), keys
+   compared exactly (autonomous.domain.journal/redact-exact): [:id] leaves
+   :owner/id and the string key id alone, which a journal path masks too.
+   A missing key or index adds nothing, and a path that stops at a string,
    a set or a number masks that whole value. The default replacement is
    the string \"<redacted>\". Choose a different replacement if that
    would violate the tool's declared output schema.
