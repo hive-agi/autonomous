@@ -1,6 +1,6 @@
 {
   "protocol": 1,
-  "about": "Conformance cases of the autonomous protocol. Run them with `autonomous conformance` against a runtime that registered kit.json. `expect` is a pattern: an object matches when every key it names matches, an array when every element does, any other value when it is equal. {\"$type\": t} matches any value of JSON type t (string, number, integer, boolean, object, array, null, any). {\"$has\": [p, ..]} matches an array holding an element for every p, {\"$lacks\": [p, ..]} one holding none. {\"$or\": [p, ..]} matches when any p does. {\"$all\": [p, ..]} when every p does. {\"$each\": p} matches an array whose every element matches p, {\"$distinct\": key} one whose objects all hold another value under key. {\"$type\": \"tool-name\"} matches 1 to 64 of [A-Za-z0-9_-]. {\"$nowhere\": text} matches a value in which no string and no key contains text. {\"$without\": p} matches a value in which nothing, at any depth, matches p. {\"$near\": [m, n]} matches a number at most n away from m. {\"$ascending\": key} matches an array of objects whose numbers under key grow from each to the next. {\"$get\": name} stands for a value an earlier step of the same case bound with \"bind\": {name: [path..]}. A step with \"within-ms\" is repeated until it matches or the time is up. A request without actor and scopes is sent as {\"actor\": \"kit-agent\", \"scopes\": [\"read\", \"write\"]}, unless its step says \"bare\". Only the core level is required: a runtime that answers unknown-op to the probe of another level does not support it, and its cases are skipped. So is a case that \"needs\" a level the runtime does not support.",
+  "about": "Conformance cases of the autonomous protocol. Run them with `autonomous conformance` against a runtime that registered kit.json. `expect` is a pattern: an object matches when every key it names matches, an array when every element does, any other value when it is equal. {\"$type\": t} matches any value of JSON type t (string, number, integer, boolean, object, array, null, any). {\"$has\": [p, ..]} matches an array holding an element for every p, {\"$lacks\": [p, ..]} one holding none. {\"$or\": [p, ..]} matches when any p does. {\"$all\": [p, ..]} when every p does. {\"$each\": p} matches an array whose every element matches p, {\"$distinct\": key} one whose objects all hold another value under key. {\"$type\": \"tool-name\"} matches 1 to 64 of [A-Za-z0-9_-]. {\"$nowhere\": text} matches a value in which no string and no key contains text. {\"$without\": p} matches a value in which nothing, at any depth, matches p. {\"$near\": [m, n]} matches a number at most n away from m. {\"$ascending\": key} matches an array of objects whose numbers under key grow from each to the next. {\"$count\": [m, n]} matches an array of at least m and at most n elements. {\"$unlike\": regex} matches a value in which no string and no key holds a match of that regular expression. {\"$get\": name} stands for a value an earlier step of the same case bound with \"bind\": {name: [path..]}. A step with \"within-ms\" is repeated until it matches or the time is up. One with \"times\": n is sent n times, and each answer must match. A request without actor and scopes is sent as {\"actor\": \"kit-agent\", \"scopes\": [\"read\", \"write\"]}, unless its step says \"bare\". Only the core level is required: a runtime that answers unknown-op to the probe of another level does not support it, and its cases are skipped. So is a case that \"needs\" a level the runtime does not support.",
   "levels": [
     {"level": "core", "says": "Every runtime: declared tools, argument validation, scopes, refusals."},
     {
@@ -373,6 +373,7 @@
             "$all": [
               {"error": {"type": "tool-threw", "message": {"$type": "string"}}},
               {"$nowhere": "\n"},
+              {"$unlike": "[.][A-Za-z][A-Za-z0-9]*[:(][0-9]|line [0-9]"},
               {"$without": {"$type": "array"}}
             ]
           }
@@ -400,7 +401,10 @@
       "level": "core",
       "says": "an op the runtime does not know is refused as unknown-op, so a bridge can tell unsupported from broken",
       "steps": [
-        {"request": {"op": "kit-no-such-op"}, "expect": {"error": {"type": "unknown-op"}}}
+        {
+          "request": {"op": "kit-no-such-op"},
+          "expect": {"error": {"type": "unknown-op", "message": {"$type": "string"}}}
+        }
       ]
     },
     {
@@ -408,7 +412,7 @@
       "level": "core",
       "says": "a request that lacks what its op needs is refused",
       "steps": [
-        {"request": {"op": "call"}, "expect": {"error": {"type": "bad-request"}}}
+        {"request": {"op": "call"}, "expect": {"error": {"type": "bad-request", "message": {"$type": "string"}}}}
       ]
     },
     {
@@ -445,7 +449,7 @@
       "steps": [
         {
           "request": {"op": "read", "uri": "kit://nope"},
-          "expect": {"error": {"type": "unknown-resource"}}
+          "expect": {"error": {"type": "unknown-resource", "message": {"$type": "string"}}}
         },
         {"request": {"op": "read"}, "expect": {"error": {"type": "bad-request"}}}
       ]
@@ -498,7 +502,7 @@
       "steps": [
         {
           "request": {"op": "poll", "id": "kit-no-such-id"},
-          "expect": {"error": {"type": "unknown-pending"}}
+          "expect": {"error": {"type": "unknown-pending", "message": {"$type": "string"}}}
         }
       ]
     },
@@ -754,6 +758,57 @@
       ]
     },
     {
+      "id": "journal/a-page-is-a-hundred",
+      "level": "journal",
+      "says": "a reader who names no limit gets at most 100 entries, and no fewer while there are more",
+      "steps": [
+        {
+          "request": {"op": "journal", "limit": 1},
+          "expect": {"ok": {"seq": {"$type": "integer"}}},
+          "bind": {"seq": ["ok", "seq"]}
+        },
+        {
+          "request": {"op": "call", "tool": "kit_echo", "args": {"text": "x"}},
+          "expect": {"ok": {"text": "x"}},
+          "times": 100
+        },
+        {"request": {"op": "call", "tool": "kit_whoami"}, "expect": {"ok": {}}},
+        {
+          "request": {"op": "journal", "since": {"$get": "seq"}},
+          "expect": {
+            "ok": {
+              "entries": {
+                "$or": [{"$count": [100, 100]}, {"$all": [{"$count": [0, 100]}, {"$has": [{"tool": "kit_whoami"}]}]}]
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "journal/times-are-milliseconds",
+      "level": "journal",
+      "says": "epoch and the time of an entry count milliseconds since 1970: a number between the years 2017 and 2080",
+      "steps": [
+        {
+          "request": {"op": "journal", "limit": 1},
+          "expect": {"ok": {"epoch": {"$near": [2500000000000, 1000000000000]}}},
+          "bind": {"seq": ["ok", "seq"]}
+        },
+        {"request": {"op": "call", "tool": "kit_echo", "args": {"text": "x"}}, "expect": {"ok": {"text": "x"}}},
+        {
+          "request": {"op": "journal", "since": {"$get": "seq"}},
+          "expect": {
+            "ok": {
+              "entries": {
+                "$all": [{"$has": [{"tool": "kit_echo"}]}, {"$each": {"at": {"$near": [2500000000000, 1000000000000]}}}]
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
       "id": "journal/needs-read",
       "level": "journal",
       "says": "the journal is for callers who may read",
@@ -964,6 +1019,30 @@
         {
           "request": {"op": "lease", "ttl-ms": 86400000, "actor": "ada", "scopes": ["read", "write"]},
           "expect": {"ok": {"actor": "ada", "until": {"$near": [{"$get": "soon"}, 330000]}}}
+        },
+        {
+          "request": {"op": "release", "actor": "ada", "scopes": ["read", "write"]},
+          "expect": {"ok": {"released": true}}
+        }
+      ]
+    },
+    {
+      "id": "lease/lasts-a-minute-unless-asked",
+      "level": "lease",
+      "says": "a lease that names no time ends when one of 60 seconds would",
+      "steps": [
+        {
+          "request": {"op": "lease", "actor": "ada", "scopes": ["read", "write"]},
+          "expect": {"ok": {"actor": "ada", "until": {"$type": "integer"}}},
+          "bind": {"until": ["ok", "until"]}
+        },
+        {
+          "request": {"op": "release", "actor": "ada", "scopes": ["read", "write"]},
+          "expect": {"ok": {"released": true}}
+        },
+        {
+          "request": {"op": "lease", "ttl-ms": 60000, "actor": "ada", "scopes": ["read", "write"]},
+          "expect": {"ok": {"actor": "ada", "until": {"$near": [{"$get": "until"}, 20000]}}}
         },
         {
           "request": {"op": "release", "actor": "ada", "scopes": ["read", "write"]},

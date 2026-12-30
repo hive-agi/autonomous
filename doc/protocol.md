@@ -490,10 +490,12 @@ listed and everything else matches exactly, except:
 | `{"$without": p}` | a value in which nothing, at any depth, matches `p` |
 | `{"$near": [m, n]}` | a number at most `n` away from `m` |
 | `{"$ascending": "seq"}` | an array of objects whose numbers under `seq` grow from each to the next |
+| `{"$count": [m, n]}` | an array of at least `m` and at most `n` elements |
+| `{"$unlike": "regex"}` | a value in which no string and no key, at any depth, holds a match |
 | `{"$get": "name"}` | what an earlier step bound |
 
 `bind` keeps a part of the answer by path, `within-ms` repeats the step until
-it matches, and `bare` sends the request exactly as written; otherwise
+it matches, `times` sends it that often, and `bare` sends the request exactly as written; otherwise
 `actor` and `scopes` are filled in. A level whose `probe` is answered
 `unknown-op` is unsupported, and its cases are skipped. So is a case whose
 `needs` names a level that is.

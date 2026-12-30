@@ -158,10 +158,10 @@
   [m n v]
   (and (number? m) (number? v) (<= (- n) (- v m) n)))
 
-(defn- mentions?
-  "L0 Promote: does a string or an object key somewhere in `v` contain `text`?"
-  [text v]
-  (some #(and (string? %) (str/includes? % text)) (tree-seq coll? seq v)))
+(defn- texts-in
+  "L0 Promote: every string and object key in JSON value `v`, at any depth."
+  [v]
+  (filter string? (tree-seq coll? seq v)))
 
 (defmethod operator-problem "$type" [_ path [op t] v]
   (unless ((json-types t) v) path {op t} v))
@@ -180,7 +180,13 @@
   (unless (and (sequential? v) (ascending-at? k v)) path {op k} v))
 
 (defmethod operator-problem "$nowhere" [_ path [op text] v]
-  (unless (not (mentions? text v)) path {op text} v))
+  (unless (not-any? #(str/includes? % text) (texts-in v)) path {op text} v))
+
+(defmethod operator-problem "$unlike" [_ path [op regex] v]
+  (unless (not-any? #(re-find (re-pattern regex) %) (texts-in v)) path {op regex} v))
+
+(defmethod operator-problem "$count" [_ path [op [least most]] v]
+  (unless (and (sequential? v) (<= least (count v) most)) path {op [least most]} v))
 
 ;; =============================================================================
 ;; What is no pattern here

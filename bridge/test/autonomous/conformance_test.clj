@@ -87,6 +87,14 @@
            [{"$ascending" "n"} [1 2] false]
            [{"$ascending" "n"} [] true]
            [{"$ascending" "n"} {} false]
+           [{"$count" [1 2]} [1] true]
+           [{"$count" [1 2]} [1 2] true]
+           [{"$count" [1 2]} [] false]
+           [{"$count" [1 2]} [1 2 3] false]
+           [{"$count" [0 2]} {} false]
+           [{"$unlike" "[.]js:[0-9]"} {"a" ["kit.js" {"b" 1}]} true]
+           [{"$unlike" "[.]js:[0-9]"} {"a" ["at kit.js:1"]} false]
+           [{"$unlike" "[.]js:[0-9]"} {"kit.js:1" nil} false]
            [{"$get" "id"} "p1" true]
            [{"$get" "id"} "p2" false]]]
     (is (= holds? (matches? p v)) (pr-str p v))))
@@ -167,6 +175,21 @@
        (case (get r "op") "lease" (reset! held true) "release" (reset! held false) nil)
        (if (and @held (= op (get r "op"))) {"error" {"type" "leased" "message" "held"}} (send r))))
    case-id])
+
+(defn- without-message
+  "The mutant whose errors of `type` say nothing, and the case that must
+   notice."
+  [type case-id]
+  [(str "refuses with " type " and no message")
+   (fn [send r] (let [a (send r)] (cond-> a (= type (get-in a ["error" "type"])) (update "error" dissoc "message"))))
+   case-id])
+
+(defn- with-trace
+  "The mutant that adds `trace` to the message of a failure, on its one line."
+  [trace]
+  [(str "answers a stack trace on one line:" trace)
+   (fn [send r] (let [a (send r)] (cond-> a (= "tool-threw" (get-in a ["error" "type"])) (update-in ["error" "message"] str trace))))
+   "core/a-failing-tool-is-a-refusal"])
 
 (def ^:private mutants
   "What a careless runtime gets wrong: [what (fn [send request] answer)], and
@@ -320,7 +343,30 @@
           (if-let [session (and (= "poll" (get r "op")) (get r "actor") (@of-session (get r "id")))]
             (send (-> r (dissoc "actor") (assoc "session" session)))
             a))))
-    "async/a-name-does-not-open-another-session"]])
+    "async/a-name-does-not-open-another-session"]
+   (without-message "unknown-op" "core/unknown-op")
+   (without-message "bad-request" "core/bad-request")
+   (without-message "unknown-resource" "resources/unknown")
+   (without-message "unknown-pending" "async/unknown-pending")
+   ["answers the whole journal when no limit is named"
+    (fn [send r] (send (cond-> r (and (= "journal" (get r "op")) (nil? (get r "limit"))) (assoc "limit" 100000))))
+    "journal/a-page-is-a-hundred"]
+   ["answers ten entries when no limit is named"
+    (fn [send r] (send (cond-> r (and (= "journal" (get r "op")) (nil? (get r "limit"))) (assoc "limit" 10))))
+    "journal/a-page-is-a-hundred"]
+   ["leases for five minutes when no time is named"
+    (fn [send r] (send (cond-> r (and (= "lease" (get r "op")) (nil? (get r "ttl-ms"))) (assoc "ttl-ms" 300000))))
+    "lease/lasts-a-minute-unless-asked"]
+   ["journals the time in seconds and has no lease"
+    (fn [send r] (if (#{"lease" "release"} (get r "op"))
+                   {"error" {"type" "unknown-op" "message" "no leases here"}}
+                   (let [a (send r)]
+                     (cond-> a (get-in a ["ok" "entries"])
+                             (update-in ["ok" "entries"] (partial mapv #(update % "at" quot 1000)))))))
+    "journal/times-are-milliseconds"]
+   (with-trace " at fail (kit.js:1:7) at call (app.js:9:3)")
+   (with-trace " File \"kit.py\", line 3, in fail")
+   (with-trace " | at kit$fail.invoke(kit.clj:12)")])
 
 (def ^:private impatient-suite
   "The suite, waiting one second at most: a mutant that never does what a

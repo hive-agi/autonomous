@@ -65,12 +65,20 @@
   [bound step a]
   (into bound (map (fn [[k path]] [k (get-in a path)])) (get step "bind")))
 
+(defn- attempts
+  "L4 Boundary: the first `attempt` of `step`'s `times` (default 1) whose
+   answer is wrong, else the last."
+  [send bound request {:strs [expect within-ms times] :or {times 1}}]
+  (loop [n times]
+    (let [[_ p :as end] (attempt send bound request expect within-ms)]
+      (if (or p (<= n 1)) end (recur (dec n))))))
+
 (defn- run-step
-  "L3 Boundary: Ok of the values bound after `step`, the `i`th of its case, or
+  "L4 Boundary: Ok of the values bound after `step`, the `i`th of its case, or
    an :error of what it sent and what is wrong with the answer."
   [send bound [i step]]
   (let [request (step-request bound step)
-        [a p]   (attempt send bound request (get step "expect") (get step "within-ms"))]
+        [a p]   (attempts send bound request step)]
     (if p
       {:error {:step i :request request :answer a :problem p}}
       (answer/ok (kept bound step a)))))
