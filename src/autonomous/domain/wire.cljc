@@ -11,11 +11,8 @@
   "Longest sequence carried; an infinite seq must not hang a call."
   10000)
 
-(defn- wire-key [k]
-  (if (or (keyword? k) (string? k)) k (str k)))
-
 (defn exception-data
-  "Exception `x` as data: {:class :message}, with :data when it carries
+  "What `->wire` makes of exception `x`: {:class :message}, with :data when it carries
    ex-data. nil when `x` is no exception."
   [x]
   (when (instance? #?(:clj Throwable :cljs js/Error) x)
@@ -25,12 +22,15 @@
                :message (ex-message x)}
         (some? data) (assoc :data data)))))
 
+(defn- wire-key [k]
+  (if (or (keyword? k) (string? k)) k (str k)))
+
 (defn ->wire
   "`x` as data every bridge can print and read back.
 
    Keeps nil, strings, numbers, booleans, keywords, symbols, uuids, insts and
    collections of them. Records become maps, seqs become vectors of at most
-   `max-items`, an exception becomes its `exception-data`, JavaScript arrays and objects become ClojureScript data, and
+   `max-items`, JavaScript arrays and objects become ClojureScript data, and
    anything else becomes its `str`."
   [x]
   (cond
@@ -39,9 +39,9 @@
     (map? x)        (into {} (map (fn [[k v]] [(wire-key k) (->wire v)])) x)
     (set? x)        (into #{} (map ->wire) x)
     (sequential? x) (into [] (comp (take max-items) (map ->wire)) x)
-    (exception-data x) (->wire (exception-data x))
     #?@(:cljs [(array? x) (->wire (vec x))
                (object? x) (->wire (js->clj x))])
+    (exception-data x) (->wire (exception-data x))
     :else           (str x)))
 
 (defn read-edn
