@@ -21,20 +21,20 @@
     (swap! seen conj {:method (:request-method req) :uri uri :body body
                       :content-type (get-in req [:headers "content-type"])})
     (cond
-      (= uri "/__sim/state")
+      (= uri "/bench/ledger")
       {:status 200 :headers {"Content-Type" "application/json"}
-       :body (json/write-str {:charges [{:transferId "tx1" :status "OPEN"}] :slips nil :webhook_url "http://x"})}
+       :body (json/write-str {:transfers [{:transferId "tx1" :status "open"}] :slips nil :notify_url "http://x"})}
 
-      (= uri "/__sim/transfers/missing/pay")
-      {:status 409 :headers {"Content-Type" "application/json"} :body "{\"error\":\"no such charge\"}"}
+      (= uri "/bench/transfers/missing/settle")
+      {:status 409 :headers {"Content-Type" "application/json"} :body "{\"error\":\"no such transfer\"}"}
 
-      (str/starts-with? uri "/__sim/transfers/")
+      (str/starts-with? uri "/bench/transfers/")
       {:status 200 :headers {"Content-Type" "application/json"}
-       :body (json/write-str {:transferId (second (re-find #"/__sim/transfers/(.*)/pay" uri)) :status "SETTLED" :delivered true})}
+       :body (json/write-str {:transferId (second (re-find #"/bench/transfers/(.*)/settle" uri)) :status "settled" :notified true})}
 
-      (str/starts-with? uri "/__sim/slips/")
+      (str/starts-with? uri "/bench/slips/")
       {:status 200 :headers {"Content-Type" "application/json"}
-       :body (json/write-str {:slipNumber 42 :state "settled" :delivered true})}
+       :body (json/write-str {:slipNumber 42 :state "settled" :notified true})}
 
       :else {:status 404 :body "no"})))
 
@@ -63,18 +63,18 @@
 
 (deftest the-surface-is-exactly-the-three-tools
   (is (= #{"sim_transfer_pay" "sim_slip_pay" "sim_state"} (tool-names)))
-  (testing "no tool reaches reset, balance or waf"
-    (is (not-any? #(re-find #"(?i)reset|balance|waf" %) (tool-names)))
+  (testing "no tool reaches wipe, funds or outage"
+    (is (not-any? #(re-find #"(?i)wipe|funds|outage" %) (tool-names)))
     (is (not-any? #(some control/forbidden-segments (:path %)) (vals control/operations)))
-    (is (not-any? #(re-find #"(?i)reset" (:description %)) (vals control/operations)))))
+    (is (not-any? #(re-find #"(?i)wipe" (:description %)) (vals control/operations)))))
 
 (deftest transfer-pay-posts-to-the-transfer-with-the-optional-body
-  (is (= {:ok {:transferId "tx-1_A" :status "SETTLED" :delivered true}}
-         (call "sim_transfer_pay" {:transferId "tx-1_A" :amount "1.27" :payerName "ANA" :payerTaxId "12345678909"})))
+  (is (= {:ok {:transferId "tx-1_A" :status "settled" :notified true}}
+         (call "sim_transfer_pay" {:transferId "tx-1_A" :amount "4.50" :senderName "ANA" :senderRef "REF-2041"})))
   (let [r (first @seen)]
     (is (= :post (:method r)))
-    (is (= "/__sim/transfers/tx-1_A/pay" (:uri r)))
-    (is (= {:amount "1.27" :payerName "ANA" :payerTaxId "12345678909"} (json/read-str (:body r) :key-fn keyword)))
+    (is (= "/bench/transfers/tx-1_A/settle" (:uri r)))
+    (is (= {:amount "4.50" :senderName "ANA" :senderRef "REF-2041"} (json/read-str (:body r) :key-fn keyword)))
     (is (= "application/json" (:content-type r)))))
 
 (deftest transfer-pay-without-a-body-pays-in-full
@@ -82,15 +82,15 @@
   (is (str/blank? (:body (first @seen)))))
 
 (deftest slip-pay-and-state
-  (is (= {:ok {:slipNumber 42 :state "settled" :delivered true}}
-         (call "sim_slip_pay" {:slipNumber "42" :paidAmount 10.5})))
-  (is (= "/__sim/slips/42/pay" (:uri (first @seen))))
-  (is (= {:paidAmount 10.5} (json/read-str (:body (first @seen)) :key-fn keyword)))
-  (is (= "tx1" (get-in (call {:actor "r" :scopes [:read]} "sim_state" {}) [:ok :charges 0 :transferId])))
+  (is (= {:ok {:slipNumber 42 :state "settled" :notified true}}
+         (call "sim_slip_pay" {:slipNumber "42" :received 10.5})))
+  (is (= "/bench/slips/42/settle" (:uri (first @seen))))
+  (is (= {:received 10.5} (json/read-str (:body (first @seen)) :key-fn keyword)))
+  (is (= "tx1" (get-in (call {:actor "r" :scopes [:read]} "sim_state" {}) [:ok :transfers 0 :transferId])))
   (is (= :get (:method (last @seen)))))
 
 (deftest identifiers-must-be-path-safe
-  (doseq [bad ["a/b" ".." "../reset" "%2e%2e" "a%2Fb" "tx 1" "" "tx?x=1" "tx#f" "tx\u00e9"
+  (doseq [bad ["a/b" ".." "../wipe" "%2e%2e" "a%2Fb" "tx 1" "" "tx?x=1" "tx#f" "tx\u00e9"
                (apply str (repeat 65 "a"))]]
     (is (= :invalid-args (get-in (call "sim_transfer_pay" {:transferId bad}) [:error :type])) (pr-str bad)))
   (doseq [bad ["4/2" "../1" "1a" "" "%31"]]
@@ -98,20 +98,20 @@
   (testing "a trailing newline is refused everywhere ($ would match before it)"
     (is (= :invalid-args (get-in (call "sim_transfer_pay" {:transferId "tx1\n"}) [:error :type])))
     (is (= :invalid-args (get-in (call "sim_slip_pay" {:slipNumber "42\n"}) [:error :type])))
-    (is (= :invalid-args (get-in (call "sim_transfer_pay" {:transferId "tx1" :amount "1.27\n"}) [:error :type])))
-    (is (= :invalid-args (get-in (call "sim_transfer_pay" {:transferId "tx1" :payerTaxId "12345678909\n"}) [:error :type]))))
+    (is (= :invalid-args (get-in (call "sim_transfer_pay" {:transferId "tx1" :amount "4.50\n"}) [:error :type])))
+    (is (= :invalid-args (get-in (call "sim_transfer_pay" {:transferId "tx1" :senderRef "REF-2041\n"}) [:error :type]))))
   (is (empty? @seen) "nothing reached the simulator"))
 
 (deftest a-path-segment-is-checked-and-encoded-even-past-the-schema
-  (is (= "/__sim/transfers/tx-1/pay" (control/request-path (:sim.transfer/pay control/operations) {:transferId "tx-1"})))
+  (is (= "/bench/transfers/tx-1/settle" (control/request-path (:sim.transfer/pay control/operations) {:transferId "tx-1"})))
   (is (thrown? clojure.lang.ExceptionInfo
-               (control/request-path (:sim.transfer/pay control/operations) {:transferId "../reset"}))))
+               (control/request-path (:sim.transfer/pay control/operations) {:transferId "../wipe"}))))
 
 (deftest the-simulator-refusing-is-a-refusal
   (let [r (call "sim_transfer_pay" {:transferId "missing"})]
     (is (= :sim/refused (get-in r [:error :type])))
     (is (= 409 (get-in r [:error :data :status])))
-    (is (str/includes? (get-in r [:error :message]) "no such charge"))))
+    (is (str/includes? (get-in r [:error :message]) "no such transfer"))))
 
 (deftest pay-needs-its-scope
   (is (= :forbidden (get-in (call {:actor "p" :scopes [:read :write]} "sim_transfer_pay" {:transferId "tx1"}) [:error :type])))
@@ -123,24 +123,24 @@
   (is (= :sim/unreachable (get-in (call "sim_state" {}) [:error :type]))))
 
 (deftest only-a-loopback-base-url-is-accepted
-  (doseq [bad ["https://staging.example.com" "http://10.0.0.5:8099" "http://silver-sim:8099"
-               "http://user:pw@127.0.0.1:1" "http://127.0.0.1:1/?x=1" "http://127.0.0.1:1/__sim"
-               "ftp://127.0.0.1:1" nil "" "127.0.0.1:18099"
-               "http://[::1].evil.com" "http://[::1]evil.com:80" "http://127.0.0.1:8099.evil.com"
+  (doseq [bad ["https://staging.example.com" "http://10.0.0.5:7400" "http://silver-sim:7400"
+               "http://user:pw@127.0.0.1:1" "http://127.0.0.1:1/?x=1" "http://127.0.0.1:1/bench"
+               "ftp://127.0.0.1:1" nil "" "127.0.0.1:17400"
+               "http://[::1].evil.com" "http://[::1]evil.com:80" "http://127.0.0.1:7400.evil.com"
                "http://127.0.0.1:x" "http://127.0.0.1.evil.com:80" "http://localhost.:1"
                "http://127.0.0.1:1#f" "http://@127.0.0.1:1" "http://127.0.0.1:1:2"
                "http://127.0.0.1\\@evil.com" "http://127.0.0.1%2f@evil.com"
                "http://127.0.0.1:0" "http://127.0.0.1:65536" "http://127.0.0.1:99999999999"
-               "http://127.0.0.1:018099"]]
+               "http://127.0.0.1:017400"]]
     (is (= :invalid-sim-config (try (control/tool-specs {:base-url bad}) nil
                                     (catch clojure.lang.ExceptionInfo e (:autonomous/error (ex-data e)))))
         (pr-str bad)))
-  (doseq [good ["http://localhost:18099/" "http://127.0.0.1:18099" "http://[::1]:18099" "https://127.0.0.2"]]
+  (doseq [good ["http://localhost:17400/" "http://127.0.0.1:17400" "http://[::1]:17400" "https://127.0.0.2"]]
     (is (= 3 (count (control/tool-specs {:base-url good}))) good)))
 
 (deftest a-redirect-is-never-followed
   (is (= :never ((requiring-resolve 'autonomous.openapi.http/redirect-policy))))
-  (let [srv (hk/run-server (fn [_] {:status 302 :headers {"Location" (str *base* "/__sim/state")} :body ""})
+  (let [srv (hk/run-server (fn [_] {:status 302 :headers {"Location" (str *base* "/bench/ledger")} :body ""})
                            {:ip "127.0.0.1" :port 0 :legacy-return-value? false})]
     (try
       (a/reset-registry!)
@@ -158,9 +158,9 @@
   (let [asker (approval/queue-asker [{:decision :deny :approver "bob"}])]
     (a/decorate! (persona/money-guard asker {:tools #{"payment_createTransfer"}}))
     (let [g {:actor "persona-1" :scopes [:read :write :payment/money]}]
-      (is (= {:ok {:created "silver-sim"}} (call g "payment_createTransfer" {:provider "silver-sim" :amount "1.27"})))
+      (is (= {:ok {:created "silver-sim"}} (call g "payment_createTransfer" {:provider "silver-sim" :amount "4.50"})))
       (is (empty? @(:requests asker)))
-      (let [r (call g "payment_createTransfer" {:provider "301" :amount "1.27"})]
+      (let [r (call g "payment_createTransfer" {:provider "301" :amount "4.50"})]
         (is (:pending r) "the real bank waits for a human")
         (is (= ["301"] (map (comp :provider :args) @(:requests asker)))))
       (is (= :forbidden (get-in (call {:actor "p" :scopes [:write]} "payment_createTransfer"

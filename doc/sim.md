@@ -104,8 +104,8 @@ providers, or an `:allowed` code that no provider has throws
 (a/decorate! (sim.persona/money-guard asker))
 ```
 
-`providers` must match the payment service's `knownProviders` (code and
-name) exactly. A provider the service registers but this list omits
+`providers` must match the payment service's own provider table (code
+and name) exactly. A provider the service registers but this list omits
 fails closed: the allowlist resolves nothing for it, so a call naming it
 goes to the human. The other way round, a provider listed here that the
 service does not register passes the allowlist and is refused by the
@@ -118,19 +118,19 @@ payment.
 
 | tool | request | scopes |
 |---|---|---|
-| `sim_transfer_pay` | `POST /__sim/transfers/{transferId}/pay`, optional `{amount, payerName, payerTaxId}` | `:write`, `:sim/pay` |
-| `sim_slip_pay` | `POST /__sim/slips/{slipNumber}/pay`, optional `{paidAmount}` | `:write`, `:sim/pay` |
-| `sim_state` | `GET /__sim/state` | `:read` |
+| `sim_transfer_pay` | `POST /bench/transfers/{transferId}/settle`, optional `{amount, senderName, senderRef}` | `:write`, `:sim/pay` |
+| `sim_slip_pay` | `POST /bench/slips/{slipNumber}/settle`, optional `{received}` | `:write`, `:sim/pay` |
+| `sim_state` | `GET /bench/ledger` | `:read` |
 
-- **A closed set.** The simulator's `/__sim/reset`, `/__sim/balance` and
-  `/__sim/waf` are never tools. Reset wipes every open charge under a
+- **A closed set.** The simulator's `/bench/wipe`, `/bench/funds` and
+  `/bench/outage` are never tools. Wipe drops every open transfer under a
   running swarm. `sim.control-test` fails if any tool reaches one of them.
 - **Identifiers.** A `transferId` is 1..64 characters of `[A-Za-z0-9_-]`, and a
   `slipNumber` is 1..20 digits. Anything else (`/`, `..`, `%`, spaces,
   non-ASCII) is refused `:invalid-args` before a request is sent. The
   segment is checked again and percent-encoded when the path is built.
-- **Answers.** A 2xx answers the simulator's JSON, where `delivered` says
-  whether its webhook reached the payment service. Any other status is
+- **Answers.** A 2xx answers the simulator's JSON, where `notified` says
+  whether its notice reached the payment service. Any other status is
   refused `:sim/refused` with `{:status :body}`. No answer at all is
   refused `:sim/unreachable`, usually because the port-forward is down.
 
@@ -140,14 +140,14 @@ The simulator has no public route, and none must be added. Reach it from
 the machine the bridge runs on:
 
 ```sh
-kubectl -n sandbox port-forward svc/silver-sim 18099:8099
+kubectl -n sandbox port-forward svc/silver-sim 17400:7400
 ```
 
 Then install the tools with the local end of the forward:
 
 ```clojure
 (require 'sim.control)
-(sim.control/install! {:base-url "http://127.0.0.1:18099"})
+(sim.control/install! {:base-url "http://127.0.0.1:17400"})
 ```
 
 `:base-url` must be `http(s)` on this host (`localhost`, `127.0.0.0/8`
@@ -158,13 +158,13 @@ port-forward reaches it.
 
 ### The payer paid
 
-1. Create the charge through the payment service with
+1. Create the transfer through the payment service with
    `provider: "silver-sim"`. It answers the transferId, or the slipNumber
    for a payment slip.
 2. Call `sim_transfer_pay {transferId}` (or `sim_slip_pay {slipNumber}`). A
    different `amount` exercises the discrepancy path. A second call
    exercises redelivery.
-3. The simulator settles the charge and delivers the webhook. The payment
+3. The simulator settles the transfer and notifies the payment service. The payment
    service confirms the payment with the simulator and books it.
 4. Call `sim_state` to see what the simulated bank holds.
 

@@ -1,12 +1,12 @@
 (ns sim.control
   "Agent tools over a payment simulator's control plane: the payer paid.
 
-     sim_transfer_pay  POST /__sim/transfers/{transferId}/pay {amount payerName payerTaxId}?
-     sim_slip_pay      POST /__sim/slips/{slipNumber}/pay      {paidAmount}?
-     sim_state         GET  /__sim/state
+     sim_transfer_pay  POST /bench/transfers/{transferId}/settle {amount senderName senderRef}?
+     sim_slip_pay      POST /bench/slips/{slipNumber}/settle      {received}?
+     sim_state         GET  /bench/ledger
 
-   The set is closed: the simulator's reset, balance and waf endpoints are
-   never tools (reset wipes every open charge under a running swarm).
+   The set is closed: the simulator's wipe, funds and outage endpoints are
+   never tools (wipe drops every open transfer under a running swarm).
    Requests go to a configured loopback base URL, the local end of a
    `kubectl port-forward`; a base URL off this host is refused when the
    tools are built, so the simulator is never reached through a public
@@ -27,39 +27,39 @@
   [:re {:description "1..20 digits"} #"\A[0-9]{1,20}\z"])
 
 (def ^:private money-text
-  [:re {:description "amount as text, e.g. \"1.27\""} #"\A[0-9]{1,9}(\.[0-9]{1,2})?\z"])
+  [:re {:description "amount as text, e.g. \"4.50\""} #"\A[0-9]{1,9}(\.[0-9]{1,2})?\z"])
 
 (def operations
   "The control-plane operations that are tools, by tool id. Nothing else
    the simulator serves is reachable from here."
   {:sim.transfer/pay
-   {:method :post :path ["__sim" "transfers" :transferId "pay"] :body-keys [:amount :payerName :payerTaxId]
-    :description (str "The payer sent a transfer: the simulator settles the charge with this transferId "
-                      "and delivers the bank's webhook to the payment service. Omit amount to pay in "
+   {:method :post :path ["bench" "transfers" :transferId "settle"] :body-keys [:amount :senderName :senderRef]
+    :description (str "The payer sent a transfer: the simulator settles the transfer with this transferId "
+                      "and notifies the payment service. Omit amount to pay in "
                       "full; a different amount exercises the discrepancy path, a second call "
                       "redelivery.")
     :input [:map
             [:transferId path-safe-id]
             [:amount {:optional true} money-text]
-            [:payerName {:optional true} [:string {:min 1 :max 140}]]
-            [:payerTaxId {:optional true} [:re {:description "11 digits"} #"\A[0-9]{11}\z"]]]}
+            [:senderName {:optional true} [:string {:min 1 :max 80}]]
+            [:senderRef {:optional true} [:re {:description "1..16 of [A-Z0-9-]"} #"\A[A-Z0-9-]{1,16}\z"]]]}
 
    :sim.slip/pay
-   {:method :post :path ["__sim" "slips" :slipNumber "pay"] :body-keys [:paidAmount]
+   {:method :post :path ["bench" "slips" :slipNumber "settle"] :body-keys [:received]
     :description (str "The payer paid a payment slip: the simulator settles the slip with this "
-                      "slipNumber and delivers the slip webhook. Omit paidAmount to pay in full.")
+                      "slipNumber and notifies the payment service. Omit received to pay in full.")
     :input [:map
             [:slipNumber slip-number]
-            [:paidAmount {:optional true} [:and number? [:>= 0]]]]}
+            [:received {:optional true} [:and number? [:>= 0]]]]}
 
    :sim/state
-   {:method :get :path ["__sim" "state"] :body-keys [] :read-only? true
-    :description "What the simulated bank holds: its charges, its slips and the webhook URL it delivers to."
+   {:method :get :path ["bench" "ledger"] :body-keys [] :read-only? true
+    :description "What the simulated bank holds: its transfers, its slips and the URL it notifies."
     :input [:map]}})
 
 (def forbidden-segments
   "Control-plane endpoints no tool may reach."
-  #{"reset" "balance" "waf"})
+  #{"wipe" "funds" "outage"})
 
 (defn- segment
   "L1: one path segment of `args`: a literal, or an argument value that
@@ -175,7 +175,7 @@
 
 (defn tool-specs
   "L1: [[id spec] ...] of the control-plane tools for opts:
-     :base-url    loopback URL of the port-forward, e.g. http://127.0.0.1:18099 [required]
+     :base-url    loopback URL of the port-forward, e.g. http://127.0.0.1:17400 [required]
      :http        (fn [request] response), default autonomous.openapi.http/request!
      :timeout-ms  per request, default 10000
      :pay-scopes  scopes the pay tools require, default [:write :sim/pay]
