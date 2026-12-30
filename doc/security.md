@@ -177,6 +177,13 @@ never sit in a file:
 The pass entry holds the EDN vector of token entries. Any other secret store
 that sets `AUTONOMOUS_TOKENS` works the same way.
 
+## Programs agents send
+
+`--sandbox-guest FILE` lets agents send programs, each run in a WebAssembly
+guest under the operator's limits. Without it the bridge runs nobody's code.
+What the guest cannot reach, and what is shared all the same (the machine's
+CPU, for one), is in [sandbox.md](sandbox.md).
+
 ## Development tools
 
 `autonomous.re-frame/install-dev-tools!` registers tools that dispatch any
