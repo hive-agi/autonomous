@@ -31,16 +31,22 @@
     (is (not (pending/owns? ana bia)))
     (is (not (pending/owns? ana {:actor "bia" :session "s1"})))
     (is (not (pending/owns? ana {:actor nil :session "s1"}))))
-  (testing "a result with no actor belongs to its session"
+  (testing "a result with no actor belongs to its session, for callers with none"
     (let [owner {:actor nil :session "s1"}]
       (is (pending/owns? owner {:actor nil :session "s1"}))
-      (is (pending/owns? owner {:actor "ana" :session "s1"}))
+      (is (not (pending/owns? owner {:actor "ana" :session "s1"})))
       (is (not (pending/owns? owner {:actor nil :session "s2"})))
       (is (not (pending/owns? owner {:actor nil :session nil})))))
-  (testing "a result with neither is open to callers with no session only"
+  (testing "a result with neither is for a caller with neither"
     (is (pending/owns? {:actor nil :session nil} nil))
-    (is (pending/owns? nil {:actor "ana" :session nil}))
+    (is (not (pending/owns? nil {:actor "ana" :session nil})))
     (is (not (pending/owns? nil {:actor nil :session "s1"})))))
+
+(deftest every-runtime-knows-the-same-owners
+  (doseq [{:strs [says call poll collects]}
+          (get (json/read-str (slurp (io/resource "golden/domain/pending-owner.json"))) "rows")]
+    (let [party (fn [{:strs [actor session]}] (pending/owner-of {:actor actor :session session}))]
+      (is (= collects (pending/owns? (party call) (party poll))) says))))
 
 (defn- in [rt f] (registry/with-instance rt f))
 

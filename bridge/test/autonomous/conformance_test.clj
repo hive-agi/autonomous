@@ -344,6 +344,19 @@
             (send (-> r (dissoc "actor") (assoc "session" session)))
             a))))
     "async/a-name-does-not-open-another-session"]
+   ["lets a named actor of the session collect what no actor started"
+    (let [nobodys (atom #{})]
+      (fn [send r]
+        (let [a (send r)]
+          (when (and (= "call" (get r "op")) (nil? (get r "actor")) (get a "pending"))
+            (swap! nobodys conj (get a "pending")))
+          (if (and (= "poll" (get r "op")) (get r "actor") (@nobodys (get r "id")))
+            (send (dissoc r "actor"))
+            a))))
+    "async/what-nobody-named-is-for-nobody-named"]
+   ["takes an empty name for a name"
+    (fn [send r] (send (cond-> r (= "" (get r "actor")) (assoc "actor" "the empty one"))))
+    "async/an-empty-name-is-no-name"]
    (without-message "unknown-op" "core/unknown-op")
    (without-message "bad-request" "core/bad-request")
    (without-message "unknown-resource" "resources/unknown")

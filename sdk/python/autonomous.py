@@ -657,9 +657,18 @@ class _Journal:
         return {"seq": self.seq, "epoch": self.epoch, "entries": newer}
 
 
+# An empty name, or one only of characters that show nothing: spaces, controls, zero-width and bidi marks.
+_SHOWS_NOTHING = re.compile(
+    "[\\u0000-\\u0020\\u007f-\\u00a0\\u1680\\u180e\\u2000-\\u200f\\u2028-\\u202f\\u205f-\\u206f\\u3000\\ufeff]*")
+
+
+def _names_nobody(actor: str) -> bool:
+    return actor == _ANONYMOUS or _SHOWS_NOTHING.fullmatch(actor) is not None
+
+
 def _owner(context: Context) -> tuple:
     """Whose a pending result is: the actor's, or without one the session's."""
-    return ("session", context.session) if context.actor == _ANONYMOUS else ("actor", context.actor)
+    return ("session", context.session) if _names_nobody(context.actor) else ("actor", context.actor)
 
 
 @dataclass

@@ -345,8 +345,13 @@ function createJournal(epoch) {
   }
 }
 
+/** An empty name, or one only of characters that show nothing: spaces, controls, zero-width and bidi marks. */
+const SHOWS_NOTHING = /^[\u0000-\u0020\u007f-\u00a0\u1680\u180e\u2000-\u200f\u2028-\u202f\u205f-\u206f\u3000\ufeff]*$/
+
+const namesNobody = (actor) => actor === ANONYMOUS || SHOWS_NOTHING.test(actor)
+
 /** Whose a pending result is: the actor's, or without one the session's. */
-const ownerOf = ({ actor, session }) => JSON.stringify(actor === ANONYMOUS ? { session } : { actor })
+const ownerOf = ({ actor, session }) => JSON.stringify(namesNobody(actor) ? { session } : { actor })
 
 /** How many results each owner has in `cells`, with the one `owner` is about to add. */
 function heldWith(cells, owner) {

@@ -245,10 +245,12 @@ when it has not answered within a few milliseconds. Then:
 
 - While it runs, the answer is the same `pending`. Then it is the tool's own
   answer, `ok` or `error`, once: a second poll finds `unknown-pending`.
-- Only the actor who made the call may collect it. Another gets `not-owner`,
-  or `unknown-pending` from a runtime that prefers not to tell, and the
-  answer stays for its owner. Scopes are not checked again. Calls without an
-  actor belong to their `session`.
+- Only the actor who made the call may collect it, from any `session`. Anyone
+  else gets `not-owner`, or `unknown-pending` from a runtime that prefers not
+  to tell, and the answer stays for its owner. Scopes are not checked again.
+- A call without an actor belongs to its `session`: only a poll that names no
+  actor either, in that session, collects it. With no session either, only a
+  poll that names neither does. An empty actor name counts as no name.
 - A runtime SHOULD keep a settled answer for 10 minutes, counted from the end
   of the call, and MAY then drop it. A call that still runs is never dropped
   for its age. A runtime SHOULD bound how many it keeps; 1000 is a good

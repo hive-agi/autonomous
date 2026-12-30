@@ -2,8 +2,9 @@
   "Parked results and who may collect them. Pure.
 
    A parked result belongs to the caller that started it: the actor when
-   the call named one, else the session the call came through. An owner is
-   {:actor name-or-nil :session id-or-nil}; a caller is the same shape."
+   the call named one, else the session the call came through, for callers
+   that name no actor either. An owner is {:actor name-or-nil :session
+   id-or-nil}; a caller is the same shape."
   (:require [autonomous.domain.answer :as answer]
             [autonomous.domain.naming :as naming]))
 
@@ -23,12 +24,12 @@
 
 (defn owns?
   "True when `caller` may collect what `owner` parked: the same actor when
-   the owner has one, else the same session. An owner with neither is
-   matched by every caller that has no session."
+   the owner has one, from any session. Else a caller that names no actor
+   either, in the same session or, like the owner, in none."
   [owner caller]
-  (if-some [actor (:actor owner)]
-    (= actor (:actor caller))
-    (= (:session owner) (:session caller))))
+  (and (= (:actor owner) (:actor caller))
+       (or (some? (:actor owner))
+           (= (:session owner) (:session caller)))))
 
 (defn entry
   "The parked entry of a result `owner` started at `now`."

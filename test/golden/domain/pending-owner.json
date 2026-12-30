@@ -1,0 +1,24 @@
+{
+  "about": "Who may collect a pending result. The core and both SDKs are tested with these rows. `call` is who made the call, `poll` who asks for its result, each with the actor and the session of the request; `collects` says whether the result is theirs. An actor that is absent, null, the word anonymous, or made only of characters that show nothing names nobody.",
+  "rows": [
+    {"says": "an actor, in the session of the call", "call": {"actor": "ada", "session": "a"}, "poll": {"actor": "ada", "session": "a"}, "collects": true},
+    {"says": "an actor, in another session", "call": {"actor": "ada", "session": "a"}, "poll": {"actor": "ada", "session": "b"}, "collects": true},
+    {"says": "an actor, in no session", "call": {"actor": "ada", "session": "a"}, "poll": {"actor": "ada"}, "collects": true},
+    {"says": "another actor in the session of the call", "call": {"actor": "ada", "session": "a"}, "poll": {"actor": "eve", "session": "a"}, "collects": false},
+    {"says": "nobody named, in the session of an actor's call", "call": {"actor": "ada", "session": "a"}, "poll": {"session": "a"}, "collects": false},
+    {"says": "a session's call, from that session", "call": {"session": "a"}, "poll": {"session": "a"}, "collects": true},
+    {"says": "a session's call, from another", "call": {"session": "a"}, "poll": {"session": "b"}, "collects": false},
+    {"says": "a session's call, from none", "call": {"session": "a"}, "poll": {}, "collects": false},
+    {"says": "a session's call, by an actor in that session", "call": {"session": "a"}, "poll": {"actor": "eve", "session": "a"}, "collects": false},
+    {"says": "nobody's call, by nobody", "call": {}, "poll": {}, "collects": true},
+    {"says": "nobody's call, by a null actor in a null session", "call": {}, "poll": {"actor": null, "session": null}, "collects": true},
+    {"says": "nobody's call, by an actor", "call": {}, "poll": {"actor": "eve"}, "collects": false},
+    {"says": "nobody's call, from a session", "call": {}, "poll": {"session": "a"}, "collects": false},
+    {"says": "an empty name, in the session of the call", "call": {"actor": "", "session": "a"}, "poll": {"session": "a"}, "collects": true},
+    {"says": "an empty name, from another session", "call": {"actor": "", "session": "a"}, "poll": {"actor": "", "session": "b"}, "collects": false},
+    {"says": "an empty name, by an actor", "call": {"actor": ""}, "poll": {"actor": "eve"}, "collects": false},
+    {"says": "a name that shows nothing, from another session", "call": {"actor": " \t\u200b\u2028", "session": "a"}, "poll": {"actor": " \t\u200b\u2028", "session": "b"}, "collects": false},
+    {"says": "the word anonymous, from another session", "call": {"actor": "anonymous", "session": "a"}, "poll": {"actor": "anonymous", "session": "b"}, "collects": false},
+    {"says": "names with a space around them are names", "call": {"actor": " ada", "session": "a"}, "poll": {"actor": "ada", "session": "a"}, "collects": false}
+  ]
+}
