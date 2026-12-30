@@ -101,7 +101,7 @@
    detail (autonomous.domain.schema/CallDetail), or nil to turn it off:
      :args?    the args as the agent sent them              [default false]
      :answers? an Ok call's value, bounded                  [default false]
-     :errors?  a refusal's type, message and data           [default false]
+     :errors?  a refusal's type, message and data, bounded  [default false]
      :caller   the agent step that issued the call (a Caller: the chat point,
                the run correlation and the W3C trace context), bounded and
                redacted like the args; recorded whenever it is set, apart from
@@ -109,10 +109,12 @@
                _meta; the app may set one directly.
      :redact   paths whose values are replaced by \"<redacted>\": into the
                args, and (a path that starts with :answer) into the answer,
-               and (a path that starts with :caller) into the caller
+               (a path that starts with :error) into the refusal, and (a
+               path that starts with :caller) into the caller
 
-   Any detail also records the caller's session. Turn :args? or :answers? on
-   only when the journal may hold what agents send or get back: redact
+   Any detail also records the caller's session. Turn :args?, :answers? or
+   :errors? on only when the journal may hold what agents send or get back
+   (a refusal's message may quote what the tool threw): redact
    secrets and personal data. Throws ex-info on an invalid detail."
   [detail]
   (registry/set-call-detail! detail))

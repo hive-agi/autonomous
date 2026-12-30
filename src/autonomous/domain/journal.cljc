@@ -5,8 +5,8 @@
 
    CallEntry  the entry of one tool call: actor, tool, outcome and duration,
               plus the CallDetail the app opted into: the session, the args
-              as sent with redacted paths, an Ok call's answer (bounded),
-              the refusal."
+              as sent with redacted paths, an Ok call's answer, the
+              refusal, each bounded."
   (:require [autonomous.domain.answer :as answer]
             [autonomous.domain.wire :as wire]))
 
@@ -68,14 +68,14 @@
    (reduce (partial mask-path replacement) m paths)))
 
 (def max-detail-items
-  "The most items a journaled detail value (:args or :answer) keeps in any
-   sequence or set; shared by both, so neither can blow up an entry (the
+  "The most items a journaled detail value (:args, :answer or :error) keeps in
+   any sequence or set; shared, so none of them can blow up an entry (the
    ledger prints the whole entry as one string)."
   wire/max-items)
 
 (def max-detail-chars
-  "The longest string kept in a journaled detail value (:args or :answer);
-   the rest is cut and cut-marker appended. Shared by both."
+  "The longest string kept in a journaled detail value (:args, :answer or
+   :error); the rest is cut and cut-marker appended."
   1000)
 
 (def cut-marker
@@ -84,7 +84,7 @@
 
 (defn- bounded-detail
   "L0 Promote: wire-form `v` bounded for the journal, the one definition
-   shared by :args and :answer: any sequence or set keeps its first
+   shared by :args, :answer and :error: any sequence or set keeps its first
    max-detail-items, any string its first max-detail-chars (cut-marker
    appended). Answers [bounded cut?]; cut? is true when anything was cut,
    at any depth. Never throws."
@@ -117,6 +117,20 @@
           [value cut?] (bounded-detail (:ok ans))]
       (cond-> (assoc entry :answer (redact-paths value paths))
         cut? (assoc :answer/truncated? true)))
+    entry))
+
+(defn- with-error
+  "L0 Promote: `entry` with the refusal of Answer `ans` kept as :error,
+   bounded by the shared detail bound (bounded-detail), with the :redact
+   paths that start at :error masked inside it, and :error/truncated? true
+   when the bound cut it. A refusal only: an Ok or a Pending leaves the
+   entry unchanged. Total: never throws."
+  [entry ans detail]
+  (if (answer/refused? ans)
+    (let [paths        (into [] (comp (filter #(= :error (first %))) (map rest)) (:redact detail))
+          [value cut?] (bounded-detail (:error ans))]
+      (cond-> (assoc entry :error (redact-paths value paths))
+        cut? (assoc :error/truncated? true)))
     entry))
 
 (defn- with-caller
@@ -154,7 +168,8 @@
    with :args? the args as sent, bounded, :redact paths replaced,
    :args/truncated? true when the bound cut them; with :answers? an Ok
    answer's value, bounded, :redact paths under :answer masked,
-   :answer/truncated? when cut; with :errors? a refusal's :error."
+   :answer/truncated? when cut; with :errors? a refusal's :error, bounded,
+   :redact paths under :error masked, :error/truncated? when cut."
   [tool-name args grant ans ms detail]
   (let [[bounded cut?] (when (:args? detail) (bounded-detail (or args {})))]
     (cond-> {:kind    :autonomous/call
@@ -178,7 +193,7 @@
       (with-answer ans detail)
 
       (and (:errors? detail) (answer/refused? ans))
-      (assoc :error (:error ans))
+      (with-error ans detail)
 
       :always
       (with-caller detail)
@@ -188,8 +203,9 @@
 
 (defn settled-entry
   "The entry saying how the async call parked as `id` ended: Answer `ans`.
-   With the app's CallDetail :errors? on, a refusal's :error is kept, as
-   call-entry keeps it for a call refused at once; with :answers? on, an Ok
+   With the app's CallDetail :errors? on, a refusal's :error is kept,
+   bounded, :redact paths under :error masked, :error/truncated? when cut,
+   as call-entry keeps it for a call refused at once; with :answers? on, an Ok
    answer's value is kept, bounded, :redact paths under :answer masked,
    :answer/truncated? when cut, as call-entry keeps it. A human approval
    Decision the answer carries is kept as :approval (see call-entry)."
@@ -201,7 +217,7 @@
     (with-answer ans detail)
 
     (and (:errors? detail) (answer/refused? ans))
-    (assoc :error (:error ans))
+    (with-error ans detail)
 
     :always
     (with-approval ans detail)))

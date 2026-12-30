@@ -108,6 +108,13 @@
 
 (spi/register-adapter! adapter)
 
+(defn- recorded-states
+  "The map holding :before and :after that journal `entry` recorded, or nil
+   when it kept none or a redaction masked it whole."
+  [entry]
+  (let [data (or (:answer entry) (get-in entry [:error :data]))]
+    (when (map? data) data)))
+
 (defn replay
   "Replay complete journal entries against the provider's model. A gap,
    redaction, truncation or missing state is :incomplete, never a pass."
@@ -128,17 +135,16 @@
                                  (not (or (contains? entry :answer)
                                           (contains? entry :error)))
                                  (:args/truncated? entry) (:answer/truncated? entry)
-                                 (not (contains? (or (:answer entry)
-                                                     (get-in entry [:error :data])) :before))
-                                 (not (contains? (or (:answer entry)
-                                                     (get-in entry [:error :data])) :after))))
+                                 (:error/truncated? entry)
+                                 (not (contains? (recorded-states entry) :before))
+                                 (not (contains? (recorded-states entry) :after))))
                            calls))
         differences
         (into []
               (keep
-               (fn [{:keys [seq tool args answer error outcome]}]
+               (fn [{:keys [seq tool args answer error outcome] :as entry}]
                  (when-let [operation (get operations tool)]
-                   (let [data (or answer (:data error))
+                   (let [data (recorded-states entry)
                          before (:before data)
                          after (:after data)
                          schema (get-in (-description provider) [:operations operation :input])
@@ -146,7 +152,7 @@
                                                                      mt/string-transformer))
                          expected (when (and (map? before) (map? input))
                                     (-model-step provider operation before input))
-                         actual (if error (select-keys error [:type :message]) after)
+                         actual (if (map? error) (select-keys error [:type :message]) after)
                          differs? (and before after
                                        (or (and error
                                                 (or (answer/ok? expected)

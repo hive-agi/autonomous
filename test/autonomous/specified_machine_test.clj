@@ -9,6 +9,17 @@
 (deftest reference-implementation-satisfies-the-port-contract
   (contract/run-contract! reference/todo))
 
+(deftest a-cut-or-masked-refusal-never-replays-as-tested
+  (let [{:keys [port]} (reference/todo)
+        error  (:error (machine/-model-step port :todo/add {:status :empty} {:title :blank}))
+        entry  {:seq 1 :kind :autonomous/call :tool "todo_add" :args {:title "blank"}
+                :outcome (:type error) :error error}
+        status (fn [e] (:status (machine/replay port {:epoch 1 :seq 1 :entries [e]})))]
+    (is (= :tested (status entry)) "the whole refusal replays")
+    (is (= :incomplete (status (assoc entry :error/truncated? true))))
+    (is (= :incomplete (status (assoc entry :error "<redacted>"))))
+    (is (= :incomplete (status (assoc-in entry [:error :data] "<redacted>"))))))
+
 (deftest invalid-description-refuses-before-surface-install
   (let [{:keys [port]} (reference/todo)
         missing (reify machine/MachinePort
