@@ -15,9 +15,9 @@
 
    Two pins, both independently measured, both asserted:
 
-     the document   libs/openapi/sisf-reference.yaml (+ ./common.yaml)
-                    SHA-256 checked here, so a checkout difference is a named
-                    refusal rather than a silent re-baseline.
+     the document   sisf-reference.yaml (+ ./common.yaml), named by the
+                    environment. SHA-256 checked before every test, so another
+                    copy is a named refusal rather than a silent re-baseline.
      the served app sisf-reference cd5eb304 — cmd/server/main.go mounts
                     POST /groups inside the WRITE_REFERENCE gate, and
                     internal/presentation/catalog_groups_test.go proves the
@@ -40,18 +40,16 @@
             [autonomous.openapi.doc :as doc]
             [autonomous.openapi.load :as load]
             [clojure.string :as str]
-            [clojure.test :refer [deftest is testing]]))
+            [clojure.test :refer [deftest is testing use-fixtures]]
+            [clojure.java.io :as io]))
 
 ;; -----------------------------------------------------------------------------
 ;; Inputs: a path, never a baked-in production location
 
 (def openapi-path
-  "The OpenAPI document, from an env var so a CI checkout can point this at its
-   own copy. The default is the development checkout the slice was written
-   against, and the digest below is what makes a different copy a refusal."
-  (or (System/getenv "PLANOS_SISF_REFERENCE_YAML")
-      (str (System/getProperty "user.home")
-           "/PP/funeraria/libs/openapi/sisf-reference.yaml")))
+  "The OpenAPI document PLANOS_SISF_REFERENCE_YAML names, or nil. There is no
+   default: the caller supplies the pinned copy."
+  (System/getenv "PLANOS_SISF_REFERENCE_YAML"))
 
 (def pins
   "Identity of the two files this test reads, measured with sha256sum.
@@ -63,6 +61,32 @@
                :artifact/name   "sisf-reference.yaml"}
    :common    {:artifact/sha256 "0b16c29246551c9fbfc24c18a74a4a109408e826816ac8493a2200b2a2ab42ad"
                :artifact/name   "common.yaml"}})
+
+(defn pinned-document
+  "Ok of `path` when it and the fragment beside it digest to `pins`, else a
+   refusal: :artifact/missing when no path was given, :artifact/drift when a
+   file is absent or is another copy."
+  [path]
+  (if (str/blank? path)
+    (answer/refusal :artifact/missing
+                    "set PLANOS_SISF_REFERENCE_YAML to the pinned OpenAPI document")
+    (let [sibling (str (io/file (.getParentFile (io/file path))
+                                (:artifact/name (:common pins))))
+          check   (fn [file pin] (artifact/verify file pin file (constantly nil)))]
+      (answer/let-answer [_ (check path (:reference pins))
+                          _ (check sibling (:common pins))]
+        (answer/ok path)))))
+
+(defn- with-pinned-document
+  "Run test `f` on the pinned document only; without it the test fails with
+   the refusal and `f` does not run."
+  [f]
+  (let [a (pinned-document openapi-path)]
+    (if (answer/ok? a)
+      (f)
+      (is (answer/ok? a) (pr-str (:error a))))))
+
+(use-fixtures :each with-pinned-document)
 
 (def served-app-pin
   "Where the route descriptor below was measured. Recorded so a reader can tell
@@ -128,14 +152,18 @@
 ;; Intake: the real files are the pinned ones
 
 (deftest the-real-openapi-document-is-the-pinned-one
-  (testing "the root document is on disk and digests to the pin"
-    (is (= (:artifact/sha256 (:reference pins))
-           (artifact/sha256 openapi-path))
-        (str "the document at " openapi-path " is not the pinned one"))
-    (testing "and the fragment its $refs reach is pinned too"
-      (let [sibling (str (subs openapi-path 0 (inc (str/last-index-of openapi-path "/")))
-                         (:artifact/name (:common pins)))]
-        (is (= (:artifact/sha256 (:common pins)) (artifact/sha256 sibling)))))))
+  (testing "the root document and the fragment its $refs reach digest to the pins"
+    (is (= {:ok openapi-path} (pinned-document openapi-path))))
+  (testing "no document, and another copy, are refusals by name"
+    (is (= :artifact/missing (answer/outcome (pinned-document nil))))
+    (let [other (java.io.File/createTempFile "openapi" ".yaml")]
+      (try
+        (spit other "openapi: 3.1.0\n")
+        (let [a (pinned-document (str other))]
+          (is (= :artifact/drift (answer/outcome a)))
+          (is (= (:artifact/sha256 (:reference pins))
+                 (get-in a [:error :data :artifact/sha256 :want]))))
+        (finally (.delete other))))))
 
 (deftest the-real-document-loads-and-declares-the-group-routes
   (let [a (bundle)]
