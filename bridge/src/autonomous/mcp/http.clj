@@ -32,6 +32,7 @@
   (:require [autonomous.bridge.auth :as auth]
             [autonomous.bridge.session :as s]
             [autonomous.domain.answer :as answer]
+            [autonomous.mcp.http.body :as http-body]
             [autonomous.mcp.json :as json]
             [autonomous.mcp.protocol :as p]
             [autonomous.mcp.server :as server]
@@ -376,14 +377,12 @@
   "Request map of Ring request `ring-req` (header names lower case, as Ring
    has them)."
   [{:keys [request-method uri headers body]}]
-  (let [text (cond (string? body) body
-                   body           (slurp body)
-                   :else          "")]
+  (let [text (http-body/bounded-text max-body-bytes body)]
     {:method  (str/upper-case (name request-method))
      :path    uri
      :headers (into {} (map (fn [[k v]] [(str/lower-case (name k)) v])) headers)
      :body    text
-     :too-big (> (count text) max-body-bytes)}))
+     :too-big (nil? text)}))
 
 (defn ->ring
   "Ring response of a (non-stream) response map."

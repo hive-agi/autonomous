@@ -180,6 +180,44 @@
       (is (= [] (:ok (port/-runtimes ch))))
       (is (= [4400] @closed)))))
 
+(deftest a-request-longer-than-a-frame-is-refused-before-it-is-sent
+  (doseq [[kind hello] {:edn  (pr-str {:ws/type :hello :token "aut_rt" :runtime/id "r"})
+                        :json "{\"ws/type\":\"hello\",\"token\":\"aut_rt\",\"runtime/id\":\"r\"}"}]
+    (testing (name kind)
+      (let [hubs   (atom {})
+            ch     (ws/channel {:target/kind :ws :target/id "app" :timeout-ms 5000} hubs)
+            opts   {:authenticate (ws/authenticator entries) :hubs hubs :hello-timeout-ms 0}
+            sent   (atom [])
+            closed (atom [])
+            link   (ws/open-link opts {:send!  #(swap! sent conj %)
+                                       :close! (fn [code _reason] (swap! closed conj code))})
+            ask    (fn [text] (port/-send ch {:op :call :tool "t" :args {:text text}} "r"))]
+        (ws/on-text! opts link hello)
+        (let [other (future (port/-send ch {:op :ping} "r"))
+              _     (while (< (count @sent) 2) (Thread/sleep 5))
+              a     (deref (future (ask (str/join (repeat (quot codec/max-frame-bytes 2) "é")))) 4000 nil)]
+          (is (= :bad-request (refusal a)))
+          (is (str/includes? (str (get-in a [:error :message])) "a frame may hold"))
+          (is (= 2 (count @sent)) "the runtime hears nothing of it")
+          (is (= [] @closed))
+          (is (not (realized? other)) "a request on its way still waits for its answer")
+          (ws/on-text! opts link (case kind
+                                   :edn  (pr-str {:ws/type :response :id 1 :answer "{:ok :pong}"})
+                                   :json "{\"ws/type\":\"response\",\"id\":1,\"answer\":{\"ok\":\"pong\"}}"))
+          (is (contains? #{{:ok :pong} {:ok "pong"}} (deref other 2000 nil)) "and gets it")
+          (is (= ["r"] (map :runtime/id (:ok (port/-runtimes ch))))))))))
+
+(deftest a-request-as-long-as-a-frame-is-sent
+  (let [sent    (atom [])
+        text-of (fn [s] (codec/-write codec/json (request-frame codec/json 1 {:op :call :args {:text s}})))
+        room    (- codec/max-frame-bytes (count (text-of "")))
+        ask     (fn [n] (@#'hub/ask! {:send! #(swap! sent conj (count %)) :codec codec/json :runtime/id "r"} 1
+                                     {:op :call :args {:text (str/join (repeat n "x"))}}
+                                     (deliver (promise) {:ok 1}) 100))]
+    (is (= {:ok 1} (ask room)))
+    (is (= :bad-request (refusal (ask (inc room)))))
+    (is (= [codec/max-frame-bytes] @sent))))
+
 (deftest a-second-hello-changes-nothing
   (let [hubs (atom {})
         ch   (ws/channel {:target/kind :ws :target/id "app"} hubs)

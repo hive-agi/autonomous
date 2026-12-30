@@ -372,7 +372,8 @@ bridge -> app   {"ws/type": "refused", "error": {"type": "auth/unauthorized", "m
 - A frame holds at most 4 MiB of UTF-8, in either direction. A longer one
   closes the connection, and every request in flight on it is lost. A runtime
   SHOULD measure an answer first and send `tool-threw` in place of one too
-  long.
+  long. The bridge measures a request the same way: one too long is answered
+  `bad-request` to its caller and not sent.
 - The frame counts as a level of [nesting](#messages), and so does the answer
   in it. A runtime SHOULD send `tool-threw` in place of an answer that makes
   the frame too deep. The bridge refuses such a `response` to the caller whose

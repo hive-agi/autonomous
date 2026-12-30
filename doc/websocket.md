@@ -75,7 +75,8 @@ runtime -> bridge  {:ws/type :response :id 7 :answer "<EDN Answer>"}
 The runtime answers a `:request` by handing the text to
 `autonomous.runtime.rpc/rpc-str` and to nothing else. A frame holds at most
 4 MiB of UTF-8. `autonomous.ws` sends a `:tool-threw` refusal in place of a
-longer answer, so it costs its own caller and not the connection.
+longer answer, so it costs its own caller and not the connection. The bridge
+answers a longer request with `:bad-request` and does not send it.
 
 ## Security
 

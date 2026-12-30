@@ -135,6 +135,18 @@
   (and (<= (count text) max-frame-bytes)
        (<= (alength (.getBytes text StandardCharsets/UTF_8)) max-frame-bytes)))
 
+(defn sendable
+  "L1 Promote: Ok of :request frame `frame` as text in `codec`, or a
+   :bad-request refusal when it is longer than a frame may be: a runtime may
+   close the connection on such a one, and everyone's calls with it."
+  [codec frame]
+  (let [text (-write codec frame)]
+    (if (fits? text)
+      (answer/ok text)
+      (answer/refusal :bad-request
+                      (str "the request is longer than the " max-frame-bytes
+                           " bytes a frame may hold: send less")))))
+
 (defn- bounded
   "L1 Promote: Ok of `text` when it is a string that fits a frame, else the
    :ws/bad-frame refusal."

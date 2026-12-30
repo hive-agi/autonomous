@@ -139,11 +139,13 @@
 
 (defn- ask!
   "L3 Boundary: send `request` to `conn` as request `id` and wait for
-   promise `p`, at most `timeout-ms`."
+   promise `p`, at most `timeout-ms`. One that no frame can hold is refused
+   here and not sent."
   [{:keys [send! codec] :as conn} id request p timeout-ms]
   (try
-    (send! (codec/-write codec (request-frame codec id request)))
-    (settled-answer (deref p timeout-ms ::timeout) conn timeout-ms)
+    (answer/let-answer [text (codec/sendable codec (request-frame codec id request))]
+      (send! text)
+      (settled-answer (deref p timeout-ms ::timeout) conn timeout-ms))
     (catch Exception e
       (answer/refusal :channel/transport-failed (failure/message e)))))
 
