@@ -206,7 +206,8 @@
            (get-in js [:properties :tags]))
         "repeated field")
     (is (= {:type "object"
-            :additionalProperties {:oneOf [{:type "integer"} {:type "string" :pattern "^-?[0-9]+$"}]}}
+            :additionalProperties {:oneOf [{:type "integer" :minimum -9223372036854775808 :maximum 9223372036854775807}
+                                           {:type "string" :pattern "^-?[0-9]+$"}]}}
            (get-in js [:properties :stock]))
         "map field, 64-bit value accepts integer or decimal string")
     (is (= {:$ref "#/$defs/acme.widgets.v1.Widget"}
@@ -416,7 +417,195 @@
         type-key (keyword "@type")]
     (is (= ["@type"] (get-in tool [:json-schema :properties :payload :required])))
     (is (answer/ok? (affordance/conform-args tool {:payload {type-key "t/p.v1.Req" :id "w"}})))
-    (is (answer/refused? (affordance/conform-args tool {:payload {:id "w"}})))))
+    (is (= {:ok {:payload {"@type" "t/p.v1.Req" :id "w"}}}
+           (affordance/conform-args tool {:payload {"@type" "t/p.v1.Req" :id "w"}}))
+        "a runtime that speaks JSON reads @type as text")
+    (is (answer/refused? (affordance/conform-args tool {:payload {:id "w"}})))
+    (is (answer/refused? (affordance/conform-args tool {:payload {type-key 1}})))))
+
+(defn- message
+  "Message `n` of p.v1 with `fields`, and what else `more` says of it."
+  [n fields & [more]]
+  (merge {"name" n "field" fields} more))
+
+(defn- holds
+  "Field `n` of message or enum type `type-name` of p.v1."
+  [n type type-name & [more]]
+  (field n type (merge {"typeName" (str ".p.v1." type-name)} more)))
+
+(defn- with-messages
+  "`image` with `messages` in the file of its service."
+  [image & messages]
+  (update-in image ["file" 0 "messageType"] into messages))
+
+(deftest an-enum-nested-in-a-message-keeps-its-values
+  (let [tool (one-tool (with-messages
+                         (small-image [(holds "box" "TYPE_MESSAGE" "Box")] [{:name "Do"}])
+                         (message "Box" [(holds "size" "TYPE_ENUM" "Box.Size")]
+                                  {"enumType" [{"name" "Size" "value" [{"name" "S"} {"name" "M"}]}]})))]
+    (is (= {:type "string" :enum ["S" "M"]}
+           (get-in tool [:json-schema :properties :box :properties :size])))
+    (is (answer/ok? (affordance/conform-args tool {:box {:size "M"}})))
+    (is (answer/refused? (affordance/conform-args tool {:box {:size "XL"}})))))
+
+(deftest an-integer-field-says-its-range
+  (doseq [[type ok refused] [["TYPE_INT32" [-2147483648 2147483647] [-2147483649 2147483648]]
+                             ["TYPE_UINT32" [0 4294967295] [-1 4294967296]]
+                             ["TYPE_INT64" [-1 "-9223372036854775808"] ["x" 1.5]]
+                             ["TYPE_UINT64" [0 "18446744073709551615"] [-1 "-1"]]]]
+    (let [tool (one-tool (small-image [(field "n" type)] [{:name "Do"}]))]
+      (doseq [v ok]
+        (is (= {:ok {:n v}} (affordance/conform-args tool {:n v})) (str type " " v)))
+      (doseq [v refused]
+        (is (answer/refused? (affordance/conform-args tool {:n v})) (str type " " v)))))
+  (is (= {:type "integer" :minimum 0 :maximum 4294967295}
+         (get-in (one-tool (small-image [(field "n" "TYPE_FIXED32")] [{:name "Do"}]))
+                 [:json-schema :properties :n]))))
+
+(defn- one-field-tool
+  "The tool of a method whose request is one field `n` of proto `type`."
+  [type]
+  (one-tool (small-image [(field "n" type)] [{:name "Do"}])))
+
+(deftest a-64-bit-integer-may-be-a-number-over-its-whole-range
+  (doseq [[type low high] [["TYPE_UINT64" 0 18446744073709551615N]
+                           ["TYPE_INT64" -9223372036854775808 9223372036854775807]]
+          :let [tool    (one-field-tool type)
+                conform #(affordance/conform-args tool {:n %})]]
+    (testing type
+      (is (= {:type "integer" :minimum low :maximum high}
+             (get-in tool [:json-schema :properties :n :oneOf 0]))
+          "the schema shows the range")
+      (doseq [v [low high]]
+        (is (= {:ok {:n v}} (conform v)) "both ends are taken")
+        (is (= (str "{\"n\":" v "}")
+               (:body (pinv/connect-request "http://h" {} (:ok (conform v)))))
+            "every digit reaches the service"))
+      (doseq [v [(dec' low) (inc' high)]]
+        (is (str/includes? (pr-str (:error (conform v))) (str "from " low " to " high))
+            "the refusal says the range")))))
+
+(deftest a-whole-number-read-as-a-double-keeps-its-value
+  (doseq [[type json n] [["TYPE_UINT64" "1e19" 10000000000000000000N]
+                         ["TYPE_UINT64" "9223372036854775808.0" 9223372036854775808N]
+                         ["TYPE_UINT64" "5.0" 5]
+                         ["TYPE_INT64" "-9223372036854775808.0" -9223372036854775808]]]
+    (is (= {:ok {:n n}} (affordance/conform-args (one-field-tool type) {:n (json/read-str json)}))
+        (str type " " json)))
+  (doseq [[type v] [["TYPE_INT64" 9223372036854775808.0] ["TYPE_UINT64" 18446744073709551616.0]
+                    ["TYPE_UINT64" 1.5] ["TYPE_UINT64" ##NaN] ["TYPE_UINT64" ##Inf] ["TYPE_UINT64" 1e300]]]
+    (is (answer/refused? (affordance/conform-args (one-field-tool type) {:n v})) (str type " " v))))
+
+(deftest text-for-a-64-bit-integer-is-digits-to-its-end
+  (doseq [type ["TYPE_INT64" "TYPE_UINT64"]
+          :let [tool (one-field-tool type)]]
+    (is (= {:ok {:n "12"}} (affordance/conform-args tool {:n "12"})))
+    (doseq [text ["12\n" "12\r\n" "12\u2028" "\n12" "1\n2"]]
+      (is (answer/refused? (affordance/conform-args tool {:n text})) (str type " " (pr-str text))))))
+
+(defn- map-tool
+  "The tool of a method whose request holds a map `m` from proto type
+   `key-type` to strings."
+  [key-type]
+  (let [entry (message "MEntry" [(field "key" key-type) (field "value" "TYPE_STRING")]
+                       {"options" {"mapEntry" true}})]
+    (one-tool (with-messages
+                (small-image [(holds "m" "TYPE_MESSAGE" "MEntry" {"label" "LABEL_REPEATED"})] [{:name "Do"}])
+                entry))))
+
+(deftest a-map-key-is-spelled-as-its-type
+  (doseq [[types pattern ok refused]
+          [[["TYPE_INT32" "TYPE_SINT32" "TYPE_SFIXED32" "TYPE_INT64" "TYPE_SINT64" "TYPE_SFIXED64"]
+            "^-?[0-9]+$" ["1" "-1"] ["zz" "" "1\n" "1.5" "+1" "a/1"]]
+           [["TYPE_UINT32" "TYPE_FIXED32" "TYPE_UINT64" "TYPE_FIXED64"]
+            "^[0-9]+$" ["0" "12"] ["-1" "zz" "1\n"]]
+           [["TYPE_BOOL"] "^(true|false)$" ["true" "false"] ["yes" "TRUE" "true\n"]]]
+          type types
+          :let [tool    (map-tool type)
+                conform (fn [k] (affordance/conform-args tool {:m {k "v"}}))]]
+    (testing type
+      (is (= {:type "object" :propertyNames {:pattern pattern} :additionalProperties {:type "string"}}
+             (get-in tool [:json-schema :properties :m]))
+          "the schema shows the rule")
+      (doseq [k ok, spelling [k (keyword k)]]
+        (is (= {:ok {:m {(keyword k) "v"}}} (conform spelling)) (pr-str spelling)))
+      (doseq [k refused, spelling [k (keyword k)]]
+        (is (answer/refused? (conform spelling)) (pr-str spelling)))))
+  (testing "any text is a string key, and the schema has no rule to show"
+    (let [tool (map-tool "TYPE_STRING")]
+      (is (= {:type "object" :additionalProperties {:type "string"}}
+             (get-in tool [:json-schema :properties :m])))
+      (is (= {:ok {:m {:zz "v"}}} (affordance/conform-args tool {:m {"zz" "v"}}))))))
+
+(deftest a-number-is-spelled-as-proto3-json-spells-it
+  (testing "a double has three values JSON has no number for, and the schema shows them"
+    (doseq [type ["TYPE_DOUBLE" "TYPE_FLOAT"]
+            :let [tool (one-field-tool type)]]
+      (is (= {:oneOf [{:type "number"} {:type "string" :enum ["NaN" "Infinity" "-Infinity"]}]}
+             (get-in tool [:json-schema :properties :n])))
+      (doseq [v ["NaN" "Infinity" "-Infinity"]]
+        (is (= (str "{\"n\":\"" v "\"}")
+               (:body (pinv/connect-request "http://h" {} (:ok (affordance/conform-args tool {:n v})))))
+            "and each reaches the service by its name"))))
+  (testing "text that is a JSON number is that number"
+    (doseq [[type text n] [["TYPE_DOUBLE" "-1.5e3" -1500.0] ["TYPE_DOUBLE" "0" 0.0]
+                           ["TYPE_INT32" "-12" -12] ["TYPE_UINT32" "12" 12]]]
+      (is (= {:ok {:n n}} (affordance/conform-args (one-field-tool type) {:n text})))))
+  (testing "text that is no JSON number is refused"
+    (doseq [[types texts] {["TYPE_DOUBLE" "TYPE_FLOAT"]
+                           ["+1.5" "+NaN" "nan" "1d" "0x1p3" " 5 " "5\n" ".5" "5." ""]
+                           ["TYPE_INT32" "TYPE_UINT32" "TYPE_INT64" "TYPE_UINT64"]
+                           ["+5" " 5" "5\n" "5.0" ""]}
+            type types, text texts]
+      (is (answer/refused? (affordance/conform-args (one-field-tool type) {:n text}))
+          (str type " " (pr-str text))))))
+
+(defn- layers
+  "Messages M0 to M`n`, each holding the next one twice, the last a number."
+  [n]
+  (conj (mapv (fn [i]
+                (let [next-name (str "M" (inc i))]
+                  (message (str "M" i) [(holds "left" "TYPE_MESSAGE" next-name)
+                                        (holds "right" "TYPE_MESSAGE" next-name)])))
+              (range n))
+        (message (str "M" n) [(field "n" "TYPE_INT32")])))
+
+(deftest a-schema-is-as-small-as-its-messages
+  (let [layered (fn [n]
+                  (one-tool (apply with-messages
+                                   (small-image [(holds "top" "TYPE_MESSAGE" "M0")] [{:name "Do"}])
+                                   (layers n))))]
+    (testing "thirty layers are 2^31 messages when each is written where it is held"
+      (let [tool (layered 30)]
+        (is (= 30 (count (get-in tool [:json-schema :$defs]))) "each held twice, defined once")
+        (is (= {:$ref "#/$defs/p.v1.M2"} (get-in tool [:json-schema :$defs :p.v1.M1 :properties :left])))
+        (is (answer/ok? (affordance/conform-args tool {:top {:left {:right {:left {}}}}})))
+        (is (answer/refused? (affordance/conform-args tool {:top {:left {:right {:nope 1}}}})))))
+    (testing "a small one needs no reference, which some model APIs do not follow"
+      (is (not (contains? (:json-schema (layered 3)) :$defs))))))
+
+(deftest a-message-that-reaches-itself-ends
+  (doseq [[how image]
+          {"through another"
+           (with-messages (small-image [(holds "a" "TYPE_MESSAGE" "A")] [{:name "Do"}])
+             (message "A" [(holds "b" "TYPE_MESSAGE" "B")])
+             (message "B" [(holds "a" "TYPE_MESSAGE" "A") (field "n" "TYPE_INT32")]))
+           "through a group"
+           (with-messages (small-image [(holds "a" "TYPE_MESSAGE" "A")] [{:name "Do"}])
+             (message "A" [(holds "b" "TYPE_GROUP" "B")])
+             (message "B" [(holds "a" "TYPE_MESSAGE" "A") (field "n" "TYPE_INT32")]))
+           "through the values of a map"
+           (with-messages (small-image [(holds "a" "TYPE_MESSAGE" "A")] [{:name "Do"}])
+             (message "A" [(holds "b" "TYPE_MESSAGE" "A.BEntry" {"label" "LABEL_REPEATED"})]
+                      {"nestedType" [(message "BEntry" [(field "key" "TYPE_STRING")
+                                                        (holds "value" "TYPE_MESSAGE" "B")]
+                                              {"options" {"mapEntry" true}})]})
+             (message "B" [(holds "a" "TYPE_MESSAGE" "A") (field "n" "TYPE_INT32")]))}]
+    (let [tool (one-tool image)
+          at   (if (= "through the values of a map" how) (fn [b] {:k b}) identity)]
+      (is (= #{:p.v1.A :p.v1.B} (set (keys (get-in tool [:json-schema :$defs])))) how)
+      (is (answer/ok? (affordance/conform-args tool {:a {:b (at {:a {:b (at {:n 1})}})}})) how)
+      (is (answer/refused? (affordance/conform-args tool {:a {:b (at {:a {:b (at {:n "x"})}})}})) how))))
 
 (deftest a-request-is-a-json-object
   (testing "Empty takes no argument, Struct takes any"
@@ -444,7 +633,12 @@
                                                    {:name "B" :option {"name" "same"}}
                                                    {:name "C"}])
                                   {})
-                 [:error :data]))))
+                 [:error :data]))
+      "methods that share the first 64 characters of their names clash as well")
+  (let [long-name (apply str (repeat 64 "a"))
+        r (pb/derive-tools (small-image [] [{:name (str long-name "1")} {:name (str long-name "2")}]) {})]
+    (is (= :protobuf/name-clash (get-in r [:error :type])))
+    (is (str/includes? (get-in r [:error :message]) "set the name"))))
 
 (deftest a-prefix-may-be-a-keyword
   (is (= :shop/p_v1_S_Do (:id (one-tool (small-image [] [{:name "Do"}]) {:prefix :shop})))))

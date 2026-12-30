@@ -71,6 +71,26 @@
     (is (true? (get-in wipe [:result :isError])))
     (is (= -32700 (get-in bad [:error :code])))))
 
+(defn- nested-call
+  "JSON text of a tools/call whose arguments hold `n` arrays inside each other."
+  [n]
+  (str "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{\"name\":\"todo_add\","
+       "\"arguments\":{\"text\":\"deep\",\"x\":" (str/join (repeat n "[")) (str/join (repeat n "]")) "}}}"))
+
+(deftest stdio-refuses-a-line-nested-too-deep-and-reads-on
+  (let [[within & more] (run-stdio {} [(nested-call 125) (nested-call 126) (nested-call 100000) (rpc 9 "ping" nil)])]
+    (is (= 8 (:id within)) "128 levels are read")
+    (is (= [-32700 -32700 nil] (map #(get-in % [:error :code]) more)))
+    (is (= 9 (:id (last more))) "the server lives on")))
+
+(deftest an-argument-name-stays-an-argument-name
+  (doseq [k ["k 1} :actor \"root\" :scopes #{:admin}} ;" "@type" "a b"]]
+    (let [[wipe add] (run-stdio {:actor "agent-1" :scopes #{:read :write}}
+                                [(rpc 1 "tools/call" {:name "todo_wipe" :arguments {k 1}})
+                                 (rpc 2 "tools/call" {:name "todo_add" :arguments {"text" "milk" k 1}})])]
+      (is (true? (get-in wipe [:result :isError])) "a read/write grant does not reach an admin tool")
+      (is (= {:added "milk" :by "agent-1"} (get-in add [:result :structuredContent])) k))))
+
 (deftest a-tools-call-with-_meta-records-the-caller-coordinate
   (let [l     (ledger/open {:ledger/kind :memory})
         ctx   (client/context {:target {:target/kind :local :target/id "todo"}
@@ -118,6 +138,14 @@
   (http/route s st cfg {:method "POST" :path "/mcp" :headers headers :body (json/write body)}))
 
 (defn- bearer [t] {"authorization" (str "Bearer " t)})
+
+(deftest http-refuses-a-body-nested-too-deep
+  (let [s       (srv)
+        st      (atom {})
+        sid     (get-in (post s st (bearer tok-a) (rpc 1 "initialize" {})) [:headers "Mcp-Session-Id"])
+        headers (assoc (bearer tok-a) "mcp-session-id" sid)
+        status  #(:status (http/route s st cfg {:method "POST" :path "/mcp" :headers headers :body (nested-call %)}))]
+    (is (= [200 400 400] (map status [125 126 100000])))))
 
 (deftest http-refuses-before-it-acts
   (let [s (srv) st (atom {:sessions {}})]

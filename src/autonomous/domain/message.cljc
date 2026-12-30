@@ -26,8 +26,8 @@
   (into start-chars "0123456789."))
 
 (defn- segment?
-  "True when `s` is a name that does not begin like a number: as EDN has
-   it, no digit follows a leading sign."
+  "L0 Promote: true when `s` is a name that does not begin like a number: as
+   EDN has it, no digit follows a leading sign."
   [s]
   (let [[a b] (seq s)]
     (and (contains? start-chars a)
@@ -35,20 +35,21 @@
          (every? rest-chars s))))
 
 (defn- keyword-text?
-  "True when string `s` prints and reads back as one EDN keyword: a name,
-   or a namespace and a name around one slash."
+  "L0 Promote: true when string `s` prints and reads back as one EDN keyword:
+   a name, or a namespace and a name around one slash."
   [s]
   (if-let [i (str/index-of s "/")]
     (and (segment? (subs s 0 i)) (segment? (subs s (inc i))))
     (segment? s)))
 
 (defn- text->keyword
-  "The keyword string `x` names; anything that is not keyword text as it is."
+  "L0 Promote: the keyword string `x` names; anything that is not keyword
+   text as it is."
   [x]
   (if (and (string? x) (keyword-text? x)) (keyword x) x))
 
 (defn- keyed
-  "JSON data `x` with every object key that is keyword text as a keyword."
+  "L1 Promote: JSON data `x` with every object key that is keyword text as a keyword."
   [x]
   (cond
     (map? x)        (into {} (map (fn [[k v]] [(text->keyword k) (keyed v)])) x)
@@ -56,18 +57,20 @@
     :else           x))
 
 (defn- keyword-at
-  "Map `m` with the value of each key of `ks` it holds read as a keyword."
+  "L1 Promote: map `m` with the value of each key of `ks` it holds read as a
+   keyword."
   [m ks]
   (reduce (fn [m k] (if (contains? m k) (update m k text->keyword) m)) m ks))
 
 (defn- within
-  "Map `m` with `f` applied to the map at `k`, when there is one."
+  "L0 Promote: map `m` with `f` applied to the map at `k`, when there is one."
   [m k f]
   (if (map? (get m k)) (update m k f) m))
 
 (defn read-request
-  "The Request in JSON data `json`; not validated (autonomous.runtime.rpc
-   does that), and anything but an object is answered as it is."
+  "L2 Promote: the Request in JSON data `json`; not validated
+   (autonomous.runtime.rpc does that), and anything but an object is answered
+   as it is."
   [json]
   (let [req (keyed json)]
     (if (map? req)
@@ -80,23 +83,32 @@
   {:journal [:kind :outcome]
    :trace   [:type :kind :status]})
 
-(defn- read-refusal [error] (keyword-at error [:type]))
+(defn- read-refusal
+  "L2 Promote: refusal `error` with its type as a keyword."
+  [error]
+  (keyword-at error [:type]))
 
-(defn- read-entry [op entry]
+(defn- read-entry
+  "L3 Promote: `entry` of an answer to `op` with its keywords; one that is no
+   object as it is."
+  [op entry]
   (if (map? entry)
     (-> (keyword-at entry (entry-fields op))
         (within :error read-refusal)
         (within :approval #(keyword-at % [:decision])))
     entry))
 
-(defn- read-entries [op a]
+(defn- read-entries
+  "L3 Promote: Answer `a` to `op` with every entry it lists read; that of an op
+   that lists none as it is."
+  [op a]
   (if (and (entry-fields op) (sequential? (get-in a [:ok :entries])))
     (update-in a [:ok :entries] #(mapv (partial read-entry op) %))
     a))
 
 (defn- answer-shape?
-  "True when `a` carries exactly one of :ok, :pending (an id) and :error
-   (an object with a message)."
+  "L1 Promote: true when `a` carries exactly one of :ok, :pending (an id) and
+   :error (an object with a message)."
   [a]
   (and (map? a)
        (= 1 (count (select-keys a [:ok :pending :error])))
@@ -105,7 +117,7 @@
            (and (map? (:error a)) (string? (:message (:error a)))))))
 
 (defn read-answer
-  "The Answer to a request of `op` in JSON data `json`, or a
+  "L4 Promote: the Answer to a request of `op` in JSON data `json`, or a
    :channel/bad-answer refusal when it is not an Answer."
   [op json]
   (let [a (keyed json)]
@@ -114,8 +126,8 @@
       (answer/refusal :channel/bad-answer "the runtime answered something that is not an Answer"))))
 
 (defn read-frame
-  "The websocket frame in JSON data `json`: a map with a keyword :ws/type,
-   or nil. The request or answer it carries is still JSON data
+  "L4 Promote: the websocket frame in JSON data `json`: a map with a keyword
+   :ws/type, or nil. The request or answer it carries is still JSON data
    (read-request, read-answer)."
   [json]
   (when (map? json)

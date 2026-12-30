@@ -18,6 +18,7 @@
     autonomous.domain.decision-trifecta-test
     autonomous.domain.primitives-trifecta-test
     autonomous.domain.naming-test
+    autonomous.domain.wire-test
     autonomous.domain.message-test
     autonomous.conformance-test
     autonomous.protocol-schema-test
@@ -28,6 +29,7 @@
     autonomous.bridge.sources-strata-test
     autonomous.bridge.fleet-test
     autonomous.bridge.ws-test
+    autonomous.ws-link-test
     autonomous.bridge.ws-strata-test
     autonomous.mcp.builtins-test
     autonomous.bridge.http-test
@@ -40,6 +42,8 @@
     autonomous.demo.plan-test
     autonomous.runtime.rpc-test
     autonomous.runtime.registry-test
+    autonomous.runtime.pending-owner-test
+    autonomous.runtime.pending-take-test
     autonomous.runtime.chain-test
     autonomous.runtime.intercept-test
     autonomous.surface-transform-test
@@ -57,6 +61,7 @@
     autonomous.openapi-invoke-test
     autonomous.openapi-boundary-strata-test
     autonomous.openapi-pure-strata-test
+    autonomous.jdk-http-test
     autonomous.protobuf-test
     autonomous.asyncapi-core-test
     autonomous.asyncapi-source-test

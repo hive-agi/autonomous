@@ -46,8 +46,8 @@
 
 (deftest single-fingerprints-forget-a-target-that-is-down
   (let [single #'server/single-fingerprint]
-    (is (= ["v1" ["a"]] (single [[:t :up "v1" ["a"]]])))
-    (is (= [nil []] (single [[:t :down "v1" ["a"]]])))))
+    (is (= ["v1" ["a"] 7] (single [[:t :up "v1" ["a"] 7]])))
+    (is (= [nil [] nil] (single [[:t :down "v1" ["a"] 7]])))))
 
 (deftest internal-errors-answer-requests-and-drop-notifications
   (let [internal-error #'server/internal-error

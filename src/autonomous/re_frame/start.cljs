@@ -98,6 +98,24 @@
   [x]
   (if (map? x) x {}))
 
+(defn- install!
+  "L3 Boundary: register the tools declared for `host` and in `opts` as
+   `kinds`; their MCP names. Throws when one of them is refused, with none
+   registered."
+  [host kinds opts]
+  (let [installed (kernel/install-declared-tools! (declaring host opts) kinds)]
+    (when (answer/refused? installed) (kernel/raise! installed))
+    (:ok installed)))
+
+(defn- show!
+  "L3 Boundary: make visible to agents what `opts` ask for: app-db, the app's
+   events, its spans, and the development tools."
+  [{:keys [host observe! trace! dev-tools!]} {:keys [db frame observe trace dev?]}]
+  (when db (kernel/expose-db! host (cond-> db frame (assoc :frame frame))))
+  (when-not (false? observe) (observe! (option-map observe)))
+  (when trace (trace! (option-map trace)))
+  (when dev? (dev-tools!)))
+
 (defn start!
   "L4 Boundary: start `opts` (`Options`) on the adapter `ports`:
      :host         the kernel Host
@@ -108,14 +126,10 @@
    Throws the first refusal as reg-event-tool throws it, with nothing
    installed. The bridge is dialed last, when the surface is whole. Answers
    {:tools [MCP name] :bridge handle-or-nil}."
-  [{:keys [host kinds observe! trace! dev-tools!]} {:keys [app db frame observe trace dev? bridge] :as opts}]
+  [{:keys [host kinds] :as ports} {:keys [app bridge] :as opts}]
   (some-> (options-refusal host opts) kernel/raise!)
-  (let [installed (kernel/install-declared-tools! (declaring host opts) kinds)]
-    (when (answer/refused? installed) (kernel/raise! installed))
+  (let [tools (install! host kinds opts)]
     (core/set-app-info! app)
-    (when db (kernel/expose-db! host (cond-> db frame (assoc :frame frame))))
-    (when-not (false? observe) (observe! (option-map observe)))
-    (when trace (trace! (option-map trace)))
-    (when dev? (dev-tools!))
-    {:tools  (:ok installed)
+    (show! ports opts)
+    {:tools  tools
      :bridge (ws/keep-connected! bridge)}))

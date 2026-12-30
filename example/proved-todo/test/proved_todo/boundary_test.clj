@@ -10,7 +10,7 @@
             [malli.core :as m]
             [proved-todo.backend :as backend]))
 
-;; SPDX-License-Identifier: LicenseRef-Proprietary
+;; SPDX-License-Identifier: LicenseRef-MITNC-1.1
 
 (defn- fresh-runtime []
   (let [rt (registry/make-runtime)]

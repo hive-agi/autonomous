@@ -1,0 +1,42 @@
+{:paths ["src"]
+
+ ;; Standalone: at run time this module depends on propolis and
+ ;; hive-providers, never on autonomous. The :test alias puts this checkout's
+ ;; runtime and bridge/src on the classpath, so tests drive a real
+ ;; autonomous.ring surface without making it a runtime dependency.
+ :deps
+ {org.clojure/clojure                {:mvn/version "1.12.8"}
+  metosin/malli                      {:mvn/version "0.20.4"}
+  org.clojure/data.json              {:mvn/version "2.5.2"}
+  io.github.hive-agi/propolis        {:mvn/version "0.1.6"}
+  io.github.hive-agi/hive-providers  {:mvn/version "0.2.7"}}
+
+ :aliases
+ {;; clojure -T:build <task>, as at the repo root.
+  :build {:deps {io.github.hive-agi/hive-build {:mvn/version "0.3.3"}}
+          :jvm-opts ["-Xmx1g"]
+          :ns-default hive-build.api}
+
+  ;; Optional: the ACP stdio adapter over propolis.acp.sdk.agent (acp-core).
+  ;; autonomous.agent.stdio resolves run-stdio! lazily, so the core needs
+  ;; neither this alias nor the SDK jars.
+  :stdio {:extra-deps {com.agentclientprotocol/acp-core          {:mvn/version "0.81.0"}
+                       com.agentclientprotocol/acp-json-jackson2 {:mvn/version "0.81.0"}
+                       org.slf4j/slf4j-nop                     {:mvn/version "2.0.17"}}
+          :main-opts ["-m" "autonomous.agent.stdio"]}
+
+  :test {:extra-paths ["test" "../bridge/src"]
+         :extra-deps {lambdaisland/kaocha     {:mvn/version "1.91.1392"}
+                      org.clojure/test.check  {:mvn/version "1.1.3"}
+                      http-kit/http-kit       {:mvn/version "2.9.0"}
+                      io.github.hive-agi/autonomous {:local/root ".."}}
+         :main-opts ["-m" "kaocha.runner"]}
+  :test-stdio {:extra-paths ["test" "../bridge/src"]
+               :extra-deps {lambdaisland/kaocha     {:mvn/version "1.91.1392"}
+                            org.clojure/test.check  {:mvn/version "1.1.3"}
+                            http-kit/http-kit       {:mvn/version "2.9.0"}
+                            io.github.hive-agi/autonomous {:local/root ".."}
+                            com.agentclientprotocol/acp-core          {:mvn/version "0.81.0"}
+                            com.agentclientprotocol/acp-json-jackson2 {:mvn/version "0.81.0"}
+                            org.slf4j/slf4j-nop                       {:mvn/version "2.0.17"}}
+               :main-opts ["-m" "kaocha.runner"]}}}

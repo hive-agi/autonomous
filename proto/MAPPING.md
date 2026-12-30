@@ -87,7 +87,7 @@ never be reused. The wire is pinned by the descriptor in
    `call` / `settled` / `app_event`. An **unset envelope is refused on
    admission** (`:contract/unset-answer` / `:contract/unset-body`) and so is a
    map that carries **two arms** (`:contract/both-arms`). The bridge already
-   enforces the Answer half: `autonomous.bridge.ws/answer-shape?` is
+   enforces the Answer half: `autonomous.bridge.ws.codec/answer-shape?` is
    `(= 1 (count (select-keys a [:ok :pending :error])))`.
 4. **An unknown future arm or number gives an explicit unsupported result.**
    There is no silent fallback to `ok` or `0`. A oneof case the reader does not
@@ -152,7 +152,7 @@ release. The proto is the shared vocabulary; the wire is the encoding.
   `autonomous.domain.wire/read-edn` and keeps it only when it is a map with a
   keyword `:ws/type`. `autonomous.ws/answer!` writes a reply with
   `autonomous.domain.wire/print-edn`. The bridge mirrors it:
-  `autonomous.bridge.ws/read-frame` and `/frame-text` are `wire/read-edn` and
+  the EDN codec of `autonomous.bridge.ws.codec` is `wire/read-edn` and
   `wire/print-edn`. **Reading EDN evaluates nothing** (the reader never evals).
 - **Envelope (the four frames, doc/websocket.md and `autonomous.bridge.ws`):**
 
@@ -175,7 +175,7 @@ release. The proto is the shared vocabulary; the wire is the encoding.
   **strings of EDN** (`wire/print-edn`), so the inner Answer/Request keeps
   keyword values, symbols, uuids and sets that the outer frame carries
   verbatim. The proto `Answer` describes that inner value's *vocabulary*; the
-  bridge reads it back with `read-edn` (`autonomous.bridge.ws/as-answer`,
+  bridge reads it back with `read-edn` (`autonomous.bridge.ws.codec/-answer`,
   which enforces `answer-shape?` = exactly one arm).
 - **Release note:** the EDN wire is **v1** and stays v1, byte for byte. A runtime
   may instead speak **JSON** ([doc/protocol.md](../doc/protocol.md)): its first

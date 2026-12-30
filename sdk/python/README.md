@@ -49,9 +49,13 @@ Then:
 bb serve --url https://shop.example/autonomous --token-env SHOP_TOKEN
 ```
 
-The endpoint checks the token, refuses browsers, and raises when the token is
-unset: a missing variable must not open it. Leave `token` out to serve this
-host only.
+The endpoint checks the token, refuses browsers, and raises when there is none
+or it is blank: a missing variable must not open it.
+
+For development, `loopback=True` in place of a token serves every process of
+this host and nothing beyond it. Never use it behind a reverse proxy on the
+same host: one that adds no `x-forwarded-for` makes the whole network look like
+this host.
 
 **Several worker processes?** `Autonomous("shop", stateless=True)`. The app
 then offers what it can keep: tools and resources, no pending results, journal

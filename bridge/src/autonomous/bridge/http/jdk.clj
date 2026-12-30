@@ -9,10 +9,10 @@
             [autonomous.bridge.port :as port]
             [autonomous.bridge.rpc :as rpc]
             [autonomous.domain.answer :as answer]
+            [autonomous.jdk-http :as jdk-http]
             [clojure.string :as str])
   (:import (java.io BufferedReader InputStream InputStreamReader Reader)
-           (java.net URI)
-           (java.net.http HttpClient HttpClient$Redirect HttpRequest HttpRequest$Builder HttpRequest$BodyPublisher
+           (java.net.http HttpClient HttpClient$Redirect HttpRequest HttpRequest$Builder
                           HttpRequest$BodyPublishers HttpResponse HttpResponse$BodyHandlers)
            (java.time Duration)))
 
@@ -24,19 +24,10 @@
              (.followRedirects HttpClient$Redirect/NEVER)
              (.build))))
 
-(def ^:private restricted
-  "Headers java.net.http sets itself and refuses from callers."
-  #{"host" "content-length" "connection" "upgrade" "expect"})
-
 (defn- builder
   "Build an HTTP request, bounding the wait for response headers."
-  ^HttpRequest$Builder [{:keys [url headers]} method ^HttpRequest$BodyPublisher publisher ms]
-  (let [b (-> (HttpRequest/newBuilder (URI/create url))
-              (.timeout (Duration/ofMillis (long (or ms default-timeout-ms))))
-              (.method (str/upper-case (name method)) publisher))]
-    (doseq [[k v] headers :when (not (restricted (str/lower-case (str k))))]
-      (.header b (str k) (str v)))
-    b))
+  ^HttpRequest$Builder [req method publisher ms]
+  (jdk-http/request-builder req method publisher (or ms default-timeout-ms)))
 
 (defn- body-of
   "The body of `req` as text: a string, or a map written as JSON."

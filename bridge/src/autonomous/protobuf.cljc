@@ -26,9 +26,14 @@
             [autonomous.surface :as surface]
             [autonomous.spi :as spi]))
 
-(def kind derive/kind)
+(def kind
+  "The tool kind of a derived tool. See autonomous.protobuf.derive/kind."
+  derive/kind)
 
-(def source-kind derive/source-kind)
+(def source-kind
+  "The Source kind of a descriptor image. See
+   autonomous.protobuf.derive/source-kind."
+  derive/source-kind)
 
 (defn derive-tools
   "L2 Pipeline: Ok [[id spec] ...] of the exposed methods of descriptor
@@ -79,13 +84,6 @@
    :protobuf/not-an-image refusal. See autonomous.protobuf.derive/index-of."
   derive/index-of)
 
-(defn- derive-surface
-  "L3 Source: the :protobuf/descriptor-set method body (autonomous.spi calls
-   a Source derive with source and opts): Ok Surface of `image` with `opts`,
-   or a refusal."
-  [image opts]
-  (surface image opts))
-
 (defn register!
   "L3 Boundary: install the Source and the Codec on autonomous.spi through
    register-adapter! under :protobuf/descriptor-set and :protobuf/method.
@@ -93,7 +91,7 @@
    replaces the two methods."
   []
   (spi/register-adapter! {:source-kind source-kind
-                          :derive derive-surface
+                          :derive surface
                           :kind kind
                           :codec invoke/codec
                           :invoke invoke/host}))

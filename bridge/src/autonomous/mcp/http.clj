@@ -81,7 +81,7 @@
     (or (nil? o) (contains? (set (:allowed-origins cfg)) o))))
 
 (defn- post-mcp [srv state cfg req grant now]
-  (let [msg (try (json/read-json (:body req)) (catch Exception _not-json ::unparseable))
+  (let [msg (:ok (json/read-message (:body req)) ::unparseable)
         keep! (fn [sid session]
                 (swap! state #(-> % (assoc-in [:sessions sid] session) (assoc-in [:touched sid] now))))]
     (cond

@@ -60,17 +60,30 @@
              "connect-protocol-version" "1"}
    :body    (json/write (or args {}))})
 
-(defn- header [headers k]
+(defn- header
+  "L1 Promote: the first value of header `k` (lower case) in `headers`,
+   whatever the case of its name, or nil."
+  [headers k]
   (some (fn [[hk v]]
           (when (= k (str/lower-case (name hk))) (if (sequential? v) (first v) v)))
         headers))
 
-(defn- json-type? [ct]
+(defn- json-type?
+  "L1 Promote: true when content type `ct` is JSON."
+  [ct]
   (let [ct (str/lower-case (str ct))]
     (or (str/includes? ct "application/json") (str/includes? ct "+json"))))
 
+(defn- parsed-json
+  "L1 Promote: {:value v} of JSON text `body`, {:value body :cause c} when
+   it is malformed."
+  [body]
+  (try {:value (json/read-data body)}
+       (catch #?(:cljs :default :default Exception) e
+         {:value body :cause (ex-message e)})))
+
 (defn- parsed-body
-  "L1 Promote: {:value v} of response body `body` when it is JSON or empty,
+  "L1 Promote: {:value v} of a response body that is JSON or empty,
    {:value body :cause c} when it is not: malformed, or of another content
    type (a proxy's login page). Keys stay strings, as Connect writes them."
   [{:keys [headers body]}]
@@ -78,9 +91,7 @@
     (cond
       (not (string? body)) {:value body}
       (str/blank? body)    {:value nil}
-      (json-type? ct)      (try {:value (json/read-data body)}
-                                (catch #?(:cljs :default :default Exception) e
-                                  {:value body :cause (ex-message e)}))
+      (json-type? ct)      (parsed-json body)
       :else                {:value body :cause (str "content type " (or ct "missing"))})))
 
 (defn- keyword-keys
@@ -105,9 +116,8 @@
   [code status]
   (cond
     (and (string? code) (not (str/blank? code))) (keyword "protobuf" (code-slug code))
-    (and (int? status) (<= 500 status))          :protobuf/server-error
-    (int? status)                                :protobuf/http-error
-    :else                                        :protobuf/unreachable))
+    (<= 500 status)                              :protobuf/server-error
+    :else                                        :protobuf/http-error))
 
 (defn- error-message
   "L1 Promote: the message of Connect error body `v` or of HTTP `status`."
@@ -125,35 +135,51 @@
                     :message (get v "message")
                     :details (get v "details"))))
 
+(defn- no-response
+  "L1 Promote: the refusal of a call of method `m` that got no HTTP
+   response, with what `error` says of it."
+  [m error]
+  (answer/refusal :protobuf/unreachable
+                  (str (:name m) ": no HTTP response ("
+                       (or (some-> error ex-message) (some-> error type str) "no status")
+                       ")")))
+
+(defn- success-answer
+  "L1 Promote: the Answer of a 2xx of method `m`: Ok of its body, or a
+   refusal when the body is not JSON."
+  [m status {:keys [value cause]}]
+  (if cause
+    (answer/refusal :protobuf/bad-response
+                    (str (:name m) " answered " status " with a body that is not JSON")
+                    {:status status :cause cause})
+    (answer/ok (keyword-keys value))))
+
+(defn- error-refusal
+  "L1 Promote: the refusal a response of method `m` outside 2xx is."
+  [m status {:keys [value]}]
+  (answer/refusal (refusal-type (when (map? value) (get value "code")) status)
+                  (str (:name m) ": " (error-message value status))
+                  (error-data value status)))
+
 (defn http-answer
   "L2 Pipeline: the Answer of ring-style HTTP `response` for method `m`: a
    2xx with JSON is Ok of the keyword-keyed body; a 2xx whose body is not
    JSON is :protobuf/bad-response; anything else a refusal typed
    :protobuf/<code> from the error body's code."
   [m response]
-  (if (or (:error response) (not (int? (:status response))))
-    (answer/refusal :protobuf/unreachable
-                    (str (:name m) ": no HTTP response ("
-                         (or (some-> (:error response) ex-message)
-                             (some-> (:error response) type str)
-                             "no status")
-                         ")"))
-    (let [status (:status response)
-          parsed (parsed-body response)
-          v      (:value parsed)]
-      (if (<= 200 status 299)
-        (if (:cause parsed)
-          (answer/refusal :protobuf/bad-response
-                          (str (:name m) " answered " status " with a body that is not JSON")
-                          {:status status :cause (:cause parsed)})
-          (answer/ok (keyword-keys v)))
-        (let [code (when (map? v) (get v "code"))]
-          (answer/refusal (refusal-type code status)
-                          (str (:name m) ": " (error-message v status))
-                          (error-data v status)))))))
+  (let [status (:status response)
+        error  (:error response)]
+    (cond
+      (or error (not (int? status))) (no-response m error)
+      (<= 200 status 299)            (success-answer m status (parsed-body response))
+      :else                          (error-refusal m status (parsed-body response)))))
 
 ;; -----------------------------------------------------------------------------
 ;; The host port
+;;
+;; A host result says by :source where it comes from, a closed set:
+;; :handler :value, :threw :error (by the handler), :http :response,
+;; :error :error (by the HTTP side) and :unaddressable.
 
 (defn- handler-of
   "L1 Promote: the :handlers fn of `tool` for its method, or nil."
@@ -163,41 +189,80 @@
 (defn- request-of
   "L1 Promote: the signed Connect request of `tool` with `args`, or nil
    when the tool has no :base-url."
-  [tool client args grant]
+  [{:protobuf/keys [client method]} args grant]
   (when-let [base (:base-url client)]
-    (let [req (connect-request base (:protobuf/method tool) args)]
+    (let [req (connect-request base method args)]
       (if-let [p (:principal client)] (p grant req) req))))
+
+(defn- attempt
+  "L3 Boundary: what `f` answers, or the host result of `source` with what it
+   throws."
+  [source f]
+  (try (f)
+       (catch #?(:cljs :default :default Throwable) e
+         {:source source :error e})))
+
+(defn- handle
+  "L3 Boundary: the host result of calling `handler` in process."
+  [handler args grant]
+  (attempt :threw (fn [] {:source :handler :value (handler args grant)})))
+
+(defn- exchange
+  "L3 Boundary: the host result of sending the request of `tool`."
+  [tool args grant]
+  (let [http (or (get-in tool [:protobuf/client :http]) openapi/default-http)]
+    (attempt :error
+             (fn []
+               (if-let [req (request-of tool args grant)]
+                 {:source :http :response (http req)}
+                 {:source :unaddressable})))))
 
 (defn- host-call
   "L3 Boundary: run the call for `tool` with `args` and `grant`: the
-   handler when there is one, else the HTTP fn. Answers the raw result
+   handler when there is one, else the HTTP fn. Answers the host result
    `decode` reads, never throws."
   [tool args grant]
-  (let [client  (:protobuf/client tool)
-        handler (handler-of tool)]
-    (try
-      (if handler
-        {:source :handler :value (handler args grant)}
-        (if-let [req (request-of tool client args grant)]
-          {:source :http :response ((or (:http client) openapi/default-http) req)}
-          {:source :unaddressable}))
-      (catch #?(:cljs :default :default Throwable) e
-        {:source (if handler :threw :error) :error e}))))
+  (if-let [handler (handler-of tool)]
+    (handle handler args grant)
+    (exchange tool args grant)))
+
+;; -----------------------------------------------------------------------------
+;; The codec
+
+(defn- method-name
+  "L1 Promote: full name of the method `tool` calls."
+  [tool]
+  (get-in tool [:protobuf/method :name]))
+
+(defn- no-address
+  "L1 Promote: the refusal of `tool` when nothing says how to call it."
+  [tool]
+  (answer/refusal :protobuf/no-base-url
+                  (str (method-name tool)
+                       ": no :base-url and no :handlers entry; say how to call the method")))
+
+(defn- handler-answer
+  "L1 Promote: the Answer of a handler's `value`: its own when it is one
+   marked complete, else Ok of the value."
+  [value]
+  (if (answer/complete? value) value (answer/ok value)))
+
+(defn- unreachable
+  "L1 Promote: the refusal of `tool` when sending threw `error`."
+  [tool error]
+  (answer/refusal :protobuf/unreachable
+                  (str (method-name tool) ": " (or (some-> error ex-message) "the host threw"))))
 
 (defn decode
-  "L2 Pipeline: the Answer of raw host result `raw` for tool `tool`."
-  [tool raw]
-  (let [m (:protobuf/method tool)]
-    (case (:source raw)
-      :handler       (if (answer/complete? (:value raw)) (:value raw) (answer/ok (:value raw)))
-      :threw         (answer/from-exception (:error raw))
-      :http          (http-answer m (:response raw))
-      :error         (answer/refusal :protobuf/unreachable
-                                     (str (:name m) ": " (or (some-> (:error raw) ex-message)
-                                                             "the host threw")))
-      :unaddressable (answer/refusal :protobuf/no-base-url
-                                     (str (:name m) ": no :base-url and no :handlers entry; say how to call the method"))
-      (answer/refusal :protobuf/decode-failed (str (:name m) ": unknown host result")))))
+  "L2 Pipeline: the Answer of host result `raw` for tool `tool`."
+  [tool {:keys [source value response error]}]
+  (case source
+    :handler       (handler-answer value)
+    :threw         (answer/from-exception error)
+    :http          (http-answer (:protobuf/method tool) response)
+    :error         (unreachable tool error)
+    :unaddressable (no-address tool)
+    (answer/refusal :protobuf/decode-failed (str (method-name tool) ": unknown host result"))))
 
 (defn- client-of
   "L1 Promote: Ok of the tool's client options when they say how to call
@@ -206,24 +271,30 @@
   (let [client (:protobuf/client tool)]
     (if (or (:base-url client) (handler-of tool))
       (answer/ok client)
-      (answer/refusal :protobuf/no-base-url
-                      (str (get-in tool [:protobuf/method :name])
-                           ": no :base-url and no :handlers entry; say how to call the method")))))
+      (no-address tool))))
+
+(defn- encode-call
+  "L2 Pipeline: Ok of the call `host` makes for `tool` with `args`, or a
+   refusal when the tool says nowhere to make it."
+  [tool args]
+  (answer/let-answer [_client (client-of tool)]
+    (answer/ok {:method (:protobuf/method tool) :args args})))
+
+(defn- decode-result
+  "L2 Pipeline: the Answer of `raw`, whatever the host answered."
+  [tool raw]
+  (if (and (map? raw) (contains? raw :source))
+    (decode tool raw)
+    (answer/refusal :protobuf/bad-host-result
+                    (str (method-name tool)
+                         ": the host answered something that is not a host result"))))
 
 (def codec
   "The autonomous.spi Codec of a derived protobuf tool: :encode checks the
    client options and answers the call to make, :decode turns the host's
    raw result into an Answer. Both total."
-  {:encode (fn [tool args]
-             (answer/let-answer [_client (client-of tool)]
-               (answer/ok {:method (:protobuf/method tool)
-                           :args args})))
-   :decode (fn [tool raw]
-             (if (and (map? raw) (contains? raw :source))
-               (decode tool raw)
-               (answer/refusal :protobuf/bad-host-result
-                               (str (get-in tool [:protobuf/method :name])
-                                    ": the host answered something that is not a host result"))))})
+  {:encode encode-call
+   :decode decode-result})
 
 (defn host
   "L3 Boundary: the adapter's :invoke port: run encoded call `input` of
@@ -235,6 +306,5 @@
   "L2 Pipeline: Answer of calling derived tool `tool` with decoded `args`
    for `grant`, the pure pipeline over the host port. Never throws."
   [tool args grant]
-  (answer/bind (client-of tool)
-               (fn [_]
-                 (decode tool (host-call tool args grant)))))
+  (answer/let-answer [_client (client-of tool)]
+    (decode tool (host-call tool args grant))))

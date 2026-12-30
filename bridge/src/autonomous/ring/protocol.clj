@@ -12,24 +12,31 @@
 
    The request names the actor and scopes the bridge stamped on it, so
    whoever may POST here may act as anyone: the token is what makes the
-   bridge the only one. Without a :token only a loopback caller is served.
+   bridge the only one. {:loopback? true} instead of a :token serves every
+   process of this host and nothing beyond it. Never use it behind a reverse
+   proxy on the same host: a proxy that adds no forwarding header makes the
+   whole network look like this host.
 
    A browser is never a bridge. A request that is not application/json, or
    that carries an Origin header, is refused, so no web page can reach the
    endpoint through a visitor's browser."
   (:require [autonomous.bridge.auth :as auth]
             [autonomous.domain.answer :as answer]
-            [autonomous.mcp.http :as mcp-http]
             [autonomous.mcp.json :as json]
             [autonomous.ring :as ring]
             [autonomous.runtime.registry :as registry]
             [autonomous.runtime.rpc :as rpc]
+            [clojure.java.io :as io]
             [clojure.string :as str]))
 
 (def default-path "/autonomous")
 
+(def max-body-bytes
+  "Longest request body read; a longer one is refused with 413."
+  (* 4 1024 1024))
+
 (defn- response
-  "Promote: the Ring response carrying Answer `a` as JSON."
+  "L0 Promote: the Ring response carrying Answer `a` as JSON."
   ([status a] (response status a nil))
   ([status a headers]
    {:status  status
@@ -37,93 +44,123 @@
     :body    (json/write a)}))
 
 (defn- header
-  "Promote: the value of header `k` (lower case) of `request`, or nil."
+  "L0 Promote: the value of header `k` (lower case) of `request`, or nil."
   [request k]
   (some (fn [[n v]] (when (= k (str/lower-case (name n))) v)) (:headers request)))
 
 (defn- json-type?
-  "Promote: true when `request` declares a JSON body, parameters aside."
+  "L1 Promote: true when `request` declares a JSON body, parameters aside."
   [request]
   (let [declared (str (header request "content-type"))
         end      (or (str/index-of declared ";") (count declared))]
     (= "application/json" (str/lower-case (str/trim (subs declared 0 end))))))
 
-(defn- same-token? [expected presented]
-  (answer/ok? (auth/authenticate [(auth/token-entry expected "bridge" [:read])] presented)))
+(defn- bears?
+  "L1 Promote: does `request` bear `token`?"
+  [token request]
+  (answer/ok? (auth/authenticate [(auth/token-entry token "bridge" [:read])]
+                                 (auth/bearer (header request "authorization")))))
 
 (defn- local-caller?
-  "Promote: true when `request` comes from this host itself: a loopback
+  "L1 Promote: true when `request` comes from this host itself: a loopback
    address, and no sign of a reverse proxy that relays someone else."
   [request]
   (boolean (and (ring/loopback-addrs (:remote-addr request))
                 (not (header request "x-forwarded-for"))
                 (not (header request "forwarded")))))
 
+(def ^:private admission
+  "What a request must be to come from the bridge, in the order it is
+   checked: [holds? status type message headers], holds? a function of the
+   endpoint's token (nil: it has none) and the request."
+  [[(fn [_ request] (= :post (:request-method request)))
+    405 :bad-request "POST a Request as JSON" {"Allow" "POST"}]
+   [(fn [_ request] (nil? (header request "origin")))
+    403 :auth/forbidden "a browser may not call this endpoint"]
+   [(fn [_ request] (json-type? request))
+    415 :bad-request "the content type must be application/json"]
+   [(fn [token request] (or (nil? token) (bears? token request)))
+    401 :auth/unauthorized "a valid bearer token is required" {"WWW-Authenticate" "Bearer"}]
+   [(fn [token request] (or (some? token) (local-caller? request)))
+    403 :auth/forbidden "this endpoint serves its own host alone"]])
+
 (defn- caller-refusal
-  "Promote: the Ring response refusing `request`, or nil when it comes from
-   the bridge: a POST of JSON, from no browser, bearing `token` (or from
-   this host when there is none)."
+  "L2 Promote: the Ring response refusing `request` for the first thing it must
+   be and is not, or nil when it comes from the bridge."
   [token request]
-  (let [refused (fn [status type message & [headers]]
-                  (response status (answer/refusal type message) headers))]
-    (cond
-      (not= :post (:request-method request))
-      (refused 405 :bad-request "POST a Request as JSON" {"Allow" "POST"})
+  (some (fn [[holds? status type message headers]]
+          (when-not (holds? token request)
+            (response status (answer/refusal type message) headers)))
+        admission))
 
-      (header request "origin")
-      (refused 403 :auth/forbidden "a browser may not call this endpoint")
-
-      (not (json-type? request))
-      (refused 415 :bad-request "the content type must be application/json")
-
-      (and token (not (same-token? token (auth/bearer (header request "authorization")))))
-      (refused 401 :auth/unauthorized "a valid bearer token is required" {"WWW-Authenticate" "Bearer"})
-
-      (and (nil? token) (not (local-caller? request)))
-      (refused 403 :auth/forbidden "configure a :token to serve a bridge beyond loopback"))))
+(defn- stream-text
+  "L0 Collect: the UTF-8 text of `body` (a stream, a file, bytes), or nil past
+   the size limit, read no further than one byte beyond it."
+  [body]
+  (with-open [in (io/input-stream body)]
+    (let [bytes (.readNBytes in (inc max-body-bytes))]
+      (when (<= (alength bytes) max-body-bytes) (String. bytes "UTF-8")))))
 
 (defn- body-text
-  "Collect: the text of the request body, or nil past the size limit. A body
+  "L1 Collect: the text of the request body, or nil past the size limit. A body
    that middleware above already parsed is written back."
   [request]
-  (let [body (:body request)
-        text (cond (some? (:body-params request)) (json/write (:body-params request))
-                   (nil? body)                    ""
-                   (string? body)                 body
-                   :else                          (slurp body))]
-    (when (<= (count text) mcp-http/max-body-bytes) text)))
+  (let [body (:body request)]
+    (cond (some? (:body-params request)) (json/write (:body-params request))
+          (nil? body)                    ""
+          (string? body)                 (when (<= (count body) max-body-bytes) body)
+          :else                          (stream-text body))))
 
 (defn- answer-json
-  "Boundary: the Answer (JSON data) to Request data `req` from runtime state
+  "L3 Boundary: the Answer (JSON data) to Request data `req` from runtime state
    `instance`, or from this process's own when nil."
   [instance req]
   (if instance
     (registry/with-instance instance #(rpc/rpc-json req))
     (rpc/rpc-json req)))
 
+(defn- body-refusal
+  "L1 Promote: the Ring response refusing a body: JSON text `text` (nil: too
+   much of it) that did not read as `data`; nil when it did."
+  [text data]
+  (cond
+    (nil? text)            (response 413 (answer/refusal :bad-request "the request body is too large"))
+    (answer/refused? data) (response 400 (answer/refusal :bad-request "the body must be one JSON value"))))
+
+(defn- respond-to
+  "L4 Boundary: the Ring response to `request`, which the bridge sent."
+  [instance request]
+  (let [text (body-text request)
+        data (some-> text json/read-one)]
+    (or (body-refusal text data)
+        (response 200 (answer-json instance (:ok data))))))
+
 (defn- serve
-  "Boundary: the Ring response to `request`."
+  "L4 Boundary: the Ring response to `request`."
   [instance token request]
   (or (caller-refusal token request)
-      (let [text (body-text request)
-            data (when text (try (answer/ok (json/read-data text))
-                                 (catch Exception _not-json nil)))]
-        (cond
-          (nil? text) (response 413 (answer/refusal :bad-request "the request body is too large"))
-          (nil? data) (response 400 (answer/refusal :bad-request "the body is not JSON"))
-          :else       (response 200 (answer-json instance (:ok data)))))))
+      (respond-to instance request)))
+
+(defn- checked-opts
+  "L0 Promote: `opts`, or a throw when they name neither a token nor
+   :loopback?. A :token given but blank throws too: an unset environment
+   variable must not open the endpoint."
+  [opts]
+  (if (if (contains? opts :token) (not (str/blank? (:token opts))) (true? (:loopback? opts)))
+    opts
+    (throw (ex-info (str "the protocol endpoint needs a :token (the one given is blank or missing);"
+                         " {:loopback? true} without :token serves this host alone")
+                    {:autonomous/error :auth/token-blank}))))
 
 (defn handler
   "A Ring handler (sync and async arity) serving the protocol over HTTP.
-   opts: :token, the secret the bridge presents, and :instance, a runtime
-   state from autonomous.runtime.registry/instance (default: this process's
-   own, the one autonomous.core/reg-tool writes). Throws ex-info for a
-   :token that is given but blank: an unset environment variable must not
-   open the endpoint."
+   opts: :token, the secret the bridge presents, or :loopback? true to serve
+   this host alone without one; and :instance, a runtime state from
+   autonomous.runtime.registry/instance (default: this process's own, the
+   one autonomous.core/reg-tool writes). Throws ex-info without a token and
+   without :loopback?, and for a blank token."
   [opts]
-  (when (and (contains? opts :token) (str/blank? (:token opts)))
-    (throw (ex-info "the protocol endpoint's :token is blank: set it, or leave :token out to serve loopback only"
-                    {:autonomous/error :auth/token-blank})))
+  (checked-opts opts)
   (let [token    (:token opts)
         instance (:instance opts)]
     (fn

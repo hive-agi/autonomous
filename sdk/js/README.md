@@ -38,6 +38,7 @@ agents.connect({ url: 'wss://bridge.example/autonomous/ws', token })
 The connection redials by itself. Each tab is an instance that agents see and
 can attach to. `connect` returns `{ runtimeId, status, stop() }`, and
 `onStatus` reports `connecting`, `open`, `reconnecting`, `refused`, `stopped`.
+It may call `stop()`: nothing is dialed and nothing reported after `stopped`.
 
 Tools belong to the module that owns the state, not to a component, so any
 framework works the same. A tool that only makes sense while something is on
@@ -70,8 +71,14 @@ Then:
 bb serve --url https://shop.example/autonomous --token-env SHOP_TOKEN
 ```
 
-The handler checks the token, refuses browsers, and throws when the token is
-blank: an unset variable must not open the endpoint.
+The handler checks the token, refuses browsers, and throws when there is none
+or it is blank: an unset variable must not open the endpoint.
+
+For development, `{ loopback: true }` in place of a token serves every process
+of this host and nothing beyond it. Never use it behind a reverse proxy on the
+same host: one that adds no `x-forwarded-for` makes the whole network look like
+this host. `handler` cannot see where a request comes from, so it always needs
+a token.
 
 **Serverless, or several replicas?** Pass `stateless: true` to
 `createAutonomous`. The app then offers what it can keep: tools and
