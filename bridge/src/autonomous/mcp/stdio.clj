@@ -51,7 +51,7 @@
        (loop []
          (when-let [line (read-line!)]
            (when-not (str/blank? line)
-             (let [msg (try (json/read-json line) (catch Exception _not-json ::unparseable))]
+             (let [msg (:ok (json/read-message line) ::unparseable)]
                (if (= ::unparseable msg)
                  (write! (p/error nil :jsonrpc/parse-error "parse error: one JSON-RPC message per line"))
                  (let [{:keys [response] next-session :session} (server/handle srv @session msg)]

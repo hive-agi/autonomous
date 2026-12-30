@@ -12,7 +12,8 @@
             [autonomous.conformance.pattern :as pattern]
             [autonomous.conformance.report :as report]
             [autonomous.domain.answer :as answer]
-            [autonomous.mcp.json :as json]))
+            [autonomous.mcp.json :as json]
+            [clojure.string :as str]))
 
 (def ^:private error-answer
   {"error" {"type" {"$type" "string"} "message" {"$type" "string"}}})
@@ -22,6 +23,14 @@
   [headers own]
   (reduce-kv (fn [hs k v] (if (nil? v) (dissoc hs k) (assoc hs k v))) headers own))
 
+(defn- worded
+  "L0 Promote: `headers` with `scheme` for the word before the token; as they
+   are when `scheme` is nil."
+  [headers scheme]
+  (if (and scheme (get headers "authorization"))
+    (update headers "authorization" #(str scheme (subs % (str/index-of % " "))))
+    headers))
+
 (defn case-request
   "L1 Promote: the HTTP request of case `c` to `target`, `auth` the headers a
    good request authenticates with."
@@ -30,7 +39,7 @@
         method (get c "method" "POST")]
     (assoc good
            :method  method
-           :headers (overlaid (:headers good) (get c "headers" {}))
+           :headers (-> (:headers good) (worded (get c "scheme")) (overlaid (get c "headers" {})))
            :body    (when (= "POST" method) (get c "body" (:body good))))))
 
 (defn- reply-problem
@@ -56,7 +65,8 @@
   "L0 Promote: what a report says case `c` sent: never the headers of
    `request` itself, which hold the token."
   [c request]
-  {:method (:method request) :headers (get c "headers" {}) :body (:body request)})
+  (cond-> {:method (:method request) :headers (get c "headers" {}) :body (:body request)}
+    (get c "scheme") (assoc :scheme (get c "scheme"))))
 
 (defn- run-case
   "L3 Boundary: the CaseRow of case `c` asked of `target` through

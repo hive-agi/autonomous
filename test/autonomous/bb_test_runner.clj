@@ -29,6 +29,7 @@
     autonomous.bridge.sources-strata-test
     autonomous.bridge.fleet-test
     autonomous.bridge.ws-test
+    autonomous.ws-link-test
     autonomous.bridge.ws-strata-test
     autonomous.mcp.builtins-test
     autonomous.bridge.http-test
@@ -43,6 +44,8 @@
     autonomous.demo.plan-test
     autonomous.runtime.rpc-test
     autonomous.runtime.registry-test
+    autonomous.runtime.pending-owner-test
+    autonomous.runtime.pending-take-test
     autonomous.runtime.chain-test
     autonomous.runtime.intercept-test
     autonomous.surface-transform-test

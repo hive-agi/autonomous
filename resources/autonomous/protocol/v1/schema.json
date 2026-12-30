@@ -281,7 +281,7 @@
           "description": "MCP tool annotations. readOnlyHint true: the tool changes nothing, and no lease holds it up.",
           "type": "object"
         },
-        "scopes": {"description": "What a caller needs, all of it.", "type": "array", "items": {"type": "string"}}
+        "scopes": {"description": "What a caller needs, all of it. MUST be there when it is not the default: read for a tool whose readOnlyHint is true, write for any other.", "type": "array", "items": {"type": "string"}}
       },
       "required": ["name", "description", "input-schema"]
     },

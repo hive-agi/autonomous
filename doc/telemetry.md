@@ -133,9 +133,12 @@ You can also set exporters in `autonomous.edn`:
          :poll-ms 2000}}
 ```
 
-To add a provider, add a method:
-`(defmethod autonomous.bridge.trace.export/make :my-kind [cfg] ...)`
-returning an `ISpanExporter`. An exporter that cannot start is reported in
+The span model, its readers, the OTLP encoding and the exporters are
+[hive-ttracking-trace](https://github.com/hive-agi/hive-ttracking), the module
+every hive library traces with. To add a provider, add a method:
+`(defmethod hive-ttracking.trace.export/make :my-kind [cfg] ...)`
+returning a `hive-ttracking.trace.port/ISpanExporter`; it then serves every
+library that exports through the module. An exporter that cannot start is reported in
 the collector's status and skipped; it does not stop the bridge.
 
 The OTLP body is an OTLP/JSON `ExportTraceServiceRequest`, with one
@@ -146,10 +149,11 @@ nanosecond strings at microsecond precision.
 
 | namespace | stratum |
 |---|---|
-| `autonomous.domain.trace` | pure: the span schema, traceparent, tree, timeline, outline, findings, metrics, OTLP |
+| `hive-ttracking.trace.*` | the shared module: span schema, W3C context, tree, timeline, outline, findings, metrics, OTLP, exporters |
+| `autonomous.domain.trace` | pure: the module's names for autonomous, plus its attribute names, re-frame hints and scope |
 | `autonomous.runtime.trace` | the current context, start/finish, the bounded ring in the registry |
 | `autonomous.re-frame.model` | pure: what an event changed and dispatched, tagging causes |
 | `autonomous.re-frame.trace`, `autonomous.trace.browser`, `autonomous.trace.dom` | page capture |
 | `autonomous.ring.trace` | server spans |
 | `autonomous.bridge.trace` | the collector and its views |
-| `autonomous.bridge.trace.{export,otlp,file}` | the exporter port and its providers |
+| `autonomous.bridge.trace.export` | opens the module's exporters under autonomous's name |

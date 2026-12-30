@@ -63,7 +63,9 @@ beyond 2^53 loses its last digits in JavaScript. Declare such a value as a
 string.
 
 A receiver MAY refuse a message whose arrays and objects nest more than 128
-deep, as it refuses text that is not JSON. The bridge does.
+deep, as it refuses text that is not JSON. The bridge does. An answer too deep
+costs its own call and nothing else: the caller gets an `error`, and other
+requests on the same connection are answered as if it had not been there.
 
 A receiver MUST ignore a field it does not know. A sender MUST NOT rely on
 one being understood. That is how version 1 grows.
@@ -246,8 +248,12 @@ when it has not answered within a few milliseconds. Then:
 - A runtime SHOULD keep a settled answer for 10 minutes, counted from the end
   of the call, and MAY then drop it. A call that still runs is never dropped
   for its age. A runtime SHOULD bound how many it keeps; 1000 is a good
-  number. To make room it SHOULD drop from the caller who holds the most, so
-  that nobody loses an answer to the calls of another.
+  number. To make room for a call it SHOULD drop from the caller who holds the
+  most with that call counted, and from the one who makes it when others hold
+  as many. Then whoever holds no more than an equal share, the bound divided
+  by the callers there are, loses nothing to the calls of another. Only with
+  more callers than the bound is there no such share, and the oldest answer
+  goes.
 - An application whose requests share no memory (one process per request,
   several replicas behind a balancer) MUST NOT answer `pending` unless every
   one of them can answer the poll. It answers when the tool is done.
@@ -367,6 +373,11 @@ bridge -> app   {"ws/type": "refused", "error": {"type": "auth/unauthorized", "m
   closes the connection, and every request in flight on it is lost. A runtime
   SHOULD measure an answer first and send `tool-threw` in place of one too
   long.
+- The frame counts as a level of [nesting](#messages), and so does the answer
+  in it. A runtime SHOULD send `tool-threw` in place of an answer that makes
+  the frame too deep. The bridge refuses such a `response` to the caller whose
+  `id` it names and keeps the connection. Any other frame that is too deep, or
+  one without a readable `id`, is a `ws/bad-frame`.
 - A frame the application does not know is ignored.
 - The connection drops when networks do. Redial with exponential backoff and
   jitter (500 ms doubling to 30 s) and the same `runtime/id`.
@@ -423,11 +434,11 @@ other level it implements, and, when it is served over HTTP, those of the
 endpoint. [`conformance.json`](../resources/autonomous/protocol/v1/conformance.json)
 holds the cases as data, and
 [`kit.json`](../resources/autonomous/protocol/v1/kit.json) the tools to
-declare for the test: `kit_echo`, `kit_add`, `kit_refuse` and seven more, each
+declare for the test: `kit_echo`, `kit_add`, `kit_refuse` and eight more, each
 a line or two, and two resources. Its `does` says what each must do. Two of
 them ask something of the runtime as well: `kit_slow` is answered `pending` by
 one that has level async, and what `kit_fail` throws reaches the caller as one
-line, without a stack trace. While the suite runs, nothing else uses the app.
+line, without a stack trace in any form. While the suite runs, nothing else uses the app.
 
 From a clone of this repository, with [babashka](https://babashka.org) and
 nothing else:
@@ -448,7 +459,7 @@ lease: unsupported
 http: passed
   ok      http/no-browser  a request with an Origin header is refused, whatever its token
   ..
-39 of 39 cases passed: conformant
+42 of 42 cases passed: conformant
 ```
 
 A case that fails says what was sent, what came back, and where the two
@@ -471,6 +482,7 @@ listed and everything else matches exactly, except:
 | `{"$each": p}` | an array whose elements all match `p` |
 | `{"$distinct": "name"}` | an array of objects, no two with the same `name` |
 | `{"$nowhere": "text"}` | a value with `text` in no string and no key, at any depth |
+| `{"$without": p}` | a value in which nothing, at any depth, matches `p` |
 | `{"$near": [m, n]}` | a number at most `n` away from `m` |
 | `{"$ascending": "seq"}` | an array of objects whose numbers under `seq` grow from each to the next |
 | `{"$get": "name"}` | what an earlier step bound |

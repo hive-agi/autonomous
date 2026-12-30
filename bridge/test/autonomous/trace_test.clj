@@ -8,7 +8,6 @@
             [autonomous.bridge.port :as port]
             [autonomous.bridge.trace :as bt]
             [autonomous.bridge.trace.export :as export]
-            [autonomous.bridge.trace.otlp :as otlp]
             [autonomous.core :as a]
             [autonomous.domain.answer :as answer]
             [autonomous.domain.trace :as dt]
@@ -18,7 +17,8 @@
             [autonomous.trace.dom :as dom]
             [clojure.test :refer [deftest is testing use-fixtures]]
             [clojure.test.check.generators :as gen]
-            [hive-test.trifecta :refer [deftrifecta]]))
+            [hive-test.trifecta :refer [deftrifecta]]
+            [hive-ttracking.trace.export.otlp-http :as otlp]))
 
 (defn- fresh! []
   (a/reset-registry!)
@@ -216,6 +216,30 @@
     (binding [otlp/*post* post]
       (let [e (:ok (export/open {:exporter/kind :otlp-http}))]
         (is (= why (get-in (port/-export! e [(span "a" nil "x")]) [:error :type])))))))
+
+(defrecord ThirdPartyExporter [seen]
+  port/ISpanExporter
+  (-export! [_ spans] (swap! seen into spans) (answer/ok (count spans))))
+
+(defmethod export/make :third-party [cfg] (->ThirdPartyExporter (:third-party/seen cfg)))
+
+(deftest a-provider-written-against-the-bridge-s-own-names-still-works
+  (let [seen (atom [])
+        coll (bt/collector {:exporters [{:exporter/kind :third-party :third-party/seen seen}]})]
+    (bt/mark! coll "step 1" "dev" nil)
+    (is (= ["step 1"] (map :name @seen)))
+    (is (= {"third-party" {:ok 1}} (:exports (bt/status coll))))))
+
+(deftest exported-spans-carry-autonomous-s-name
+  (let [posted (atom nil)
+        send!  (fn [cfg s]
+                 (binding [otlp/*post* (fn [url _ body _] (reset! posted [url body]) {:status 200 :body ""})]
+                   (port/-export! (:ok (export/open (merge {:exporter/kind :otlp-http} cfg))) [s]))
+                 (update @posted 1 json/read-json))
+        [url body] (send! {:otlp/service nil :otlp/endpoint nil} (span "a" nil "x"))]
+    (is (= otlp/default-endpoint url) "a key without a value is absent")
+    (is (= (json/read-json (json/write (dt/->otlp [(span "a" nil "x")] "autonomous"))) body))
+    (is (not= body (second (send! {:otlp/service "mine"} (span "a" nil "x")))))))
 
 (deftest views-answer-what-an-agent-asks
   (let [spans [(span "a" nil "click" :type :ui/click :source {:target "ui"})

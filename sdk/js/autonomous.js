@@ -24,6 +24,7 @@ const MAX_PENDING = 1000
 const JOURNAL_CAP = 500
 const MAX_BODY_BYTES = 4 * 1024 * 1024
 const MAX_FRAME_BYTES = 4 * 1024 * 1024 // a bridge closes the socket on a longer one
+const MAX_FRAME_DEPTH = 128 // a bridge reads none that nests deeper
 
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k)
 const isObject = (x) => x !== null && typeof x === 'object' && !Array.isArray(x)
@@ -60,11 +61,12 @@ const attempt = (f, instead) => {
   try { return f() } catch { return instead }
 }
 
-/** Total: whatever was thrown has an Answer. Data that JSON cannot hold is left out. */
+/** Total: whatever was thrown has an Answer, even when reading it throws. Data that JSON cannot hold is left out. */
 function answerOfError(e) {
   const message = attempt(() => String(e instanceof Error ? e.message : e), 'it failed, and its error has no text')
-  if (!(e instanceof Refusal)) return refusal('tool-threw', message)
-  return refusal(String(e.type), message, e.data === undefined ? undefined : attempt(() => plain(e.data)))
+  if (!attempt(() => e instanceof Refusal, false)) return refusal('tool-threw', message)
+  const type = attempt(() => String(e.type), 'tool-threw')
+  return refusal(type, message, attempt(() => (e.data === undefined ? undefined : plain(e.data))))
 }
 
 /** The Answer a handler's result or error becomes. */
@@ -346,16 +348,27 @@ function createJournal(epoch) {
 /** Whose a pending result is: the actor's, or without one the session's. */
 const ownerOf = ({ actor, session }) => JSON.stringify(actor === ANONYMOUS ? { session } : { actor })
 
+/** How many results each owner has in `cells`, with the one `owner` is about to add. */
+function heldWith(cells, owner) {
+  const held = new Map([[owner, 1]])
+  for (const cell of cells.values()) held.set(cell.owner, (held.get(cell.owner) ?? 0) + 1)
+  return held
+}
+
 /**
- * The id a full store gives up: of the owner who holds the most, the oldest,
- * a settled one first. So nobody pushes out what another waits for.
+ * The id a full store gives up for a call of `owner`: from who holds the most
+ * with that call counted, `owner` before others who hold as many, the oldest,
+ * a settled one first. So whoever holds no more than an equal share of the
+ * room loses nothing to another. With more owners than room there is no such
+ * share, and the oldest goes.
  */
-function crowdedOut(cells) {
-  const held = new Map()
-  for (const { owner } of cells.values()) held.set(owner, (held.get(owner) ?? 0) + 1)
+function crowdedOut(cells, owner) {
+  const held = heldWith(cells, owner)
   const most = Math.max(...held.values())
-  const theirs = [...cells].filter(([, cell]) => held.get(cell.owner) === most)
-  const [id] = theirs.find(([, cell]) => cell.answer) ?? theirs[0]
+  const ofMost = [...cells].filter(([, cell]) => held.get(cell.owner) === most)
+  const mine = ofMost.filter(([, cell]) => cell.owner === owner)
+  const given = mine.length ? mine : ofMost
+  const [id] = given.find(([, cell]) => cell.answer) ?? given[0]
   return id
 }
 
@@ -367,19 +380,20 @@ function createPending(epoch) {
   const cells = new Map()
   let calls = 0
 
-  const makeRoom = () => {
+  const makeRoom = (owner) => {
     for (const [id, cell] of cells) if (expired(cell)) cells.delete(id)
-    if (cells.size >= MAX_PENDING) cells.delete(crowdedOut(cells))
+    if (cells.size >= MAX_PENDING) cells.delete(crowdedOut(cells, owner))
   }
 
   return {
-    /** The id under which `running`, a promise that never rejects, waits for `grant`. */
+    /** The id under which the Answer of `running` waits for `grant`. */
     park(running, grant, onSettled) {
-      makeRoom()
+      const owner = ownerOf(grant)
+      makeRoom(owner)
       const id = `p${epoch.toString(36)}-${calls += 1}`
-      const cell = { owner: ownerOf(grant), at: null, answer: null }
+      const cell = { owner, at: null, answer: null }
       cells.set(id, cell)
-      running.then((answer) => {
+      running.catch(answerOfError).then((answer) => {
         Object.assign(cell, { answer, at: Date.now() })
         onSettled(id, answer)
       })
@@ -390,7 +404,7 @@ function createPending(epoch) {
       const cell = cells.get(id)
       if (!cell || expired(cell)) {
         return refusal('unknown-pending',
-          `no pending result ${id} (expired, already collected, or dropped for newer ones of the same caller)`)
+          `no pending result ${id} (expired, already collected, or dropped to make room)`)
       }
       if (cell.owner !== ownerOf(grant)) return refusal('not-owner', `pending result ${id} was started by another caller`)
       if (!cell.answer) return { pending: id }
@@ -623,14 +637,26 @@ const randomId = () => `js-${Math.random().toString(36).slice(2, 10).padEnd(8, '
 
 const bytesOf = (text) => new TextEncoder().encode(text)
 
-const tooLong = (bytes) => refusal('tool-threw',
-  `the answer has ${bytes} bytes, more than the ${MAX_FRAME_BYTES} a frame may hold: ask for less`)
+/** Do the arrays and objects of `x` nest at most `depth` deep? */
+const nestsWithin = (depth, x) => x === null || typeof x !== 'object'
+  || (depth > 0 && Object.values(x).every((v) => nestsWithin(depth - 1, v)))
 
-function responseFrame(id, answer) {
-  const frame = (text) => `{"ws/type":"response","id":${JSON.stringify(id ?? null)},"answer":${text}}`
-  const text = frame(encoded(answer))
+/** Why the bridge would not read `answer` from frame `text`, or null. */
+function unreadable(answer, text) {
+  if (!nestsWithin(MAX_FRAME_DEPTH - 1, answer)) { // the frame is a level too
+    return `the answer makes a frame that nests more than ${MAX_FRAME_DEPTH} deep: ask for less, or flatten it`
+  }
   const bytes = bytesOf(text).byteLength
-  return bytes <= MAX_FRAME_BYTES ? text : frame(encoded(tooLong(bytes)))
+  return bytes <= MAX_FRAME_BYTES ? null
+    : `the answer has ${bytes} bytes, more than the ${MAX_FRAME_BYTES} a frame may hold: ask for less`
+}
+
+/** The frame that answers request `id`: with `answer`, or with why no frame can hold it. */
+function responseFrame(id, answer) {
+  const frame = (a) => `{"ws/type":"response","id":${JSON.stringify(id ?? null)},"answer":${encoded(a)}}`
+  const text = frame(answer)
+  const why = unreadable(answer, text)
+  return why === null ? text : frame(refusal('tool-threw', why))
 }
 
 const helloOf = ({ token, label, kind }, runtimeId) => {
@@ -649,90 +675,138 @@ const helloOf = ({ token, label, kind }, runtimeId) => {
 const redialDelay = (attempt, { baseMs = 500, maxMs = 30_000 } = {}) =>
   Math.min(maxMs, baseMs * 2 ** Math.min(attempt, 30)) * (0.5 + Math.random() / 2)
 
+const ENDED = new Set(['refused', 'stopped'])
+
+/** What the app is told of its link. An observer may stop the link, and nothing is said after `stopped`. */
+function createStatus(onStatus = () => {}) {
+  let status = 'idle'
+  return {
+    get now() { return status },
+    get ended() { return ENDED.has(status) },
+    say(next, detail = {}) {
+      if (status === 'stopped') return
+      status = next
+      try { onStatus(next, detail) } catch { /* an observer must not break the link */ }
+    },
+  }
+}
+
+/** When to dial again: later each time, until `reset`. */
+function createRetry(backoff) {
+  let attempt = 0
+  let timer = null
+  return {
+    next() {
+      const inMs = redialDelay(attempt, backoff)
+      attempt += 1
+      return { inMs, attempt }
+    },
+    after(ms, dial) { timer = setTimeout(dial, ms) },
+    cancel() { clearTimeout(timer) },
+    reset() { attempt = 0 },
+  }
+}
+
+/**
+ * The one socket in use, and the next when that is gone. `open(link)` makes a
+ * socket. Whatever is said may end the link, so `status` is asked after it.
+ */
+function createLink({ url, open, status, retry }) {
+  let current = null // none between two dials, and none after the end
+  const link = {
+    uses: (ws) => ws === current,
+
+    dial() {
+      status.say('connecting', { url })
+      if (!status.ended) current = open(link)
+    },
+
+    /** `ws` is gone. Its close and a refusal both say so, and the first counts. */
+    lost(ws, { code, reason }) {
+      if (ws !== current) return
+      current = null
+      const next = retry.next()
+      status.say('reconnecting', { code, reason, ...next })
+      if (!status.ended) retry.after(next.inMs, link.dial)
+    },
+
+    end(last, detail) {
+      const ws = current
+      current = null
+      retry.cancel()
+      ws?.close(1000, 'bye')
+      status.say(last, detail)
+    },
+  }
+  return link
+}
+
+/** What to do with a frame of each type. One of a later protocol is not for us. */
+const FRAMES = {
+  welcome(_ws, frame, { status, retry }) {
+    retry.reset()
+    status.say('open', { target: frame.target, runtimeId: frame['runtime/id'] })
+  },
+  refused(ws, { error }, { link }) {
+    if (FATAL.has(error?.type)) link.end('refused', error)
+    else link.lost(ws, { reason: error?.message })
+    ws.close(1000)
+  },
+  async request(ws, { id, request }, { app }) {
+    const text = responseFrame(id, await app.answer(request))
+    if (ws.readyState === 1) ws.send(text)
+  },
+}
+
+async function onMessage(ws, data, parts) {
+  if (!parts.link.uses(ws)) return
+  const frame = JSON.parse(String(data))
+  const type = frame?.['ws/type']
+  if (own(FRAMES, type)) await FRAMES[type](ws, frame, parts)
+}
+
+/** A socket to `url` that says `hello` and hands what it hears to the link of `parts`. */
+function openSocket(Socket, url, hello, parts) {
+  const ws = new Socket(url)
+  ws.onopen = () => ws.send(JSON.stringify(hello))
+  ws.onmessage = (event) => {
+    onMessage(ws, event.data, parts).catch(() => {}) // no JSON, or the socket went away and a close event follows
+  }
+  ws.onerror = () => {} // a close event always follows
+  ws.onclose = (event) => parts.link.lost(ws, event)
+  return ws
+}
+
+/** What `connect` was given, checked: {url, Socket, runtimeId, hello}. */
+function checkedConnection(opts) {
+  const { url, token } = opts ?? {}
+  demand(url && token, 'connect needs a url and a token')
+  const Socket = opts.WebSocket ?? globalThis.WebSocket
+  demand(Socket, 'no WebSocket here: pass one as opts.WebSocket')
+  const runtimeId = opts.runtimeId ?? randomId()
+  demand(VALID_RUNTIME_ID.test(runtimeId), `a runtimeId is 1 to 64 of [A-Za-z0-9._-]: ${runtimeId}`)
+  return { url, Socket, runtimeId, hello: helloOf(opts, runtimeId) }
+}
+
 /**
  * Dial the bridge at `url` with the runtime token `token`, and dial again
  * whenever the socket closes, unless the bridge refused for good.
  * opts: runtimeId, label, kind, backoff {baseMs, maxMs}, WebSocket (a
  * constructor, for Node before 22), onStatus(status, info) with status
  * connecting, open, reconnecting, refused or stopped.
- * Answers {runtimeId, status, stop}.
+ * Answers {runtimeId, status, stop}. `stop` may be called from onStatus.
  */
 function connect(app, opts) {
-  const { url, token, onStatus = () => {} } = opts ?? {}
-  demand(url && token, 'connect needs a url and a token')
-  const Socket = opts.WebSocket ?? globalThis.WebSocket
-  demand(Socket, 'no WebSocket here: pass one as opts.WebSocket')
-  const runtimeId = opts.runtimeId ?? randomId()
-  demand(VALID_RUNTIME_ID.test(runtimeId), `a runtimeId is 1 to 64 of [A-Za-z0-9._-]: ${runtimeId}`)
-  const hello = helloOf(opts, runtimeId)
-  let status = 'idle'
-  let attempt = 0
-  let socket = null
-  let timer = null
-  let ended = false
-
-  const say = (s, detail = {}) => {
-    status = s
-    try { onStatus(s, detail) } catch { /* an observer must not break the link */ }
-  }
-
-  /** What to do with a frame of each type. One of a later protocol is not for us. */
-  const on = {
-    welcome(_ws, frame) {
-      attempt = 0
-      say('open', { target: frame.target, runtimeId: frame['runtime/id'] })
-    },
-    refused(ws, { error }) {
-      if (ended || ws !== socket) return
-      ended = FATAL.has(error?.type)
-      if (ended) say('refused', error)
-      else redial(ws, { reason: error?.message })
-      ws.close(1000)
-    },
-    async request(ws, { id, request }) {
-      const text = responseFrame(id, await app.answer(request))
-      if (ws.readyState === 1) ws.send(text)
-    },
-  }
-
-  async function onMessage(ws, data) {
-    const frame = JSON.parse(String(data))
-    const type = frame?.['ws/type']
-    if (own(on, type)) await on[type](ws, frame)
-  }
-
-  /** Dial for `ws` again: once, whether its close or a refusal says first that it is gone. */
-  function redial(ws, { code, reason }) {
-    if (ended || ws !== socket) return
-    socket = null
-    const inMs = redialDelay(attempt, opts.backoff)
-    attempt += 1
-    say('reconnecting', { code, reason, inMs, attempt })
-    timer = setTimeout(dial, inMs)
-  }
-
-  function dial() {
-    say('connecting', { url })
-    const ws = new Socket(url)
-    socket = ws
-    ws.onopen = () => ws.send(JSON.stringify(hello))
-    ws.onmessage = (event) => {
-      onMessage(ws, event.data).catch(() => {}) // no JSON, or the socket went away and a close event follows
-    }
-    ws.onerror = () => {} // a close event always follows
-    ws.onclose = (event) => redial(ws, event)
-  }
-
-  dial()
+  const { url, Socket, runtimeId, hello } = checkedConnection(opts)
+  const status = createStatus(opts.onStatus)
+  const retry = createRetry(opts.backoff)
+  const open = (link) => openSocket(Socket, url, hello, { app, link, status, retry })
+  const link = createLink({ url, open, status, retry })
+  link.dial()
   return {
     runtimeId,
-    get status() { return status },
-    stop() {
-      ended = true
-      clearTimeout(timer)
-      socket?.close(1000, 'bye')
-      say('stopped')
-    },
+    get status() { return status.now },
+    stop() { link.end('stopped') },
   }
 }
 

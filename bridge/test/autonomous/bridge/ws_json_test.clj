@@ -27,7 +27,8 @@
 
 (defn- peer!
   "A socket on `hubs` whose far end answers each :request through `answer`
-   as JSON text. Answers {:say! :sent :closed}."
+   as JSON text, or not at all when that is nil. Answers {:say! :sent
+   :closed}."
   [hubs answer]
   (let [opts   {:authenticate (ws/authenticator entries) :hubs hubs :hello-timeout-ms 0}
         sent   (atom [])
@@ -36,7 +37,7 @@
         say!   (fn [text] (ws/on-text! opts @link text))
         send!  (fn [text]
                  (swap! sent conj text)
-                 (when (= codec/json (codec/codec-of text))
+                 (when (and answer (= codec/json (codec/codec-of text)))
                    (let [f (json/read-data text)]
                      (when (= "request" (get f "ws/type"))
                        (future (say! (json/write {"ws/type" "response" "id" (get f "id")
@@ -122,3 +123,48 @@
         ch   (channel! hubs)]
     ((:say! (peer! hubs (constantly {"result" 1}))) (hello))
     (is (= :channel/bad-answer (get-in (port/-send ch {:op :ping} nil) [:error :type])))))
+
+(defn- asked!
+  "Ping runtime \"r1\" of `ch`, whose far end is `p`: [request-id future-answer]
+   once the request is on its way."
+  [ch p]
+  (let [before (count @(:sent p))
+        answer (future (port/-send ch {:op :ping} "r1"))]
+    (while (= before (count @(:sent p))) (Thread/sleep 5))
+    [(get (json/read-data (last @(:sent p))) "id") answer]))
+
+(defn- arrays
+  "JSON text of `n` arrays inside each other."
+  [n]
+  (str (str/join (repeat n "[")) (str/join (repeat n "]"))))
+
+(deftest an-answer-nested-too-deep-costs-only-its-own-call
+  (doseq [n      [127 3000 200000]
+          text-of [(fn [id] (str "{\"ws/type\":\"response\",\"id\":" id ",\"answer\":{\"ok\":" (arrays n) "}}"))
+                   (fn [id] (str "{\"answer\":{\"]" (str/join (repeat 100000 "\\\"")) "\":" (arrays n)
+                                 "},\"id\":" id ",\"ws/type\":\"response\"}"))]]
+    (testing (str n " arrays")
+      (let [hubs (atom {})
+            ch   (channel! hubs)
+            p    (peer! hubs nil)]
+        ((:say! p) (hello))
+        (let [[adas-id adas] (asked! ch p)
+              [eves-id eves] (asked! ch p)]
+          ((:say! p) (text-of eves-id))
+          (is (= :channel/bad-answer (get-in (deref eves 2000 nil) [:error :type])))
+          (is (nil? @(:closed p)) "the connection stays")
+          ((:say! p) (json/write {"ws/type" "response" "id" adas-id "answer" {"ok" 1}}))
+          (is (= {:ok 1} (deref adas 2000 nil)) "and so does every other request on it"))))))
+
+(deftest a-deep-frame-that-names-no-request-is-refused
+  (doseq [text [(str "{\"ws/type\":\"response\",\"answer\":" (arrays 3000) "}")
+                (str "{\"ws/type\":\"response\",\"id\":" (arrays 3000) "}")
+                (str "{\"ws/type\":\"ping\",\"id\":1,\"x\":" (arrays 3000) "}")
+                (str "{\"ws/type\":\"response\",\"id\":1,\"answer\":" (arrays 3000))
+                (arrays 3000)]]
+    (let [hubs (atom {})
+          _    (channel! hubs)
+          p    (peer! hubs nil)]
+      ((:say! p) (hello))
+      ((:say! p) text)
+      (is (= 4400 (first @(:closed p))) (subs text 0 40)))))

@@ -27,8 +27,8 @@
   (:require [hive-domain.examples.todo :as todo]
             [hive-domain.flow :as flow]))
 
-;; SPDX-License-Identifier: LicenseRef-Proprietary
-;; SPDX-FileCopyrightText: Copyright (C) 2026 Pedro Gomes Branquinho. All Rights Reserved.
+;; SPDX-License-Identifier: LicenseRef-MITNC-1.1
+;; SPDX-FileCopyrightText: Copyright (C) 2026 Pedro Gomes Branquinho.
 
 (def run
   "The id namespace the machine is built under, so this module's obligations

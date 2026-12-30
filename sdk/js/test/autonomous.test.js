@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { createServer, request as httpRequest } from 'node:http'
 import { createAutonomous, refuse, validator } from '../autonomous.js'
 import { createKit } from '../conformance/kit.js'
@@ -391,7 +392,44 @@ test('a refusal is enough to dial again, whether a close follows or not', async 
   assert.equal(FakeSocket.all.length, 2, 'stopped is stopped')
 })
 
+test('stop is the last word, whichever status it is called from', async () => {
+  const bridge = {
+    refuses: (ws) => ws.hear({ 'ws/type': 'refused', error: { type: 'ws/bad-frame', message: 'no' } }),
+    closes: (ws) => ws.close(1006),
+    welcomes: (ws) => ws.hear({ 'ws/type': 'welcome', target: 'shop' }),
+    'ends it': (ws) => ws.hear({ 'ws/type': 'refused', error: { type: 'auth/unauthorized', message: 'no' } }),
+  }
+  const rows = [
+    ['connecting', 2, 'closes', 1],
+    ['reconnecting', 1, 'refuses', 1],
+    ['reconnecting', 1, 'closes', 1],
+    ['open', 1, 'welcomes', 1],
+    ['refused', 1, 'ends it', 1],
+  ]
+  for (const [status, nth, does, dials] of rows) {
+    FakeSocket.all = []
+    const seen = []
+    const onStatus = (s) => {
+      seen.push(s)
+      if (s === status && seen.filter((x) => x === s).length === nth) link.stop()
+    }
+    const link = createKit().connect({ url: 'ws://b/', token: 't', WebSocket: FakeSocket, backoff: { baseMs: 1, maxMs: 1 }, onStatus })
+    bridge[does](FakeSocket.all[0])
+    await soon(20)
+    const what = `${status} ${nth}, the bridge ${does}`
+    assert.equal(FakeSocket.all.length, dials, what)
+    assert.deepEqual([seen.at(-1), seen.filter((s) => s === 'stopped').length, link.status], ['stopped', 1, 'stopped'], what)
+    assert.ok(FakeSocket.all.every((ws) => ws.readyState !== 1), `${what}: no socket is left open`)
+    link.stop()
+    bridge.welcomes(FakeSocket.all[0]) // what was on its way when the socket closed
+    await soon()
+    assert.deepEqual([seen.at(-1), seen.filter((s) => s === 'stopped').length], ['stopped', 1], `${what}: nothing follows`)
+  }
+})
+
 const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms) })
+/** `x`, whose property `k` cannot be read. */
+const trapped = (x, k) => Object.defineProperty(x, k, { get() { throw new Error('trap') } })
 const circular = () => { const c = {}; c.self = c; return c }
 const nested = (depth) => JSON.parse('['.repeat(depth) + ']'.repeat(depth))
 
@@ -400,6 +438,13 @@ test('whatever a tool throws, and whenever, its caller gets an answer', async ()
     circular: [() => refuse('shop/down', 'try later', circular()), { type: 'shop/down', message: 'try later' }],
     bigint: [() => refuse('shop/down', 'try later', { id: 10n }), { type: 'shop/down', message: 'try later' }],
     textless: [() => Object.create(null), { type: 'tool-threw', message: 'it failed, and its error has no text' }],
+    'a type without text': [() => refuse(Object.create(null), 'm'), { type: 'tool-threw', message: 'm' }],
+    'a type that throws': [() => trapped(refuse('a/b', 'm'), 'type'), { type: 'tool-threw', message: 'm' }],
+    'a message that throws': [() => trapped(refuse('a/b', 'm'), 'message'),
+      { type: 'a/b', message: 'it failed, and its error has no text' }],
+    'data that throws': [() => trapped(refuse('a/b', 'm'), 'data'), { type: 'a/b', message: 'm' }],
+    'a proxy that throws': [() => new Proxy({}, { getPrototypeOf() { throw new Error('trap') } }),
+      { type: 'tool-threw', message: 'it failed, and its error has no text' }],
   }
   for (const [name, [make, error]] of Object.entries(thrown)) {
     for (const ms of [0, 30]) { // answered at once, and after the call went pending
@@ -439,20 +484,43 @@ test('a body already set to text is read as it is', async () => {
   server.close()
 })
 
-test('a full store takes from the caller who holds the most, and never what another waits for', async () => {
-  const app = createAutonomous({ name: 'x', pendingAfterMs: 0 })
-    .tool('t', { description: 'd', readOnly: true }, () => sleep(20).then(() => 'done'))
-  const start = (actor) => app.answer({ op: 'call', tool: 't', actor })
-  const { pending: hers } = await start('ada')
-  const theirs = await Promise.all(Array.from({ length: 1005 }, () => start('eve')))
-  await sleep(60)
-  assert.deepEqual(await app.answer({ op: 'poll', id: hers, actor: 'ada' }), { ok: 'done' })
-  const last = await app.answer({ op: 'poll', id: theirs.at(-1).pending, actor: 'eve' })
-  assert.deepEqual(last, { ok: 'done' })
-  const first = await app.answer({ op: 'poll', id: theirs[0].pending, actor: 'eve' })
-  assert.equal(first.error.type, 'unknown-pending')
-  assert.match(first.error.message, /dropped for newer ones of the same caller/)
-})
+const ROOM = JSON.parse(readFileSync(new URL('../../../test/golden/domain/pending-room.json', import.meta.url), 'utf8'))
+const byEach = ({ by, callers }) => (callers ? Array.from({ length: callers }, (_, i) => `${by}-${i}`) : [by])
+
+/** The ids of the calls of one row, by actor, in the order they were made. */
+async function startCalls(app, calls, finish) {
+  const ids = {}
+  for (const group of calls) {
+    const actors = byEach(group).flatMap((actor) => Array(group.n).fill(actor))
+    const tool = group.end ? 'ends' : 'runs'
+    const answers = await Promise.all(actors.map((actor) => app.answer({ op: 'call', tool, actor })))
+    answers.forEach(({ pending }, i) => { (ids[actors[i]] ??= []).push(pending) })
+    finish.splice(0).forEach((f) => f())
+    await sleep(1)
+  }
+  return ids
+}
+
+for (const { says, calls, lost } of ROOM.rows) {
+  test(`a full store: ${says}`, async () => {
+    const finish = []
+    const app = createAutonomous({ name: 'x', pendingAfterMs: 0 })
+      .tool('ends', { description: 'd', readOnly: true }, () => new Promise((resolve) => { finish.push(resolve) }))
+      .tool('runs', { description: 'd', readOnly: true }, () => new Promise(() => {}))
+    const gone = {}
+    for (const [actor, ids] of Object.entries(await startCalls(app, calls, finish))) {
+      for (const [i, id] of ids.entries()) {
+        const { error } = await app.answer({ op: 'poll', id, actor })
+        if (error) {
+          assert.match(error.message, /dropped to make room/);
+          (gone[actor] ??= []).push(i)
+        }
+      }
+    }
+    assert.deepEqual(gone, Object.fromEntries(Object.entries(lost)
+      .map(([actor, [from, to]]) => [actor, Array.from({ length: to - from }, (_, i) => from + i)])))
+  })
+}
 
 test('a frame is measured in the bytes the socket counts', async () => {
   const sent = []
@@ -469,6 +537,27 @@ test('a frame is measured in the bytes the socket counts', async () => {
   const frame = JSON.parse(sent[0])
   assert.deepEqual([frame.id, frame['ws/type'], frame.answer.error?.type], [7, 'response', 'tool-threw'])
   assert.match(frame.answer.error.message, /has 43500\d\d bytes/)
+  link.stop()
+})
+
+test('an answer nested deeper than a frame may be is refused before it is sent', async () => {
+  FakeSocket.all = []
+  const app = createAutonomous({ name: 'x' })
+    .tool('deep', { description: 'd', readOnly: true }, ({ n }) => nested(n))
+    .tool('keyed', { description: 'd', readOnly: true }, () => ({ a: [{ b: nested(124) }] }))
+  const link = app.connect({ url: 'ws://b/', token: 't', WebSocket: FakeSocket })
+  const [ws] = FakeSocket.all
+  const answerTo = async (tool, args) => {
+    ws.hear({ 'ws/type': 'request', id: 1, request: { op: 'call', tool, args } })
+    await soon()
+    return ws.sent.at(-1).answer
+  }
+  assert.deepEqual(await answerTo('deep', { n: 126 }), { ok: nested(126) }) // the frame and the answer are two more
+  for (const [tool, args] of [['deep', { n: 127 }], ['deep', { n: 1000 }], ['keyed', {}]]) {
+    const { error } = await answerTo(tool, args)
+    assert.equal(error?.type, 'tool-threw')
+    assert.match(error.message, /more than 128 deep/)
+  }
   link.stop()
 })
 

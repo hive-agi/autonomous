@@ -78,10 +78,26 @@
 ;; JSON
 ;; =============================================================================
 
+(defn- deep-response
+  "L2 Collect: the :response frame in JSON text `text`, which nests too deep,
+   when it says which request it answers, else nil. It carries no answer, so
+   that request is refused and no other is."
+  [text]
+  (let [frame (message/read-frame (:ok (json/read-outline text)))]
+    (when (and (= :response (:ws/type frame)) (some? (:id frame))) frame)))
+
+(defn- json-frame
+  "L3 Collect: the frame map in JSON text `text`, or nil."
+  [text]
+  (let [value (json/read-one text)]
+    (if (= :json/too-deep (get-in value [:error :type]))
+      (deep-response text)
+      (message/read-frame (:ok value)))))
+
 (defrecord JsonCodec []
   IFrameCodec
   (-write [_ frame] (json/write frame))
-  (-read [_ text] (message/read-frame (:ok (json/read-one text))))
+  (-read [_ text] (json-frame text))
   (-request [_ request] request)
   (-answer [_ op carried] (message/read-answer op carried))
   (-welcome [_ frame] (assoc frame :protocol manifest/protocol-version)))

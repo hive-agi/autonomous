@@ -16,7 +16,7 @@
             [proved-todo.generated.adt :as _adt]
             [proved-todo.spec :as spec]))
 
-;; SPDX-License-Identifier: LicenseRef-Proprietary
+;; SPDX-License-Identifier: LicenseRef-MITNC-1.1
 
 ;; ---------------------------------------------------------------------------
 ;; UI state

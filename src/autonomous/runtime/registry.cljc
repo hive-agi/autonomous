@@ -23,7 +23,8 @@
   (* 10 60 1000))
 
 (def max-pending
-  "Most pending results kept at once; past it the oldest is dropped."
+  "Most pending results kept at once; who gives one up past it is
+   pending/with-room's to say."
   1000)
 
 (def trace-default-cap
@@ -165,13 +166,6 @@
    now. Pure data: no journal, lease or pending results travel with it."
   []
   (-surface (or *state* default-runtime)))
-
-(defn registered-value
-  "L2 read: the Surface value as it was registered, before the runtime's
-   decorators: what an integration compares its own registrations with, and
-   what it puts back when it must undo one. Agents see `surface-value`."
-  []
-  (:base @(state-ref)))
 
 (defn- unwrap!
   "The value of an Ok answer; a refusal becomes an ex-info carrying it."
@@ -364,7 +358,7 @@
                                (-> st
                                    (assoc :next-id n)
                                    (update :pending #(-> (pending/expire % now pending-ttl-ms)
-                                                         (pending/bounded (dec max-pending))))
+                                                         (pending/with-room owner max-pending)))
                                    (assoc-in [:pending (str "p" n)] (pending/entry owner now))))))]
      (str "p" (:next-id st)))))
 

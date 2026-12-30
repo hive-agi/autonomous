@@ -278,6 +278,18 @@ class AnswerTest(unittest.TestCase):
         self.assertEqual((reply["id"], reply["ws/type"]), (7, "response"))
         self.assertRegex(reply["answer"]["error"]["message"], r"has 43500\d\d bytes")
 
+    def test_an_answer_nested_deeper_than_a_frame_may_be_is_refused(self):
+        def nested(depth):
+            return json.loads("[" * depth + "]" * depth)
+
+        def answer_to(value):
+            return json.loads(autonomous._response_frame(7, {"ok": value}))["answer"]
+        self.assertEqual(answer_to(nested(126)), {"ok": nested(126)})  # the frame and the answer are two more
+        for value in (nested(127), nested(900), {"a": [{"b": nested(124)}]}):
+            error = answer_to(value).get("error", {})
+            self.assertEqual(error.get("type"), "tool-threw")
+            self.assertIn("more than 128 deep", error["message"])
+
     def test_a_runtime_id_the_bridge_would_not_take_is_refused_here(self):
         with self.assertRaisesRegex(ValueError, "runtime_id"):
             asyncio.run(Autonomous("x").connect("ws://x.example", "t", runtime_id="a:1"))
@@ -314,33 +326,91 @@ class AnswerTest(unittest.TestCase):
                         self.assertEqual(asyncio.run(ask(tool)), expected)
                         self.assertEqual(call(app, tool), expected)
 
+    def test_an_error_that_cannot_be_read_is_answered_too(self):
+        def trapped(name):
+            def trap(_self):
+                raise RuntimeError("trap")
+            return type("Trapped", (Refusal,), {name: property(trap, lambda _self, _value: None)})("a/b", "m", 1)
+
+        class Unusual(BaseException):
+            pass
+
+        class Leaving(Exception):
+            def __str__(self):
+                raise SystemExit(3)
+        rows = [(trapped("type"), {"type": "tool-threw", "message": "m", "data": 1}),
+                (trapped("message"), {"type": "a/b", "message": "refused", "data": 1}),
+                (trapped("data"), {"type": "a/b", "message": "m"}),
+                (Unusual("odd"), {"type": "tool-threw", "message": "odd"}),
+                (Leaving(), {"type": "tool-threw", "message": "Leaving"})]
+        for e, error in rows:
+            for seconds in (0, 0.03):  # answered at once, and after the call went pending
+                app = Autonomous("x", pending_after_ms=5)
+
+                @app.tool
+                async def t():
+                    "d"
+                    await asyncio.sleep(seconds)
+                    raise e
+
+                async def ask():
+                    answer = await app.answer_async({"op": "call", "tool": "t", **AGENT})
+                    for _ in range(100):
+                        if "pending" not in answer:
+                            break
+                        await asyncio.sleep(0.01)
+                        answer = await app.answer_async({"op": "poll", "id": answer["pending"], **AGENT})
+                    return answer
+                with self.subTest(error=error, seconds=seconds):
+                    self.assertEqual(asyncio.run(ask()), {"error": error})
+
     def test_an_op_nested_too_deep_is_refused(self):
         deep: list = []
         for _ in range(100_000):
             deep = [deep]
         self.assertEqual(Autonomous("x").answer({"op": deep})["error"]["type"], "unknown-op")
 
-    def test_a_full_store_takes_from_the_caller_who_holds_the_most(self):
-        app = Autonomous("x", pending_after_ms=0)
+    def test_a_full_store_makes_room_by_the_table_all_runtimes_share(self):
+        table = Path(__file__).resolve().parents[3] / "test/golden/domain/pending-room.json"
+        for row in json.loads(table.read_text("utf-8"))["rows"]:
+            with self.subTest(row["says"]):
+                lost = {actor: list(range(*span)) for actor, span in row["lost"].items()}
+                self.assertEqual(asyncio.run(self.lost_of(row["calls"])), lost)
+
+    async def lost_of(self, groups):
+        """Which results are gone after the calls of `groups`, by actor."""
+        app, over = Autonomous("x", pending_after_ms=0), []
 
         @app.tool(read_only=True)
-        async def slow():
+        async def ends():
             "d"
-            await asyncio.sleep(0.02)
-            return "done"
+            await over[-1].wait()
 
-        async def scenario():
-            async def ask(actor, **request):
-                return await app.answer_async({**request, "actor": actor})
-            hers = (await ask("ada", op="call", tool="slow"))["pending"]
-            theirs = [(await ask("eve", op="call", tool="slow"))["pending"] for _ in range(autonomous.MAX_PENDING + 5)]
-            await asyncio.sleep(0.1)
-            self.assertEqual(await ask("ada", op="poll", id=hers), {"ok": "done"})
-            self.assertEqual(await ask("eve", op="poll", id=theirs[-1]), {"ok": "done"})
-            gone = await ask("eve", op="poll", id=theirs[0])
-            self.assertEqual(gone["error"]["type"], "unknown-pending")
-            self.assertIn("dropped for newer ones of the same caller", gone["error"]["message"])
-        asyncio.run(scenario())
+        @app.tool(read_only=True)
+        async def runs():
+            "d"
+            await asyncio.Event().wait()
+
+        async def ask(actor, **request):
+            return await app.answer_async({**request, "actor": actor})
+        ids: dict = {}
+        for group in groups:
+            over.append(asyncio.Event())
+            by = group["by"]
+            for actor in [f"{by}-{i}" for i in range(group["callers"])] if "callers" in group else [by]:
+                for _ in range(group["n"]):
+                    answer = await ask(actor, op="call", tool="ends" if "end" in group else "runs")
+                    ids.setdefault(actor, []).append(answer["pending"])
+            over[-1].set()
+            await asyncio.sleep(0.01)
+        gone: dict = {}
+        for actor, theirs in ids.items():
+            for i, id in enumerate(theirs):
+                answer = await ask(actor, op="poll", id=id)
+                if "error" in answer:
+                    self.assertIn("dropped to make room", answer["error"]["message"])
+                    gone.setdefault(actor, []).append(i)
+        return gone
 
     def test_scopes_that_are_not_a_list_of_names_are_never_a_grant(self):
         app = create_kit()
@@ -396,6 +466,123 @@ class AnswerTest(unittest.TestCase):
         entries = app.answer({"op": "journal", **AGENT})["ok"]["entries"]
         self.assertEqual([(e["seq"], e["kind"], e["actor"]) for e in entries],
                          [(1, "shop/checkout", "human"), (2, "autonomous/call", "ada")])
+
+
+class FakeSocket:
+    """A socket whose bridge says `frames`, then closes it, or never does.
+    Like a real one it lets the loop run while it dials and while it reads."""
+
+    def __init__(self, frames, closes=True):
+        self.frames, self.closes, self.sent, self.left = list(frames), closes, [], False
+
+    def __await__(self):
+        yield from asyncio.sleep(0).__await__()
+        return self
+
+    async def close(self):
+        self.left = True
+        if not self.closes:
+            await asyncio.sleep(self.close_timeout)
+
+    async def send(self, text):
+        self.sent.append(json.loads(text))
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        await asyncio.sleep(0)
+        if self.frames:
+            return json.dumps(self.frames.pop(0))
+        if self.closes:
+            raise StopAsyncIteration
+        await asyncio.Event().wait()
+
+
+def refused(type, message="no"):
+    return {"ws/type": "refused", "error": {"type": type, "message": message}}
+
+
+class ConnectTest(unittest.TestCase):
+    def dial(self, *sockets):
+        """Let `connect` be given `sockets`, one for each dial, and wait little between them."""
+        dialed = []
+
+        def connect(_url, close_timeout=10, **_options):
+            dialed.append(sockets[len(dialed)])
+            dialed[-1].close_timeout = close_timeout
+            return dialed[-1]
+        for name, fake in (("_websockets", lambda: (connect, (OSError,))), ("_backoff", lambda _attempt: 0.001)):
+            self.addCleanup(setattr, autonomous, name, getattr(autonomous, name))
+            setattr(autonomous, name, fake)
+        return dialed
+
+    def test_a_connection_cancelled_from_a_status_is_over(self):
+        welcome = {"ws/type": "welcome", "target": "shop"}
+        rows = [("connecting", []), ("open", [welcome]), ("reconnecting", []),
+                ("refused", [refused("auth/unauthorized")])]
+        for status, frames in rows:
+            with self.subTest(status=status):
+                dialed, seen = self.dial(FakeSocket(frames), FakeSocket([])), []
+
+                async def scenario():
+                    def on_status(s, _info):
+                        seen.append(s)
+                        if s == status:
+                            task.cancel()
+                    task = asyncio.ensure_future(Autonomous("x").connect("ws://b/", "t", on_status=on_status))
+                    await asyncio.wait({task}, timeout=1)
+                    self.assertTrue(task.done())
+                    await asyncio.sleep(0.02)
+                asyncio.run(scenario())
+                self.assertEqual((seen[-1], seen.count(status)), (status, 1))
+                self.assertEqual(len(dialed), 1, "it does not dial again")
+                self.assertTrue(status == "connecting" or dialed[0].left, "no socket is left open")
+
+
+    def statuses(self, *sockets, until=2):
+        """What `connect` reports until it dialed `until` times or returned, and how long that took."""
+        dialed, seen = self.dial(*sockets), []
+
+        async def scenario():
+            enough = asyncio.Event()
+
+            def on_status(status, info):
+                if enough.is_set():
+                    return
+                seen.append((status, info.get("reason") or info.get("message")))
+                if len([s for s, _ in seen if s == "connecting"]) == until:
+                    enough.set()
+            task = asyncio.ensure_future(Autonomous("x").connect("ws://b/", "t", on_status=on_status))
+            waiting = asyncio.ensure_future(enough.wait())
+            await asyncio.wait({task, waiting}, timeout=5, return_when=asyncio.FIRST_COMPLETED)
+            task.cancel(), waiting.cancel()
+            await asyncio.wait({task, waiting})
+        started = time.monotonic()
+        asyncio.run(scenario())
+        self.assertTrue(all(s.left for s in dialed[:1]))
+        return seen, time.monotonic() - started
+
+    def test_a_refusal_is_enough_to_dial_again_whether_a_close_follows_or_not(self):
+        for closes in (True, False):
+            with self.subTest(closes=closes):
+                seen, seconds = self.statuses(FakeSocket([refused("ws/bad-frame", "not a frame")], closes),
+                                              FakeSocket([]))
+                self.assertEqual(seen, [("connecting", None), ("reconnecting", "not a frame"), ("connecting", None)])
+                self.assertLess(seconds, 2)
+
+    def test_a_refusal_dialing_again_would_only_repeat_ends_the_connection(self):
+        for type_ in sorted(autonomous._FATAL):
+            with self.subTest(type=type_):
+                seen, seconds = self.statuses(FakeSocket([refused(type_)], closes=False))
+                self.assertEqual(seen, [("connecting", None), ("refused", "no")])
+                self.assertLess(seconds, 2)
+
+    def test_a_refusal_that_says_nothing_is_no_reason_to_stop(self):
+        for error in (None, "no", {"type": ["ws/replaced"]}):
+            with self.subTest(error=error):
+                seen, _ = self.statuses(FakeSocket([{"ws/type": "refused", "error": error}]), FakeSocket([]))
+                self.assertEqual([s for s, _ in seen], ["connecting", "reconnecting", "connecting"])
 
 
 JSON = {"content-type": "application/json"}

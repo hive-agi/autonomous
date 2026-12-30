@@ -16,7 +16,8 @@ ClojureScript, `java.net.http` on the JVM and bb). The connection redials
 with exponential backoff and jitter (500 ms doubling to 30 s), keeping
 the same runtime id, so agents attached to the runtime stay attached. A
 refusal that a retry cannot fix (bad token, unknown target) stops it.
-`(aws/disconnect! handle)` stops it on purpose.
+`(aws/disconnect! handle)` stops it on purpose, also from `:on-status`:
+nothing is dialed and nothing reported after `:stopped`.
 
 Code that runs again on every hot reload calls `aws/keep-connected!` with the
 same options instead. The process then holds one connection: the same options
@@ -72,7 +73,9 @@ runtime -> bridge  {:ws/type :response :id 7 :answer "<EDN Answer>"}
 ```
 
 The runtime answers a `:request` by handing the text to
-`autonomous.runtime.rpc/rpc-str` and to nothing else.
+`autonomous.runtime.rpc/rpc-str` and to nothing else. A frame holds at most
+4 MiB of UTF-8. `autonomous.ws` sends a `:tool-threw` refusal in place of a
+longer answer, so it costs its own caller and not the connection.
 
 ## Security
 

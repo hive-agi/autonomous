@@ -62,10 +62,16 @@
            [{"$distinct" "n"} [{"n" 1} {"n" 1}] false]
            [{"$distinct" "n"} [{"n" 1} {}] false]
            [{"$distinct" "n"} [] true]
+           [{"$distinct" "n"} ["kit_echo" "kit_add"] false]
+           [{"$distinct" "n"} [["n"] nil 1] false]
            [{"$nowhere" "x"} {"a" ["b" {"c" nil}] "n" 1} true]
            [{"$nowhere" "x"} {"a" [{"c" "axb"}]} false]
            [{"$nowhere" "x"} {"a" [{"ax" 1}]} false]
            [{"$nowhere" "\n"} "a\nb" false]
+           [{"$without" {"$type" "array"}} {"a" {"b" "c"}} true]
+           [{"$without" {"$type" "array"}} {"a" {"b" []}} false]
+           [{"$without" {"$type" "array"}} [] false]
+           [{"$without" {"n" 1}} [{"m" {"n" 1 "o" 2}}] false]
            [{"$near" [100 5]} 105 true]
            [{"$near" [100 5]} 95.0 true]
            [{"$near" [100 5]} 106 false]
@@ -84,6 +90,16 @@
            [{"$get" "id"} "p1" true]
            [{"$get" "id"} "p2" false]]]
     (is (= holds? (matches? p v)) (pr-str p v))))
+
+(deftest a-case-this-runner-cannot-judge-is-told-from-a-runtime-that-fails
+  (is (= [] (pattern/unknown (conformance/load-json "conformance.json"))))
+  (is (= [{"$tpye" "string"} {"$type" "strnig"}]
+         (pattern/unknown {"cases" [{"expect" {"ok" {"$tpye" "string"}}}
+                                    {"expect" {"$all" [{"$type" "strnig"} {"$type" "string"}]}}]})))
+  (let [err (java.io.StringWriter.)]
+    (with-redefs [conformance/load-json (constantly {"levels" [] "cases" [{"expect" {"$tpye" "string"}}]})]
+      (is (= 2 (binding [*err* err] (cli/run ["--url" "http://127.0.0.1:1/autonomous"])))))
+    (is (str/includes? (str err) "$tpye"))))
 
 (deftest a-mismatch-says-where
   (is (= {:path ["ok" "n" 1] :expected 2 :actual 3}
@@ -270,6 +286,22 @@
    (holding-up "read" "lease/resources-are-still-read")
    (holding-up "poll" "lease/polls-are-still-answered")
    (holding-up "journal" "lease/the-journal-is-still-read")
+   ["answers a stack trace as an array of lines"
+    (fn [send r] (let [a (send r)]
+                   (cond-> a (= "tool-threw" (get-in a ["error" "type"]))
+                           (assoc-in ["error" "data"] {"stack" ["at fail (kit.js:1)" "at call (app.js:9)"]}))))
+    "core/a-failing-tool-is-a-refusal"]
+   ["reads a null actor as the text null"
+    (fn [send r] (send (cond-> r (and (contains? r "actor") (nil? (get r "actor"))) (assoc "actor" "null"))))
+    "core/a-null-actor-is-nobody"]
+   ["takes every caller without a name for one actor"
+    (fn [send r] (send (cond-> r (nil? (get r "actor")) (assoc "actor" "None"))))
+    "async/without-an-actor-the-session-owns"]
+   ["goes away over an answer nested too deep"
+    (fn [send r] (if (= 200 (get-in r ["args" "depth"]))
+                   {"error" {"type" "channel/runtime-left" "message" "socket closed"}}
+                   (send r)))
+    "core/a-deep-answer-costs-only-its-own-call"]
    ["journals the time in seconds"
     (fn [send r] (let [a (send r)]
                    (cond-> a (get-in a ["ok" "entries"])
@@ -369,7 +401,7 @@
   (testing "one that serves its own host alone has no token to check"
     (let [row (judged (endpoint/handler {:loopback? true}) {})]
       (is (= :passed (:status row)) (str/join "\n" (report/lines [row])))
-      (is (= #{"http/token-required" "http/token-checked"} (left-out row))))))
+      (is (= #{"http/token-required" "http/token-checked" "http/bearer-in-any-case"} (left-out row))))))
 
 (deftest a-careless-endpoint-is-not
   (let [endpoint (endpoint/handler {:token "s3cret"})
@@ -384,6 +416,10 @@
              ["http/one-request" #(endpoint (update % :body (fn [b] (first (str/split (str b) #" (?=\{)")))))]
              ["http/token-required" #(endpoint (update % :headers (partial merge good)))]
              ["http/token-checked" #(endpoint (update % :headers merge (select-keys good ["authorization"])))]
+             ["http/bearer-in-any-case" #(endpoint (cond-> % (not (str/starts-with? (get-in % [:headers "authorization"] "") "Bearer "))
+                                                           (update :headers dissoc "authorization")))]
+             ["http/token-required" #(update (endpoint %) :body (fn [b] (str/replace (str b) "unauthorized" "no")))]
+             ["http/no-browser" #(update (endpoint %) :body (fn [b] (str/replace (str b) "forbidden" "no")))]
              ["http/not-json" #(let [r (endpoint %)] (cond-> r (= 400 (:status r)) (assoc :status 200)))]
              ["http/refusals-are-200" #(let [r (endpoint %)] (cond-> r (= 200 (:status r)) (assoc :status 404)))]
              ["http/not-json" #(let [r (endpoint %)] (cond-> r (= 400 (:status r)) (assoc :body "<html>")))]]]
