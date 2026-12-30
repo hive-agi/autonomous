@@ -3,6 +3,7 @@
    state, refusal reasons and assurance; this namespace only projects and
    checks the declared behavior. Load it to install its Source and Codec."
   (:require [autonomous.domain.answer :as answer]
+            [autonomous.domain.journal :as journal]
             [autonomous.domain.naming :as naming]
             [autonomous.spi :as spi]
             [autonomous.surface :as surface]
@@ -115,9 +116,23 @@
   (let [data (or (:answer entry) (get-in entry [:error :data]))]
     (when (map? data) data)))
 
+(defn- complete-entry?
+  "Does journal `entry` hold everything a replay compares: a tool among
+   `operations`, its args, an answer or a refusal, the states before and
+   after, and nothing cut or masked anywhere in it?"
+  [operations entry]
+  (let [states (recorded-states entry)]
+    (and (contains? operations (:tool entry))
+         (contains? entry :args)
+         (some? (:before states))
+         (some? (:after states))
+         (not-any? entry [:args/truncated? :answer/truncated? :error/truncated?])
+         (not (journal/marked? entry)))))
+
 (defn replay
-  "Replay complete journal entries against the provider's model. A gap,
-   redaction, truncation or missing state is :incomplete, never a pass."
+  "Replay journal entries against the provider's model. A gap, a missing
+   state, or a value redacted or cut anywhere in an entry is :incomplete,
+   never a pass; the model is not asked about such an entry."
   [provider {:keys [entries epoch] :as journal}]
   (let [operations (into {} (map (fn [id] [(naming/tool-name id) id]))
                          (keys (:operations (-description provider))))
@@ -129,21 +144,12 @@
                  (and (seq entries)
                       (not= (mapv :seq entries) (vec (range first-seq (inc last-seq))))))
         missing? (or gap? (empty? calls)
-                     (some (fn [entry]
-                             (or (not (contains? operations (:tool entry)))
-                                 (not (contains? entry :args))
-                                 (not (or (contains? entry :answer)
-                                          (contains? entry :error)))
-                                 (:args/truncated? entry) (:answer/truncated? entry)
-                                 (:error/truncated? entry)
-                                 (not (contains? (recorded-states entry) :before))
-                                 (not (contains? (recorded-states entry) :after))))
-                           calls))
+                     (not-every? #(complete-entry? operations %) calls))
         differences
         (into []
               (keep
                (fn [{:keys [seq tool args answer error outcome] :as entry}]
-                 (when-let [operation (get operations tool)]
+                 (when-let [operation (when (complete-entry? operations entry) (get operations tool))]
                    (let [data (recorded-states entry)
                          before (:before data)
                          after (:after data)
