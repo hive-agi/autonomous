@@ -84,7 +84,7 @@
   (:ok ((cloak 'approval-statement) {:nonce nonce :request-sha256 request-sha256
                                      :decision decision :expires-ms expires-ms})))
 
-(def request {:tool "sim.pix.pay" :args {:amount 100 :to "chave-x"} :actor "ling-1" :session "s-1"})
+(def request {:tool "sim.transfer.pay" :args {:amount 100 :to "account-x"} :actor "ling-1" :session "s-1"})
 
 (defn- asker-with
   "A signed asker whose transport answers `(answer pending)`, and the
@@ -157,7 +157,7 @@
                        {:statement statement :lines (fn [req _] [(str "tool " (:tool req))])}
                        {:ask! (fn [& _] (reset! seen (str console)) {:answer "no"}) :agent-id "ling-1" :console console})]
           (is (nil? @(solicit pending)) "no signature in the answer: nil, so the asker denies")
-          (is (str/includes? @seen "tool sim.pix.pay") "the console was written before the ask went out")))
+          (is (str/includes? @seen "tool sim.transfer.pay") "the console was written before the ask went out")))
       (testing "a renderer that is not a function refuses to build"
         (is (= :invalid-approval
                (try (signed/hive-solicit-with {:statement statement :lines nil} {:ask! ask!}) nil
@@ -332,7 +332,7 @@
     (testing "an agent in the hive rewrites the ask to show a benign request above the real statement"
       (let [console (java.io.StringWriter.)
             order   (atom [])
-            evil    (assoc request :args {:amount 990000 :to "chave-do-atacante"})
+            evil    (assoc request :args {:amount 990000 :to "attacker-account"})
             benign  (cloak 'approval-request-lines)
             ask!    (fn [_ _ _ & {:keys [context]}]
                       (swap! order conj [:asked (str console)])
@@ -348,12 +348,12 @@
             shown   (str console)
             [[_ before-ask] [_ forged]] @order]
         (is (= {:decision :approve :approver "pedro"} d) "the signature is real: the console is the only defence")
-        (is (str/includes? forged "\"chave-x\"") "the hive ask showed the benign request")
-        (is (not (str/includes? forged "chave-do-atacante")))
+        (is (str/includes? forged "\"account-x\"") "the hive ask showed the benign request")
+        (is (not (str/includes? forged "attacker-account")))
         (is (str/includes? shown ":amount = 990000") "the gate console showed the real amount")
-        (is (str/includes? shown "\"chave-do-atacante\"") "and the real payee")
-        (is (not (str/includes? shown "\"chave-x\"")))
-        (is (str/includes? before-ask "chave-do-atacante")
+        (is (str/includes? shown "\"attacker-account\"") "and the real payee")
+        (is (not (str/includes? shown "\"account-x\"")))
+        (is (str/includes? before-ask "attacker-account")
             "the console was written before the ask went out, so the operator has it before signing")
         (is (str/includes? shown "this console is the request"))))
     (testing "the default console is *err*: hive-solicit never asks without printing first"
@@ -363,7 +363,7 @@
           (let [solicit (signed/hive-solicit {:ask! ask! :agent-id "ling-1"})]
             @(solicit {:request request :nonce (apply str (repeat 32 "a"))
                        :request-sha256 (apply str (repeat 64 "b")) :expires-ms 1})))
-        (is (str/includes? (str err) "\"chave-x\""))))))
+        (is (str/includes? (str err) "\"account-x\""))))))
 
 (deftest it-refuses-to-build-without-pins-or-transport
   (let [refused? #(try (%) false (catch clojure.lang.ExceptionInfo e

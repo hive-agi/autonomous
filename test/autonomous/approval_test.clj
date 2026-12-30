@@ -134,7 +134,7 @@
   (is (not (approval/showable? {:args (zipmap (range (inc approval/max-shown-args)) (repeat 1))}))))
 
 (deftest safe-text-escapes-everything-outside-printable-ascii
-  (is (= "Pix R$ 10,00 \\u2014 a\\u00e7\\u00e3o \\u{1f600}" (approval/safe-text "Pix R$ 10,00 — ação 😀")))
+  (is (= "Fee 10,00 \\u2014 fa\\u00e7ade \\u00e3 \\u{1f600}" (approval/safe-text "Fee 10,00 — façade ã 😀")))
   (is (= "a\\u0022b\\u005cc" (approval/safe-text "a\"b\\c"))))
 
 (defn- never-ready

@@ -23,18 +23,18 @@
     (cond
       (= uri "/__sim/state")
       {:status 200 :headers {"Content-Type" "application/json"}
-       :body (json/write-str {:charges [{:txid "tx1" :status "ATIVA"}] :boletos nil :webhook_url "http://x"})}
+       :body (json/write-str {:charges [{:transferId "tx1" :status "OPEN"}] :slips nil :webhook_url "http://x"})}
 
-      (= uri "/__sim/pix/missing/pay")
-      {:status 409 :headers {"Content-Type" "application/json"} :body "{\"error\":\"cobranca nao encontrada\"}"}
+      (= uri "/__sim/transfers/missing/pay")
+      {:status 409 :headers {"Content-Type" "application/json"} :body "{\"error\":\"no such charge\"}"}
 
-      (str/starts-with? uri "/__sim/pix/")
+      (str/starts-with? uri "/__sim/transfers/")
       {:status 200 :headers {"Content-Type" "application/json"}
-       :body (json/write-str {:txid (second (re-find #"/__sim/pix/(.*)/pay" uri)) :status "CONCLUIDA" :delivered true})}
+       :body (json/write-str {:transferId (second (re-find #"/__sim/transfers/(.*)/pay" uri)) :status "SETTLED" :delivered true})}
 
-      (str/starts-with? uri "/__sim/boleto/")
+      (str/starts-with? uri "/__sim/slips/")
       {:status 200 :headers {"Content-Type" "application/json"}
-       :body (json/write-str {:nossoNumero 42 :situacao "Liquidado" :delivered true})}
+       :body (json/write-str {:slipNumber 42 :state "settled" :delivered true})}
 
       :else {:status 404 :body "no"})))
 
@@ -62,59 +62,59 @@
 (defn- tool-names [] (set (map :name (:tools (:ok (a/rpc {:op :manifest :actor "x" :scopes [:admin]}))))))
 
 (deftest the-surface-is-exactly-the-three-tools
-  (is (= #{"sim_pix_pay" "sim_boleto_pay" "sim_state"} (tool-names)))
+  (is (= #{"sim_transfer_pay" "sim_slip_pay" "sim_state"} (tool-names)))
   (testing "no tool reaches reset, balance or waf"
     (is (not-any? #(re-find #"(?i)reset|balance|waf" %) (tool-names)))
     (is (not-any? #(some control/forbidden-segments (:path %)) (vals control/operations)))
     (is (not-any? #(re-find #"(?i)reset" (:description %)) (vals control/operations)))))
 
-(deftest pix-pay-posts-to-the-txid-with-the-optional-body
-  (is (= {:ok {:txid "tx-1_A" :status "CONCLUIDA" :delivered true}}
-         (call "sim_pix_pay" {:txid "tx-1_A" :valor "1.27" :payerName "ANA" :payerCpf "12345678909"})))
+(deftest transfer-pay-posts-to-the-transfer-with-the-optional-body
+  (is (= {:ok {:transferId "tx-1_A" :status "SETTLED" :delivered true}}
+         (call "sim_transfer_pay" {:transferId "tx-1_A" :amount "1.27" :payerName "ANA" :payerTaxId "12345678909"})))
   (let [r (first @seen)]
     (is (= :post (:method r)))
-    (is (= "/__sim/pix/tx-1_A/pay" (:uri r)))
-    (is (= {:valor "1.27" :payerName "ANA" :payerCpf "12345678909"} (json/read-str (:body r) :key-fn keyword)))
+    (is (= "/__sim/transfers/tx-1_A/pay" (:uri r)))
+    (is (= {:amount "1.27" :payerName "ANA" :payerTaxId "12345678909"} (json/read-str (:body r) :key-fn keyword)))
     (is (= "application/json" (:content-type r)))))
 
-(deftest pix-pay-without-a-body-pays-in-full
-  (is (:ok (call "sim_pix_pay" {:txid "tx1"})))
+(deftest transfer-pay-without-a-body-pays-in-full
+  (is (:ok (call "sim_transfer_pay" {:transferId "tx1"})))
   (is (str/blank? (:body (first @seen)))))
 
-(deftest boleto-pay-and-state
-  (is (= {:ok {:nossoNumero 42 :situacao "Liquidado" :delivered true}}
-         (call "sim_boleto_pay" {:nossoNumero "42" :valorPago 10.5})))
-  (is (= "/__sim/boleto/42/pay" (:uri (first @seen))))
-  (is (= {:valorPago 10.5} (json/read-str (:body (first @seen)) :key-fn keyword)))
-  (is (= "tx1" (get-in (call {:actor "r" :scopes [:read]} "sim_state" {}) [:ok :charges 0 :txid])))
+(deftest slip-pay-and-state
+  (is (= {:ok {:slipNumber 42 :state "settled" :delivered true}}
+         (call "sim_slip_pay" {:slipNumber "42" :paidAmount 10.5})))
+  (is (= "/__sim/slips/42/pay" (:uri (first @seen))))
+  (is (= {:paidAmount 10.5} (json/read-str (:body (first @seen)) :key-fn keyword)))
+  (is (= "tx1" (get-in (call {:actor "r" :scopes [:read]} "sim_state" {}) [:ok :charges 0 :transferId])))
   (is (= :get (:method (last @seen)))))
 
 (deftest identifiers-must-be-path-safe
   (doseq [bad ["a/b" ".." "../reset" "%2e%2e" "a%2Fb" "tx 1" "" "tx?x=1" "tx#f" "tx\u00e9"
                (apply str (repeat 65 "a"))]]
-    (is (= :invalid-args (get-in (call "sim_pix_pay" {:txid bad}) [:error :type])) (pr-str bad)))
+    (is (= :invalid-args (get-in (call "sim_transfer_pay" {:transferId bad}) [:error :type])) (pr-str bad)))
   (doseq [bad ["4/2" "../1" "1a" "" "%31"]]
-    (is (= :invalid-args (get-in (call "sim_boleto_pay" {:nossoNumero bad}) [:error :type])) (pr-str bad)))
+    (is (= :invalid-args (get-in (call "sim_slip_pay" {:slipNumber bad}) [:error :type])) (pr-str bad)))
   (testing "a trailing newline is refused everywhere ($ would match before it)"
-    (is (= :invalid-args (get-in (call "sim_pix_pay" {:txid "tx1\n"}) [:error :type])))
-    (is (= :invalid-args (get-in (call "sim_boleto_pay" {:nossoNumero "42\n"}) [:error :type])))
-    (is (= :invalid-args (get-in (call "sim_pix_pay" {:txid "tx1" :valor "1.27\n"}) [:error :type])))
-    (is (= :invalid-args (get-in (call "sim_pix_pay" {:txid "tx1" :payerCpf "12345678909\n"}) [:error :type]))))
+    (is (= :invalid-args (get-in (call "sim_transfer_pay" {:transferId "tx1\n"}) [:error :type])))
+    (is (= :invalid-args (get-in (call "sim_slip_pay" {:slipNumber "42\n"}) [:error :type])))
+    (is (= :invalid-args (get-in (call "sim_transfer_pay" {:transferId "tx1" :amount "1.27\n"}) [:error :type])))
+    (is (= :invalid-args (get-in (call "sim_transfer_pay" {:transferId "tx1" :payerTaxId "12345678909\n"}) [:error :type]))))
   (is (empty? @seen) "nothing reached the simulator"))
 
 (deftest a-path-segment-is-checked-and-encoded-even-past-the-schema
-  (is (= "/__sim/pix/tx-1/pay" (control/request-path (:sim.pix/pay control/operations) {:txid "tx-1"})))
+  (is (= "/__sim/transfers/tx-1/pay" (control/request-path (:sim.transfer/pay control/operations) {:transferId "tx-1"})))
   (is (thrown? clojure.lang.ExceptionInfo
-               (control/request-path (:sim.pix/pay control/operations) {:txid "../reset"}))))
+               (control/request-path (:sim.transfer/pay control/operations) {:transferId "../reset"}))))
 
 (deftest the-simulator-refusing-is-a-refusal
-  (let [r (call "sim_pix_pay" {:txid "missing"})]
+  (let [r (call "sim_transfer_pay" {:transferId "missing"})]
     (is (= :sim/refused (get-in r [:error :type])))
     (is (= 409 (get-in r [:error :data :status])))
-    (is (str/includes? (get-in r [:error :message]) "cobranca nao encontrada"))))
+    (is (str/includes? (get-in r [:error :message]) "no such charge"))))
 
 (deftest pay-needs-its-scope
-  (is (= :forbidden (get-in (call {:actor "p" :scopes [:read :write]} "sim_pix_pay" {:txid "tx1"}) [:error :type])))
+  (is (= :forbidden (get-in (call {:actor "p" :scopes [:read :write]} "sim_transfer_pay" {:transferId "tx1"}) [:error :type])))
   (is (empty? @seen)))
 
 (deftest a-down-port-forward-is-unreachable
@@ -123,7 +123,7 @@
   (is (= :sim/unreachable (get-in (call "sim_state" {}) [:error :type]))))
 
 (deftest only-a-loopback-base-url-is-accepted
-  (doseq [bad ["https://staging.example.com" "http://10.0.0.5:8099" "http://staging-sicoob-sim:8099"
+  (doseq [bad ["https://staging.example.com" "http://10.0.0.5:8099" "http://silver-sim:8099"
                "http://user:pw@127.0.0.1:1" "http://127.0.0.1:1/?x=1" "http://127.0.0.1:1/__sim"
                "ftp://127.0.0.1:1" nil "" "127.0.0.1:18099"
                "http://[::1].evil.com" "http://[::1]evil.com:80" "http://127.0.0.1:8099.evil.com"
@@ -152,19 +152,19 @@
       (finally @(hk/server-stop! srv {:timeout 1000})))))
 
 (deftest the-persona-guard-allows-only-the-sim-provider
-  (a/reg-tool :payment/createPixCharge
-              {:description "Create a Pix charge" :input [:map [:provider :string] [:amount :string]]
+  (a/reg-tool :payment/createTransfer
+              {:description "Create a transfer" :input [:map [:provider :string] [:amount :string]]
                :handler (fn [args _] {:created (:provider args)})})
-  (let [asker (approval/queue-asker [{:decision :deny :approver "pedro"}])]
-    (a/decorate! (persona/money-guard asker {:tools #{"payment_createPixCharge"}}))
+  (let [asker (approval/queue-asker [{:decision :deny :approver "bob"}])]
+    (a/decorate! (persona/money-guard asker {:tools #{"payment_createTransfer"}}))
     (let [g {:actor "persona-1" :scopes [:read :write :payment/money]}]
-      (is (= {:ok {:created "sicoob-sim"}} (call g "payment_createPixCharge" {:provider "sicoob-sim" :amount "1.27"})))
+      (is (= {:ok {:created "silver-sim"}} (call g "payment_createTransfer" {:provider "silver-sim" :amount "1.27"})))
       (is (empty? @(:requests asker)))
-      (let [r (call g "payment_createPixCharge" {:provider "756" :amount "1.27"})]
+      (let [r (call g "payment_createTransfer" {:provider "301" :amount "1.27"})]
         (is (:pending r) "the real bank waits for a human")
-        (is (= ["756"] (map (comp :provider :args) @(:requests asker)))))
-      (is (= :forbidden (get-in (call {:actor "p" :scopes [:write]} "payment_createPixCharge"
-                                      {:provider "sicoob-sim" :amount "1"}) [:error :type]))))
+        (is (= ["301"] (map (comp :provider :args) @(:requests asker)))))
+      (is (= :forbidden (get-in (call {:actor "p" :scopes [:write]} "payment_createTransfer"
+                                      {:provider "silver-sim" :amount "1"}) [:error :type]))))
     (is (:ok (call "sim_state" {})) "the sim tools themselves are not money tools")))
 
 (deftest the-persona-guard-refuses-to-guard-a-tool-that-is-not-there
@@ -173,12 +173,12 @@
       (let [e (try (a/decorate! (persona/money-guard asker)) nil
                    (catch clojure.lang.ExceptionInfo e e))]
         (is (some? e) "decorate! throws")
-        (is (= ["payment_createBoleto" "payment_createPixCharge"]
+        (is (= ["payment_createSlip" "payment_createTransfer"]
                (:missing (ex-data (or (ex-cause e) e)))))))
     (testing "one name of several missing is enough to refuse"
-      (a/reg-tool :payment/createPixCharge {:description "Create a Pix charge" :input [:map [:provider :string]]
+      (a/reg-tool :payment/createTransfer {:description "Create a transfer" :input [:map [:provider :string]]
                                             :handler (fn [args _] args)})
       (is (thrown? clojure.lang.ExceptionInfo (a/decorate! (persona/money-guard asker))))
-      (is (= {:ok {:provider "756"}}
-             (call {:actor "p" :scopes [:write]} "payment_createPixCharge" {:provider "756"}))
+      (is (= {:ok {:provider "301"}}
+             (call {:actor "p" :scopes [:write]} "payment_createTransfer" {:provider "301"}))
           "the refused decoration left the surface as it was; the caller sees it is unguarded"))))

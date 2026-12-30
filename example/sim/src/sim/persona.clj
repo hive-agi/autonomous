@@ -9,27 +9,27 @@
      ;; after the payment tools are registered
      (autonomous.core/decorate! (sim.persona/money-guard asker))
 
-   `providers` must list exactly what the payment service registers (its
-   knownProviders, by code and name). A provider missing here can only
+   `providers` must list exactly what the payment service registers (by
+   code and name). A provider missing here can only
    fail closed: the allowlist resolves nothing for it, so a call naming
-   it goes to the human. Until the service registers sicoob-sim, a call
+   it goes to the human. Until the service registers silver-sim, a call
    naming it is allowed here and refused by the service."
   (:require [autonomous.decorator :as decorator]))
 
 (def providers
   "The providers the payment service registers, as it resolves them: by
    code first, then by name ignoring case."
-  [{:code "756"        :name "Sicoob"}
-   {:code "sicoob-sim" :name "SicoobSim"}])
+  [{:code "301"        :name "Silver"}
+   {:code "silver-sim" :name "SilverSim"}])
 
 (def persona-allowed
   "Provider codes a persona may name without a human. A card simulator
    (card-sim) is added here, and to `providers`, once the service has it."
-  ["sicoob-sim"])
+  ["silver-sim"])
 
 (def money-tools
   "MCP names of the payment tools that move money and carry a provider."
-  #{"payment_createPixCharge" "payment_createBoleto"})
+  #{"payment_createTransfer" "payment_createSlip"})
 
 (defn- guard-tool
   "Tool -> Tool: scope, then allowlist or approval."

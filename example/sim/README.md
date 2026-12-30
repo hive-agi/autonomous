@@ -2,12 +2,12 @@
 
 | file | role |
 |---|---|
-| `src/sim/control.clj` | `sim_pix_pay`, `sim_boleto_pay`, `sim_state` over the simulator's `/__sim/` control plane (never reset, balance or waf) |
-| `src/sim/persona.clj` | configuration: personas may name only `sicoob-sim`, the real bank waits for a human |
+| `src/sim/control.clj` | `sim_transfer_pay`, `sim_slip_pay`, `sim_state` over the simulator's `/__sim/` control plane (never reset, balance or waf) |
+| `src/sim/persona.clj` | configuration: personas may name only `silver-sim`, the real bank waits for a human |
 | `test/sim/control_test.clj` | against a stub simulator on 127.0.0.1 |
 
 ```sh
-kubectl -n funeraria-francana-staging port-forward svc/staging-sicoob-sim 18099:8099
+kubectl -n sandbox port-forward svc/silver-sim 18099:8099
 ```
 
 ```clojure

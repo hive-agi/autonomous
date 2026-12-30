@@ -1,9 +1,9 @@
 (ns sim.control
   "Agent tools over a payment simulator's control plane: the payer paid.
 
-     sim_pix_pay     POST /__sim/pix/{txid}/pay          {valor payerName payerCpf}?
-     sim_boleto_pay  POST /__sim/boleto/{nossoNumero}/pay {valorPago}?
-     sim_state       GET  /__sim/state
+     sim_transfer_pay  POST /__sim/transfers/{transferId}/pay {amount payerName payerTaxId}?
+     sim_slip_pay      POST /__sim/slips/{slipNumber}/pay      {paidAmount}?
+     sim_state         GET  /__sim/state
 
    The set is closed: the simulator's reset, balance and waf endpoints are
    never tools (reset wipes every open charge under a running swarm).
@@ -19,42 +19,42 @@
             [clojure.string :as str]))
 
 (def path-safe-id
-  "A txid: 1..64 of [A-Za-z0-9_-]. No '/', '.', '%' or anything to encode."
+  "A transferId: 1..64 of [A-Za-z0-9_-]. No '/', '.', '%' or anything to encode."
   [:re {:description "1..64 of [A-Za-z0-9_-]"} #"\A[A-Za-z0-9_-]{1,64}\z"])
 
-(def nosso-numero
-  "A nossoNumero: 1..20 digits."
+(def slip-number
+  "A slipNumber: 1..20 digits."
   [:re {:description "1..20 digits"} #"\A[0-9]{1,20}\z"])
 
-(def ^:private amount
-  [:re {:description "amount in reais, e.g. \"1.27\""} #"\A[0-9]{1,9}(\.[0-9]{1,2})?\z"])
+(def ^:private money-text
+  [:re {:description "amount as text, e.g. \"1.27\""} #"\A[0-9]{1,9}(\.[0-9]{1,2})?\z"])
 
 (def operations
   "The control-plane operations that are tools, by tool id. Nothing else
    the simulator serves is reachable from here."
-  {:sim.pix/pay
-   {:method :post :path ["__sim" "pix" :txid "pay"] :body-keys [:valor :payerName :payerCpf]
-    :description (str "The payer paid a Pix charge: the simulator settles the charge with this txid "
-                      "and delivers the bank's webhook to the payment service. Omit valor to pay in "
-                      "full; a different valor exercises the discrepancy path, a second call "
-                      "redelivery. A hybrid boleto's txid liquidates that boleto.")
+  {:sim.transfer/pay
+   {:method :post :path ["__sim" "transfers" :transferId "pay"] :body-keys [:amount :payerName :payerTaxId]
+    :description (str "The payer sent a transfer: the simulator settles the charge with this transferId "
+                      "and delivers the bank's webhook to the payment service. Omit amount to pay in "
+                      "full; a different amount exercises the discrepancy path, a second call "
+                      "redelivery.")
     :input [:map
-            [:txid path-safe-id]
-            [:valor {:optional true} amount]
+            [:transferId path-safe-id]
+            [:amount {:optional true} money-text]
             [:payerName {:optional true} [:string {:min 1 :max 140}]]
-            [:payerCpf {:optional true} [:re {:description "11 digits"} #"\A[0-9]{11}\z"]]]}
+            [:payerTaxId {:optional true} [:re {:description "11 digits"} #"\A[0-9]{11}\z"]]]}
 
-   :sim.boleto/pay
-   {:method :post :path ["__sim" "boleto" :nossoNumero "pay"] :body-keys [:valorPago]
-    :description (str "The payer paid a boleto: the simulator liquidates the boleto with this "
-                      "nossoNumero and delivers the boleto webhook. Omit valorPago to pay in full.")
+   :sim.slip/pay
+   {:method :post :path ["__sim" "slips" :slipNumber "pay"] :body-keys [:paidAmount]
+    :description (str "The payer paid a payment slip: the simulator settles the slip with this "
+                      "slipNumber and delivers the slip webhook. Omit paidAmount to pay in full.")
     :input [:map
-            [:nossoNumero nosso-numero]
-            [:valorPago {:optional true} [:and number? [:>= 0]]]]}
+            [:slipNumber slip-number]
+            [:paidAmount {:optional true} [:and number? [:>= 0]]]]}
 
    :sim/state
    {:method :get :path ["__sim" "state"] :body-keys [] :read-only? true
-    :description "What the simulated bank holds: its charges, its boletos and the webhook URL it delivers to."
+    :description "What the simulated bank holds: its charges, its slips and the webhook URL it delivers to."
     :input [:map]}})
 
 (def forbidden-segments
