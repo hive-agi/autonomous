@@ -151,7 +151,8 @@
 (def ^:private stderr-console
   "L1 host: the process's stderr as one PrintWriter built straight over
    System/err, so its checkError reports that PrintStream's error flag
-   (stderr closed, a broken pipe), which the root *err* never does."
+   (a broken pipe, a full disk), which the root *err* never does. A stderr
+   closed when the process starts usually sets no flag: its writes succeed."
   (delay (java.io.PrintWriter. System/err true)))
 
 (defn- default-console
@@ -186,7 +187,8 @@
    renders no line; when writing to `out` throws an IOException; and after
    printing when `out` reports a failed write (`dead-console?`), so the
    caller never asks without the console. A console that accepts the text
-   and discards it (/dev/null) cannot be told apart from a working one."
+   and discards it (/dev/null, or a stderr closed when the gate starts)
+   cannot be told apart from a working one."
   [out lines nonce request request-sha256]
   (let [rows (when (ifn? lines) (seq (lines request request-sha256)))
         dead (fn [] (ex-info "the gate console cannot be written, so the request is not asked"
