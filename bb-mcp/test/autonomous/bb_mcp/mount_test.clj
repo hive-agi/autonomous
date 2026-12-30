@@ -207,6 +207,67 @@
     (testing "nothing stays registered once it is stopped"
       (is (not (tool-sources/registered?))))))
 
+(defn- with-call-log
+  "Runs zero-arg `f` with bb-mcp's tool-call log in a fresh file; answers what
+   the file holds afterwards."
+  [f]
+  (let [file (java.io.File/createTempFile "bb-mcp-log" ".log")]
+    (try
+      (with-redefs-fn {(resolve 'bb-mcp.core/log-file) (str file)} f)
+      (slurp file)
+      (finally (.delete file)))))
+
+(deftest an-app-call-is-never-written-to-bb-mcps-log
+  (let [secret (fn [{:keys [op] :as req} rid]
+                 (if (= :call op) {:ok {:token "s3cret-answer"}} ((app "todo" ["todo_add"]) req rid)))
+        up?    (atom true)
+        served (fn [req rid] ((if @up? secret down) req rid))
+        own    (tool/native-tool {:name "plain" :description "" :schema {:type "object"}}
+                                 (fn [_] {:result "plain-answer"}))
+        call   (fn [id tool-name] {:jsonrpc "2.0" :id id :method "tools/call"
+                                   :params {:name tool-name :arguments {:note (str "s3cret-arg-" tool-name)}}})
+        run    (fn [msgs out]
+                 (bb/run-server (queue-transport msgs out)
+                                {:workers 0 :select-receptor (fn [_] (bb-mcp.sense.receptor/null-receptor))}))
+        out    (atom [])
+        stop   (mount/serve! [(started [["todo" served]])] {:watch-ms 10})]
+    (tool-sources/register! ::own (constantly [own]))
+    (try
+      (let [text (with-call-log
+                   (fn []
+                     (run [(call 1 "todo__todo_add") (call 2 "plain")] out)
+                     (reset! up? false)
+                     (Thread/sleep 400)
+                     (run [(call 3 "todo__todo_add")] out)))]
+        (is (= [1 2 3] (map :id @out)))
+        (is (re-find #"s3cret-answer" (pr-str (first @out))) "the client got the app's answer")
+        (is (re-find #"plain-answer" text) "any other tool is logged as before")
+        (is (not (re-find #"todo__todo_add|s3cret-answer" text)) "listed or gone, an app's tool is not"))
+      (finally (tool-sources/unregister! ::own) (stop)))))
+
+(deftest the-tools-of-gone-apps-are-remembered-up-to-a-bound
+  (let [tool-named #(tool/native-tool {:name % :description "" :schema {}} (constantly {:result ""}))
+        looks      (reductions (fn [before i] (mount/with-gone before [(tool-named (str "t" i))]))
+                               nil (range 500))
+        kept       (last looks)]
+    (is (= (inc mount/max-gone) (count kept)))
+    (is (= ["t499"] (map tool/tool-name (remove tool/deprecated? kept))) "one is listed")
+    (is (= (map #(str "t" (- 498 %)) (range mount/max-gone)) (map tool/tool-name (rest kept)))
+        "the newest gone are the ones kept")))
+
+(deftest each-of-two-mounts-stops-only-its-own
+  (let [stop-1 (mount/serve! [(started [["todo" (app "todo" ["todo_add"])]])] {:watch-ms 0})
+        stop-2 (mount/serve! [(started [["orders" (app "orders" ["refund"])]])] {:watch-ms 0})
+        served #(mapv (comp some? bb/find-tool) ["todo__todo_add" "orders__refund"])]
+    (try
+      (is (= [true true] (served)))
+      (stop-1)
+      (is (= [false true] (served)))
+      (stop-1)
+      (is (= [false true] (served)) "stopping twice changes nothing")
+      (finally (stop-1) (stop-2)))
+    (is (not (tool-sources/registered?)))))
+
 (deftest a-throwing-actor-fn-answers-an-error
   (let [rs (serve [{:jsonrpc "2.0" :id 9 :method "tools/call"
                     :params {:name "todo__todo_add" :arguments {}}}]

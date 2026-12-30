@@ -4,9 +4,10 @@
    registers those as one tool source (`serve!`).
 
    Host-agnostic on the addon side (only hive-addon.protocol), bb-mcp-shaped
-   on the other (only its public seams, bb-mcp.tool and
-   bb-mcp.tool-sources). Nothing here touches bb-mcp's server."
-  (:require [autonomous.mcp.json :as json]
+   on the other (its public seams, bb-mcp.tool and bb-mcp.tool-sources, and
+   its call log through autonomous.bb-mcp.call-log)."
+  (:require [autonomous.bb-mcp.call-log :as call-log]
+            [autonomous.mcp.json :as json]
             [bb-mcp.tool :as tool]
             [clojure.string :as str]
             [hive-addon.protocol :as addon]
@@ -40,10 +41,11 @@
 
 (defn ->tool
   "Promote: a bb-mcp NativeTool of IAddon tool def `t`, stamping every call with the
-   acting agent `(actor-fn)`."
+   acting agent `(actor-fn)` and marked so that bb-mcp logs none of them."
   [t actor-fn]
-  (tool/native-tool (->spec t)
-                    (fn [args] (->bb-result ((:handler t) (assoc args :_actor (actor-fn)))))))
+  (call-log/unlogged
+   (tool/native-tool (->spec t)
+                     (fn [args] (->bb-result ((:handler t) (assoc args :_actor (actor-fn))))))))
 
 (defn- addon-tools
   "Boundary: the tools addon `a` offers now as bb-mcp Tools; [] (logged)
@@ -67,16 +69,21 @@
   [t]
   (if (tool/deprecated? t)
     t
-    (tool/forwarding-tool (tool/tool-spec t) #(tool/invoke t %) true)))
+    (with-meta (tool/forwarding-tool (tool/tool-spec t) #(tool/invoke t %) true) (meta t))))
+
+(def max-gone
+  "The most tools of apps that went away a served mount keeps callable."
+  256)
 
 (defn with-gone
-  "Promote: the Tools `now`, then every Tool of `before` whose name is no
-   longer among them, unlisted: a call to an app that went away reaches the
-   app's own refusal instead of an unknown tool."
+  "Promote: the Tools `now`, then the Tools of `before` whose names are no
+   longer among them, unlisted, the last to go first and at most `max-gone`:
+   a call to an app that went away reaches the app's own refusal instead of
+   an unknown tool."
   [before now]
   (let [names (into #{} (map tool/tool-name) now)]
     (into (vec now)
-          (comp (remove #(contains? names (tool/tool-name %))) (map unlisted))
+          (comp (remove #(contains? names (tool/tool-name %))) (take max-gone) (map unlisted))
           before)))
 
 (defn fingerprint
@@ -88,9 +95,13 @@
   "How often a served mount is looked at for a changed tool list."
   2000)
 
-(def source-id
-  "The id a served mount is registered under in bb-mcp.tool-sources."
-  :autonomous/mount)
+(defonce ^:private serial (atom 0))
+
+(defn- new-source-id
+  "Boundary: a fresh id to register one served mount under, so stopping it
+   removes no other."
+  []
+  [:autonomous/mount (swap! serial inc)])
 
 (defn- look
   "Boundary: {:fingerprint :tools} of `mount` now, given the look `before`.
@@ -115,14 +126,18 @@
   "Boundary: register the tools of `mount` as one bb-mcp tool source; answers
    the zero-arg fn that removes it. bb-mcp asks its sources on every lookup,
    so the source answers the last look and never waits for an app; a watcher
-   looks again every :watch-ms (default 2000; 0: never). opts :actor is the
-   zero-arg fn naming who acts. An empty mount registers nothing."
+   looks again every :watch-ms (default 2000; 0: never). The first look is
+   taken here, so this call does wait for the apps. opts :actor is the
+   zero-arg fn naming who acts. The calls of these tools are kept out of
+   bb-mcp's log. An empty mount registers nothing."
   [mount {:keys [actor watch-ms] :or {actor (constantly "coordinator") watch-ms default-watch-ms}}]
   (if (empty? mount)
     (constantly nil)
     (let [seen     (atom (look mount actor nil))
+          id       (new-source-id)
           running? (atom true)]
-      (tool-sources/register! source-id #(:tools @seen))
+      (call-log/install!)
+      (tool-sources/register! id #(:tools @seen))
       (when (pos? watch-ms)
         (future
           (loop []
@@ -132,7 +147,7 @@
               (recur)))))
       (fn []
         (reset! running? false)
-        (tool-sources/unregister! source-id)))))
+        (tool-sources/unregister! id)))))
 
 (defn actor
   "Promote: the agent a bb-mcp head acts as, from its environment `env` (a
