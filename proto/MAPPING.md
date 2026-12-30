@@ -326,6 +326,10 @@ Notes:
 - **`outcome`**: `answer/outcome` returns the keyword `:ok`, `:pending`, or the
   refusal type; it becomes a string. See "Open design questions".
 - **`answer/truncated?`**: the S6 predicate key; `json_name` keeps the `?`.
+- **`:error/truncated?`** (`journal/with-error`, on `Call` and on `Settled`) is
+  true when the journal's size bound cut the refusal. **Omitted** from v1, so a
+  reader of the proto wire sees a cut text by its `<cut>` ending, but not that
+  entries of a long list or map were dropped. The same holds for `:args/truncated?` and `:caller/truncated?`.
 - **`caller`** is not yet on staging; it is S6/S7 work (base branch
   `feat/journal-answers`). Marked **new** so the drift test expects it only
   after S7 lands.

@@ -81,7 +81,9 @@ message Call {
   // :answer/truncated? true when the journal's size bound cut the answer.
   optional bool answer_truncated = 8 [json_name = "answer/truncated?"];
 
-  // :error, a refusal's type, message and data, when the call was refused.
+  // :error, a refusal's type, message and data, when the call was refused,
+  // bounded, with :redact paths under :error masked. The entry's
+  // :error/truncated? (the bound cut it) has no field in v1.
   optional Refusal error = 9;
 
   // :approval, a human Decision the answer carries.
