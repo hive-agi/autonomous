@@ -22,11 +22,11 @@
    endpoint through a visitor's browser."
   (:require [autonomous.bridge.auth :as auth]
             [autonomous.domain.answer :as answer]
+            [autonomous.mcp.http.body :as http-body]
             [autonomous.mcp.json :as json]
             [autonomous.ring :as ring]
             [autonomous.runtime.registry :as registry]
             [autonomous.runtime.rpc :as rpc]
-            [clojure.java.io :as io]
             [clojure.string :as str]))
 
 (def default-path "/autonomous")
@@ -93,23 +93,14 @@
             (response status (answer/refusal type message) headers)))
         admission))
 
-(defn- stream-text
-  "L0 Collect: the UTF-8 text of `body` (a stream, a file, bytes), or nil past
-   the size limit, read no further than one byte beyond it."
-  [body]
-  (with-open [in (io/input-stream body)]
-    (let [bytes (.readNBytes in (inc max-body-bytes))]
-      (when (<= (alength bytes) max-body-bytes) (String. bytes "UTF-8")))))
-
 (defn- body-text
-  "L1 Collect: the text of the request body, or nil past the size limit. A body
+  "L2 Collect: the text of the request body, or nil past the size limit. A body
    that middleware above already parsed is written back."
   [request]
-  (let [body (:body request)]
-    (cond (some? (:body-params request)) (json/write (:body-params request))
-          (nil? body)                    ""
-          (string? body)                 (when (<= (count body) max-body-bytes) body)
-          :else                          (stream-text body))))
+  (http-body/bounded-text max-body-bytes
+                          (if (some? (:body-params request))
+                            (json/write (:body-params request))
+                            (:body request))))
 
 (defn- answer-json
   "L3 Boundary: the Answer (JSON data) to Request data `req` from runtime state

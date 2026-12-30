@@ -691,14 +691,15 @@ class _Cell:
 def _crowded_out(cells: Mapping[str, _Cell], owner: tuple) -> str:
     """The id a full store gives up for a call of `owner`: from who holds the
     most with that call counted, `owner` before others who hold as many, the
-    oldest, a settled one first. So whoever holds no more than an equal share
-    of the room loses nothing to another. With more owners than room there is
-    no such share, and the oldest goes."""
+    answer that came first, or without one the call made first. So whoever
+    holds no more than an equal share of the room loses nothing to another.
+    With more owners than room there is no such share, and the oldest goes."""
     held = Counter([owner, *(cell.owner for cell in cells.values())])
     most = max(held.values())
     of_most = [id for id, cell in cells.items() if held[cell.owner] == most]
     given = [id for id in of_most if cells[id].owner == owner] or of_most
-    return next((id for id in given if cells[id].answer is not None), given[0])
+    settled = [id for id in given if cells[id].answer is not None]
+    return min(settled, key=lambda id: cells[id].at) if settled else given[0]
 
 
 class _Pending:

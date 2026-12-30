@@ -362,10 +362,10 @@ function heldWith(cells, owner) {
 
 /**
  * The id a full store gives up for a call of `owner`: from who holds the most
- * with that call counted, `owner` before others who hold as many, the oldest,
- * a settled one first. So whoever holds no more than an equal share of the
- * room loses nothing to another. With more owners than room there is no such
- * share, and the oldest goes.
+ * with that call counted, `owner` before others who hold as many, the answer
+ * that came first, or without one the call made first. So whoever holds no
+ * more than an equal share of the room loses nothing to another. With more
+ * owners than room there is no such share, and the oldest goes.
  */
 function crowdedOut(cells, owner) {
   const held = heldWith(cells, owner)
@@ -373,7 +373,8 @@ function crowdedOut(cells, owner) {
   const ofMost = [...cells].filter(([, cell]) => held.get(cell.owner) === most)
   const mine = ofMost.filter(([, cell]) => cell.owner === owner)
   const given = mine.length ? mine : ofMost
-  const [id] = given.find(([, cell]) => cell.answer) ?? given[0]
+  const settled = given.filter(([, cell]) => cell.answer)
+  const [id] = settled.length ? settled.reduce((a, b) => (b[1].at < a[1].at ? b : a)) : given[0]
   return id
 }
 

@@ -117,6 +117,9 @@
     (is (= {"p1" {:at 1 :owner ana}} (pending/with-room {"p1" {:at 1 :owner ana}} ana 2))))
   (testing "of two parked in the same millisecond the first goes"
     (is (= #{"p10"} (set (keys (pending/with-room {"p10" {:at 1 :owner ana} "p9" {:at 1 :owner ana}} ana 2))))))
+  (testing "of two answers the one that came first goes, whichever call was made first"
+    (let [ended (fn [made at] (pending/settle (pending/entry ana made) (answer/ok nil) at))]
+      (is (= #{"p1"} (set (keys (pending/with-room {"p1" (ended 1 9) "p2" (ended 2 5)} ana 2)))))))
   (let [rt (registry/make-runtime)]
     (dotimes [_ (+ 5 registry/max-pending)] (parked! rt ana))
     (is (= registry/max-pending (count (:pending (registry/-snapshot rt)))))))

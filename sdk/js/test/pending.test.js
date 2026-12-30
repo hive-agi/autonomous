@@ -14,6 +14,20 @@ function waiting() {
   return { app, finish }
 }
 
+test('a full store gives up the answer that came first, not the call that was made first', async () => {
+  const { app, finish } = waiting()
+  const call = async () => (await app.answer({ op: 'call', tool: 't', actor: 'ada' })).pending
+  const [first, second] = [await call(), await call()]
+  finish[1](2)
+  await sleep(5)
+  finish[0](1)
+  await sleep(5)
+  for (let i = 0; i < 999; i += 1) await call()
+  const poll = (id) => app.answer({ op: 'poll', id, actor: 'ada' })
+  assert.equal((await poll(second)).error?.type, 'unknown-pending')
+  assert.deepEqual(await poll(first), { ok: 1 })
+})
+
 for (const { says, call, poll, collects } of OWNERS.rows) {
   test(`who may collect: ${says}`, async () => {
     const { app, finish } = waiting()

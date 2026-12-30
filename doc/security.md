@@ -77,8 +77,10 @@ In this order:
    token names the actor and its scopes. Without tokens (loopback only),
    every caller acts as the configured actor (`--actor`, else
    `AUTONOMOUS_ACTOR`, else `local`) with `read` and `write`, so whoami, the
-   journal and the ledger name the same actor as on stdio. `--scopes` sets
-   only the stdio grant.
+   journal and the ledger name the same actor as on stdio. Two agents without
+   tokens are therefore one actor, and each may collect what the other's calls
+   left pending: give each a token to tell them apart. `--scopes` sets only
+   the stdio grant.
 4. **Session ownership.** A session id is honoured only for the actor that
    opened it. Another actor's token with that id gets 404, the same answer as
    for an unknown session.

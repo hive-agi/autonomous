@@ -26,6 +26,24 @@ def waiting():
 
 
 class PendingTest(unittest.TestCase):
+    def test_a_full_store_gives_up_the_answer_that_came_first(self):
+        async def scenario():
+            app, finish = waiting()
+
+            async def call():
+                return (await app.answer_async({"op": "call", "tool": "t", "actor": "ada"}))["pending"]
+            first, second = await call(), await call()
+            await asyncio.sleep(0.01)
+            for event in (finish[1], finish[0]):
+                event.set()
+                await asyncio.sleep(0.01)
+            for _ in range(999):
+                await call()
+            return [await app.answer_async({"op": "poll", "id": id, "actor": "ada"}) for id in (first, second)]
+        mine, gone = asyncio.run(scenario())
+        self.assertEqual(mine, {"ok": 1})
+        self.assertEqual(gone.get("error", {}).get("type"), "unknown-pending")
+
     def test_who_may_collect_by_the_table_all_runtimes_share(self):
         async def answer_to(call, poll):
             app, finish = waiting()

@@ -6,6 +6,7 @@
             [autonomous.mcp.http.start :as http-start]
             [autonomous.mcp.server :as server]
             [autonomous.ring :as ring]
+            [autonomous.ring.protocol :as protocol]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]])
   (:import (java.io ByteArrayInputStream)
@@ -48,6 +49,18 @@
              (map #(:status (handle (post %)))
                   [euros-within (stream euros-within) euros-over (stream euros-over)]))
           "what fits is read, and is no JSON"))))
+
+(deftest the-protocol-endpoint-measures-in-bytes
+  (let [handle (protocol/handler {:token "t"})
+        over   (str/join (repeat (inc (quot protocol/max-body-bytes 3)) "€"))
+        send   (fn [request]
+                 (:status (handle (merge {:request-method :post :uri "/autonomous" :remote-addr "127.0.0.1"
+                                          :headers {"content-type" "application/json" "authorization" "Bearer t"}}
+                                         request))))]
+    (is (= [400 400 413 413]
+           (map #(send {:body %}) [(subs over 1) (stream (subs over 1)) over (stream over)])))
+    (testing "what middleware parsed is measured as it is written back"
+      (is (= [200 413] (map #(send {:body-params {:op "ping" :text %}}) ["€" over]))))))
 
 (deftest the-listener-measures-in-bytes
   (let [h (:ok (http-start/start! (srv) {:bind "127.0.0.1" :port 0}))]
