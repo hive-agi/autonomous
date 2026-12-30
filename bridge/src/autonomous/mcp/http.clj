@@ -92,8 +92,10 @@
       (let [sid ((:new-id cfg #(str (random-uuid))))
             session (s/open-session sid grant)
             {:keys [response] next-session :session} (server/handle srv session msg)]
-        (keep! sid next-session)
-        (respond 200 response {"Mcp-Session-Id" sid}))
+        (if (contains? response :result)
+          (do (keep! sid next-session)
+              (respond 200 response {"Mcp-Session-Id" sid}))
+          (respond 200 response)))
 
       :else
       (let [sid     (header req "mcp-session-id")

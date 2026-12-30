@@ -147,6 +147,17 @@
         status  #(:status (http/route s st cfg {:method "POST" :path "/mcp" :headers headers :body (nested-call %)}))]
     (is (= [200 400 400] (map status [125 126 100000])))))
 
+(deftest http-keeps-a-session-only-for-an-initialize-that-was-answered
+  (doseq [[why message] {"an id that is no string or number" (assoc (rpc 1 "initialize" {}) :id {:a 1})
+                         "another JSON-RPC version"          (assoc (rpc 1 "initialize" {}) :jsonrpc "1.0")}]
+    (testing why
+      (let [st       (atom {})
+            response (post (srv) st (bearer tok-a) message)]
+        (is (= -32600 (get-in (json/read-json (:body response)) [:error :code])))
+        (is (not (contains? (:headers response) "Mcp-Session-Id")))
+        (is (empty? (:sessions @st)))
+        (is (empty? (:touched @st)))))))
+
 (deftest http-refuses-before-it-acts
   (let [s (srv) st (atom {:sessions {}})]
     (is (some? (http/exposure-refusal "0.0.0.0" [])) "a public bind needs tokens")
