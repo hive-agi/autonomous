@@ -2,8 +2,8 @@
   "NATS subjects and filters, pure. A subject is dot-separated tokens;
    `*` in a filter matches exactly one token and `>` matches the rest.
 
-     (matches? \"sisf.payment.*.entry\" \"sisf.payment.monero.entry\") ;=> true
-     (matches? \"sisf.payment.*.entry\" \"sisf.payment.monero\")        ;=> false
+     (matches? \"lending.fine.*.entry\" \"lending.fine.late.entry\") ;=> true
+     (matches? \"lending.fine.*.entry\" \"lending.fine.late\")        ;=> false
      (matches? \"a.>\" \"a.b.c\")                                      ;=> true
 
    `>` matches one token or more, as NATS does, so \"a.>\" does not match

@@ -2,12 +2,12 @@
   "The :asyncapi Source: READ-ONLY resources that show what was PUBLISHED on
    a subject, derived from an AsyncAPI document. No change to the service.
 
-     (def b (:ok (autonomous.openapi.load/load-bundle \"libs/asyncapi/nats-events.yaml\")))
+     (def b (:ok (autonomous.openapi.load/load-bundle \"api/library-events.yaml\")))
      (def s (:ok (autonomous.asyncapi/surface b
                    {:port  (:ok (autonomous.asyncapi.port/connect :asyncapi.memory/bus
                                   {:bus (autonomous.asyncapi.memory/bus)}))
-                    :expose {\"user.events.created\" {:scope :events/read}
-                             \"sisf.payment.*.entry\"  {:scope :payments/read :capacity 20}}})))
+                    :expose {\"member.events.joined\" {:scope :events/read}
+                             \"lending.fine.*.entry\" {:scope :fines/read :capacity 20}}})))
 
    Each exposed subject is a resource at `asyncapi://<subject>` answering
    {:messages [...] :cursor n :dropped k}: the messages published since the
@@ -18,7 +18,7 @@
    Opt-in and strict: a filter NATS cannot use, an empty :expose, or a
    literal subject the document does not declare is refused when the surface
    is BUILT, never at read time. A wildcard the document has not caught up on
-   is allowed, since watching `sisf.payment.*.entry` before the spec names it
+   is allowed, since watching `lending.fine.*.entry` before the spec names it
    is the point.
 
    Payloads are validated against the channel's message schema; a

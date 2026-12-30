@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://larkfield.example/schemas/members.json",
+  "title": "Members and their cards",
+  "$defs": {
+    "Moved": {
+      "type": "object",
+      "required": ["card", "town", "moved_on"],
+      "properties": {
+        "card": { "type": "string" },
+        "town": { "type": "string", "minLength": 1 },
+        "moved_on": { "type": "string", "format": "date" }
+      },
+      "additionalProperties": false
+    },
+    "CardLost": {
+      "description": "A finder is named only when the card was found",
+      "type": "object",
+      "required": ["card", "outcome"],
+      "properties": {
+        "card": { "type": "string" },
+        "outcome": { "type": "string", "enum": ["gone", "found"] },
+        "finder": { "type": "string" }
+      },
+      "if": {
+        "properties": { "outcome": { "const": "found" } },
+        "required": ["outcome"]
+      },
+      "then": { "required": ["finder"] },
+      "else": { "not": { "required": ["finder"] } },
+      "additionalProperties": false
+    },
+    "CardReplaced": {
+      "type": "object",
+      "required": ["old_card", "new_card", "email"],
+      "properties": {
+        "old_card": { "type": "string" },
+        "new_card": { "type": "string" },
+        "email": { "type": "string", "format": "email" }
+      },
+      "additionalProperties": false
+    }
+  }
+}

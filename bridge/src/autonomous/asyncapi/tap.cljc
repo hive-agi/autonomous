@@ -4,7 +4,7 @@
    A tap is a value. `admit` returns a new one, so nothing here holds state:
    the Source keeps the newest value per subject in an atom and swaps it.
 
-     {:filter   \"sisf.payment.*.entry\"   the subscription it holds
+     {:filter   \"lending.fine.*.entry\"   the subscription it holds
       :capacity 50                      N, at most
       :cursor   17                      seq of the last admitted message
       :dropped  3                       messages that fell out of the ring

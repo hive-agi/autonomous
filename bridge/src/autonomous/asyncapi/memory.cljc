@@ -5,7 +5,7 @@
 
      (def b (memory/bus))
      (port/connect :asyncapi.memory/bus {:bus b :at (fn [] 1)})
-     (memory/publish! b \"sisf.payment.monero.entry\" {:amount \"10.00\"})
+     (memory/publish! b \"lending.fine.late.entry\" {:amount \"10.00\"})
 
    Delivery is SYNCHRONOUS and runs outside the atom's swap, so a handler
    that publishes does not re-enter a swap in progress. A wildcard
