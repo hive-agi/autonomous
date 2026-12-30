@@ -63,8 +63,27 @@ type Resource struct {
 	Read        func() (any, error)
 }
 
+// owner is whose a pending answer is: the actor's, or, for a call without
+// one, the session's.
+type owner struct {
+	actor   *string
+	session *string
+}
+
+// key is equal for two owners exactly when they are the same.
+func (o owner) key() string {
+	if o.actor != nil {
+		return "actor " + *o.actor
+	}
+	if o.session != nil {
+		return "session " + *o.session
+	}
+	return ""
+}
+
 type pendingCall struct {
-	owner     *string
+	owner     string
+	number    int
 	tool      string
 	done      bool
 	ans       map[string]any
@@ -94,12 +113,14 @@ type Runtime struct {
 const (
 	journalKeep = 500
 	settledKeep = 10 * time.Minute
+	pendingKeep = 1000
 	maxBody     = 4 << 20
 	maxLeaseMS  = 300000
 	defLeaseMS  = 60000
 )
 
-// NewRuntime builds a runtime whose manifest version is version.
+// NewRuntime builds a runtime whose manifest version is version. It panics
+// when a tool's input schema has a keyword that calls could not be held to.
 func NewRuntime(app AppInfo, version int, tools []*Tool, resources []*Resource) *Runtime {
 	if version < 1 {
 		version = 1
@@ -115,6 +136,9 @@ func NewRuntime(app AppInfo, version int, tools []*Tool, resources []*Resource) 
 		rescByURI:  map[string]*Resource{},
 	}
 	for _, t := range tools {
+		if err := checkInputSchema(t.InputSchema); err != nil {
+			panic(fmt.Sprintf("tool %s: %v", t.Name, err))
+		}
 		rt.toolByName[t.Name] = t
 	}
 	for _, r := range resources {
@@ -147,13 +171,9 @@ func resourceScopes(r *Resource) []string {
 	return []string{"read"}
 }
 
-func requiresWrite(t *Tool) bool {
-	for _, s := range effectiveScopes(t) {
-		if s != "read" {
-			return true
-		}
-	}
-	return false
+func readOnly(t *Tool) bool {
+	ro, _ := t.Annotations["readOnlyHint"].(bool)
+	return ro
 }
 
 func hasScope(scopes []string, want string) bool {
@@ -205,8 +225,9 @@ func refusalAnswer(r *Refusal) map[string]any {
 	return map[string]any{"error": e}
 }
 
-func requestActor(req map[string]any) (*string, bool) {
-	v, present := req["actor"]
+// requestString is the string under key, nil when it is absent or null.
+func requestString(req map[string]any, key string) (*string, bool) {
+	v, present := req[key]
 	if !present || v == nil {
 		return nil, true
 	}
@@ -239,10 +260,15 @@ func requestScopes(req map[string]any) ([]string, bool) {
 
 // HandleRequest answers one Request, which must be a decoded JSON object.
 func (rt *Runtime) HandleRequest(req map[string]any) map[string]any {
-	actor, ok := requestActor(req)
+	actor, ok := requestString(req, "actor")
 	if !ok {
 		return errAnswer("bad-request", "actor must be a string or null")
 	}
+	session, ok := requestString(req, "session")
+	if !ok {
+		return errAnswer("bad-request", "session must be a string or null")
+	}
+	asker := owner{actor: actor, session: session}
 	scopes, ok := requestScopes(req)
 	if !ok {
 		return errAnswer("bad-request", "scopes must be an array of strings")
@@ -257,17 +283,17 @@ func (rt *Runtime) HandleRequest(req map[string]any) map[string]any {
 	case "manifest":
 		return rt.handleManifest(scopes)
 	case "call":
-		return rt.handleCall(req, actor, scopes)
+		return rt.handleCall(req, asker, scopes)
 	case "read":
 		return rt.handleRead(req, scopes)
 	case "poll":
-		return rt.handlePoll(req, actor)
+		return rt.handlePoll(req, asker)
 	case "journal":
 		return rt.handleJournal(req, scopes)
 	case "lease":
 		return rt.handleLease(req, actor, scopes)
 	case "release":
-		return rt.handleRelease(actor, scopes)
+		return rt.handleRelease(actor)
 	default:
 		return errAnswer("unknown-op", fmt.Sprintf("op %q is not supported", op))
 	}
@@ -320,8 +346,9 @@ func (rt *Runtime) handleManifest(scopes []string) map[string]any {
 	})
 }
 
-func (rt *Runtime) handleCall(req map[string]any, actor *string, scopes []string) map[string]any {
+func (rt *Runtime) handleCall(req map[string]any, asker owner, scopes []string) map[string]any {
 	start := rt.nowMillis()
+	actor := asker.actor
 	name, ok := req["tool"].(string)
 	if !ok || name == "" {
 		return errAnswer("bad-request", "a call needs a string tool")
@@ -342,7 +369,7 @@ func (rt *Runtime) handleCall(req map[string]any, actor *string, scopes []string
 		record("forbidden", nil)
 		return errAnswer("forbidden", fmt.Sprintf("tool %s needs scopes %s", name, strings.Join(effectiveScopes(t), ", ")))
 	}
-	if requiresWrite(t) {
+	if !readOnly(t) {
 		if holder, until, held := rt.activeLease(); held && !sameActor(holder, actor) {
 			record("leased", nil)
 			msg := fmt.Sprintf("another actor holds the write lease until %d", until)
@@ -363,7 +390,7 @@ func (rt *Runtime) handleCall(req map[string]any, actor *string, scopes []string
 		return errAnswer("invalid-args", msg)
 	}
 	if t.Async {
-		id := rt.newPending(actor, name)
+		id := rt.newPending(asker, name)
 		record("pending", map[string]any{"pending": id})
 		go rt.runPending(id, t, cloneActor(actor), args, start)
 		return map[string]any{"pending": id}
@@ -395,14 +422,41 @@ func safeRun(t *Tool, actor *string, args map[string]any) (res any, rf *Refusal)
 	return v, nil
 }
 
-func (rt *Runtime) newPending(actor *string, tool string) string {
+func (rt *Runtime) newPending(asker owner, tool string) string {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
+	rt.expirePendingsLocked(rt.nowMillis())
 	rt.nextPending++
 	id := fmt.Sprintf("p-%d", rt.nextPending)
-	rt.pendings[id] = &pendingCall{owner: cloneActor(actor), tool: tool}
-	rt.expirePendingsLocked(rt.nowMillis())
+	rt.pendings[id] = &pendingCall{owner: asker.key(), number: rt.nextPending, tool: tool}
+	if len(rt.pendings) > pendingKeep {
+		rt.dropPendingLocked(asker.key())
+	}
 	return id
+}
+
+// dropPendingLocked makes room for the call caller just made. The oldest
+// answer goes of whoever holds the most, of caller when others hold as many,
+// and of everybody when each holds one.
+func (rt *Runtime) dropPendingLocked(caller string) {
+	held := map[string]int{}
+	for _, p := range rt.pendings {
+		held[p.owner]++
+	}
+	most := caller
+	for who, n := range held {
+		if n > held[most] {
+			most = who
+		}
+	}
+	oldest := ""
+	for id, p := range rt.pendings {
+		theirs := p.owner == most || held[most] == 1
+		if theirs && (oldest == "" || p.number < rt.pendings[oldest].number) {
+			oldest = id
+		}
+	}
+	delete(rt.pendings, oldest)
 }
 
 func (rt *Runtime) runPending(id string, t *Tool, actor *string, args map[string]any, start int64) {
@@ -438,7 +492,7 @@ func (rt *Runtime) expirePendingsLocked(now int64) {
 	}
 }
 
-func (rt *Runtime) handlePoll(req map[string]any, actor *string) map[string]any {
+func (rt *Runtime) handlePoll(req map[string]any, asker owner) map[string]any {
 	id, ok := req["id"].(string)
 	if !ok || id == "" {
 		return errAnswer("bad-request", "poll needs a string id")
@@ -450,9 +504,9 @@ func (rt *Runtime) handlePoll(req map[string]any, actor *string) map[string]any 
 		rt.mu.Unlock()
 		return errAnswer("unknown-pending", fmt.Sprintf("no pending call has id %q", id))
 	}
-	if !sameActor(p.owner, actor) {
+	if p.owner != asker.key() {
 		rt.mu.Unlock()
-		return errAnswer("not-owner", "this pending answer belongs to another actor")
+		return errAnswer("not-owner", "this pending answer belongs to another caller")
 	}
 	if !p.done {
 		rt.mu.Unlock()
@@ -585,10 +639,7 @@ func (rt *Runtime) handleLease(req map[string]any, actor *string, scopes []strin
 	return okAnswer(map[string]any{"actor": *actor, "until": until})
 }
 
-func (rt *Runtime) handleRelease(actor *string, scopes []string) map[string]any {
-	if !hasScope(scopes, "write") {
-		return errAnswer("forbidden", "release needs scope write")
-	}
+func (rt *Runtime) handleRelease(actor *string) map[string]any {
 	released := false
 	rt.mu.Lock()
 	now := rt.nowMillis()
@@ -601,7 +652,7 @@ func (rt *Runtime) handleRelease(actor *string, scopes []string) map[string]any 
 	if released {
 		rt.addJournal("autonomous/release", actor, nil)
 	}
-	return okAnswer(map[string]any{"released": released})
+	return okAnswer(map[string]any{"released": true})
 }
 
 // Record adds an entry of the application's own to the journal.
@@ -720,6 +771,97 @@ func valuesEqual(a, b any) bool {
 	return reflect.DeepEqual(a, b)
 }
 
+// checkInputSchema is an error unless validateSchema can hold a call to all
+// of schema, whose type must be object.
+func checkInputSchema(schema map[string]any) error {
+	if schema["type"] != "object" {
+		return errors.New("the type of an input schema must be object")
+	}
+	return checkSchema(schema, "args")
+}
+
+func checkSchema(schema map[string]any, path string) error {
+	for keyword, v := range schema {
+		if !checkable(keyword, v) {
+			return fmt.Errorf("%s: %s %v cannot be checked", path, keyword, v)
+		}
+	}
+	for name, sub := range subschemas(schema) {
+		if err := checkSchema(sub, path+name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func subschemas(schema map[string]any) map[string]map[string]any {
+	subs := map[string]map[string]any{}
+	props, _ := schema["properties"].(map[string]any)
+	for name, v := range props {
+		subs["."+name], _ = v.(map[string]any)
+	}
+	if items, ok := schema["items"].(map[string]any); ok {
+		subs["[]"] = items
+	}
+	if more, ok := schema["additionalProperties"].(map[string]any); ok {
+		subs[".*"] = more
+	}
+	return subs
+}
+
+// checkable tells whether validateSchema acts on keyword with value v, or
+// the keyword only describes.
+func checkable(keyword string, v any) bool {
+	switch keyword {
+	case "title", "description", "default", "examples":
+		return true
+	case "type":
+		return knownType(v)
+	case "enum":
+		_, ok := v.([]any)
+		return ok
+	case "required":
+		names, ok := v.([]any)
+		return ok && all(names, func(x any) bool { return typeMatches("string", x) })
+	case "properties":
+		props, ok := v.(map[string]any)
+		for _, p := range props {
+			ok = ok && typeMatches("object", p)
+		}
+		return ok
+	case "items":
+		return typeMatches("object", v)
+	case "additionalProperties":
+		return typeMatches("object", v) || typeMatches("boolean", v)
+	case "minLength", "maxLength":
+		return typeMatches("integer", v)
+	case "minimum", "maximum":
+		return typeMatches("number", v)
+	case "pattern":
+		s, ok := v.(string)
+		_, err := regexp.Compile(s)
+		return ok && err == nil
+	}
+	return false
+}
+
+func knownType(t any) bool {
+	if several, ok := t.([]any); ok {
+		return all(several, func(x any) bool { _, one := x.(string); return one && knownType(x) })
+	}
+	name, _ := t.(string)
+	return strings.Contains(" null string boolean object array number integer ", " "+name+" ") && name != ""
+}
+
+func all(xs []any, holds func(any) bool) bool {
+	for _, x := range xs {
+		if !holds(x) {
+			return false
+		}
+	}
+	return true
+}
+
 // validateSchema checks the subset of JSON Schema that tools normally use:
 // type, enum, properties, required, additionalProperties, items, minLength,
 // maxLength, pattern, minimum and maximum. It returns "" when valid.
@@ -822,7 +964,7 @@ func NewHTTPHandler(rt *Runtime, token string) http.Handler {
 			return
 		}
 		if len(r.Header.Values("Origin")) > 0 {
-			writeHTTPError(w, http.StatusForbidden, "forbidden", "requests with an Origin header are refused")
+			writeHTTPError(w, http.StatusForbidden, "auth/forbidden", "requests with an Origin header are refused")
 			return
 		}
 		mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
@@ -831,7 +973,7 @@ func NewHTTPHandler(rt *Runtime, token string) http.Handler {
 			return
 		}
 		if !validBearer(r.Header.Get("Authorization"), tokenHash) {
-			writeHTTPError(w, http.StatusUnauthorized, "forbidden", "missing or wrong bearer token")
+			writeHTTPError(w, http.StatusUnauthorized, "auth/unauthorized", "missing or wrong bearer token")
 			return
 		}
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
@@ -878,9 +1020,13 @@ func validBearer(header string, tokenHash [32]byte) bool {
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
+	body, err := json.Marshal(v)
+	if err != nil {
+		body, _ = json.Marshal(errAnswer("tool-threw", "the answer is not a JSON value"))
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+	_, _ = w.Write(append(body, '\n'))
 }
 
 func writeHTTPError(w http.ResponseWriter, status int, typ, msg string) {

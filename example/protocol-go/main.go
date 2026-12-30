@@ -52,13 +52,23 @@ func kitRuntime() *Runtime {
 		defer noteMu.Unlock()
 		return note
 	}
+	var countMu sync.Mutex
+	count := int64(0)
+	countBy := func(n int64) int64 {
+		countMu.Lock()
+		defer countMu.Unlock()
+		count += n
+		return count
+	}
 	emptySchema := map[string]any{"type": "object", "properties": map[string]any{}}
+	readOnlyHint := map[string]any{"readOnlyHint": true}
 	return NewRuntime(
 		AppInfo{Name: "autonomous-kit", Description: "The autonomous protocol conformance kit", Version: "1"},
 		1,
 		[]*Tool{
 			{
 				Name: "kit_echo", Description: "Answer the text it is given", Scopes: []string{"read"},
+				Annotations: readOnlyHint,
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -73,6 +83,7 @@ func kitRuntime() *Runtime {
 			},
 			{
 				Name: "kit_add", Description: "Add two integers", Scopes: []string{"read"},
+				Annotations: readOnlyHint,
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -89,7 +100,7 @@ func kitRuntime() *Runtime {
 			},
 			{
 				Name: "kit_whoami", Description: "Say who is calling", Scopes: []string{"read"},
-				InputSchema: emptySchema,
+				InputSchema: emptySchema, Annotations: readOnlyHint,
 				Run: func(actor *string, args map[string]any) (any, error) {
 					var who any
 					if actor != nil {
@@ -114,22 +125,34 @@ func kitRuntime() *Runtime {
 				},
 			},
 			{
+				Name: "kit_count", Description: "Count up", Scopes: []string{"read"},
+				InputSchema: map[string]any{
+					"type":       "object",
+					"properties": map[string]any{"by": map[string]any{"type": "integer", "minimum": 0}},
+					"required":   []any{"by"},
+				},
+				Run: func(actor *string, args map[string]any) (any, error) {
+					by, _ := asInt(args["by"])
+					return map[string]any{"count": countBy(by)}, nil
+				},
+			},
+			{
 				Name: "kit_refuse", Description: "Refuse with a reason of the app's own", Scopes: []string{"read"},
-				InputSchema: emptySchema,
+				InputSchema: emptySchema, Annotations: readOnlyHint,
 				Run: func(actor *string, args map[string]any) (any, error) {
 					return nil, refuse("kit/closed", "the shop is closed", map[string]any{"opens": 9})
 				},
 			},
 			{
 				Name: "kit_fail", Description: "Break", Scopes: []string{"read"},
-				InputSchema: emptySchema,
+				InputSchema: emptySchema, Annotations: readOnlyHint,
 				Run: func(actor *string, args map[string]any) (any, error) {
 					panic("kit failure")
 				},
 			},
 			{
 				Name: "kit_slow", Description: "Finish a moment later", Scopes: []string{"read"},
-				InputSchema: emptySchema, Async: true,
+				InputSchema: emptySchema, Annotations: readOnlyHint, Async: true,
 				Run: func(actor *string, args map[string]any) (any, error) {
 					time.Sleep(200 * time.Millisecond)
 					return map[string]any{"done": true}, nil
@@ -137,9 +160,33 @@ func kitRuntime() *Runtime {
 			},
 			{
 				Name: "kit_admin", Description: "Needs a scope of the app's own", Scopes: []string{"kit/danger"},
-				InputSchema: emptySchema,
+				InputSchema: emptySchema, Annotations: readOnlyHint,
 				Run: func(actor *string, args map[string]any) (any, error) {
 					return map[string]any{"did": true}, nil
+				},
+			},
+			{
+				Name: "kit_both", Description: "Needs two scopes", Scopes: []string{"kit/danger", "write"},
+				InputSchema: emptySchema, Annotations: readOnlyHint,
+				Run: func(actor *string, args map[string]any) (any, error) {
+					return map[string]any{"did": "both"}, nil
+				},
+			},
+			{
+				Name: "kit_deep", Description: "Answer arrays inside each other", Scopes: []string{"read"},
+				Annotations: readOnlyHint,
+				InputSchema: map[string]any{
+					"type":       "object",
+					"properties": map[string]any{"depth": map[string]any{"type": "integer", "minimum": 1}},
+					"required":   []any{"depth"},
+				},
+				Run: func(actor *string, args map[string]any) (any, error) {
+					depth, _ := asInt(args["depth"])
+					deep := []any{}
+					for ; depth > 1; depth-- {
+						deep = []any{deep}
+					}
+					return deep, nil
 				},
 			},
 		},
@@ -147,14 +194,28 @@ func kitRuntime() *Runtime {
 			URI: "kit://note", Name: "note", Description: "The note kit_set writes", Mime: "application/json",
 			Scopes: []string{"read"},
 			Read:   func() (any, error) { return map[string]any{"value": readNote()}, nil },
+		}, {
+			URI: "kit://safe", Name: "safe", Description: "Needs a scope of the app's own", Mime: "application/json",
+			Scopes: []string{"kit/danger"},
+			Read:   func() (any, error) { return map[string]any{"open": false}, nil },
 		}},
 	)
 }
 
+type todoItem struct {
+	ID   int64  `json:"id"`
+	Text string `json:"text"`
+	Done bool   `json:"done"`
+}
+
 func todoRuntime() *Runtime {
 	var mu sync.Mutex
-	items := []any{}
-	type item = map[string]any
+	items := []todoItem{}
+	list := func() (any, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return map[string]any{"items": append([]todoItem{}, items...), "count": len(items)}, nil
+	}
 	return NewRuntime(
 		AppInfo{Name: "todo-go", Description: "A small to-do list served by the Go example runtime.", Version: "1"},
 		1,
@@ -164,11 +225,7 @@ func todoRuntime() *Runtime {
 				Annotations: map[string]any{"readOnlyHint": true},
 				InputSchema: map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false},
 				Run: func(actor *string, args map[string]any) (any, error) {
-					mu.Lock()
-					defer mu.Unlock()
-					out := make([]any, len(items))
-					copy(out, items)
-					return map[string]any{"items": out, "count": len(out)}, nil
+					return list()
 				},
 			},
 			{
@@ -184,7 +241,7 @@ func todoRuntime() *Runtime {
 					text, _ := args["text"].(string)
 					mu.Lock()
 					defer mu.Unlock()
-					it := item{"id": len(items) + 1, "text": text, "done": false}
+					it := todoItem{ID: int64(len(items) + 1), Text: text}
 					items = append(items, it)
 					return map[string]any{"item": it, "count": len(items)}, nil
 				},
@@ -200,11 +257,10 @@ func todoRuntime() *Runtime {
 					id, _ := asInt(args["id"])
 					mu.Lock()
 					defer mu.Unlock()
-					for _, v := range items {
-						it := v.(item)
-						if n, _ := it["id"].(int); int64(n) == id {
-							it["done"] = true
-							return map[string]any{"item": it}, nil
+					for i := range items {
+						if items[i].ID == id {
+							items[i].Done = true
+							return map[string]any{"item": items[i]}, nil
 						}
 					}
 					return nil, refuse("todo/no-such-item", fmt.Sprintf("no item has id %d", id), nil)
@@ -214,13 +270,7 @@ func todoRuntime() *Runtime {
 		[]*Resource{{
 			URI: "todo://items", Name: "items", Description: "The to-do list as JSON", Mime: "application/json",
 			Scopes: []string{"read"},
-			Read: func() (any, error) {
-				mu.Lock()
-				defer mu.Unlock()
-				out := make([]any, len(items))
-				copy(out, items)
-				return map[string]any{"items": out, "count": len(out)}, nil
-			},
+			Read:   list,
 		}},
 	)
 }
