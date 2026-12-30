@@ -223,3 +223,16 @@ on a terminal or a log the operator reads.
   drains into) may hold what agents send, and `:redact`s every args path
   that carries a secret or personal data. `:errors?` keeps refusal
   messages, which may quote what the tool threw.
+- `:redact` reaches the args, the args echoed under a key named `input` or
+  `args` in an answer or in a refusal's data, and, with a path that starts
+  with `:answer`, `:error`, `:caller` or `:approval`, that part of the entry.
+  Keys are compared by name, so `[:token]` masks `"token"` as well. An
+  exception kept as data is its class, message and data, so a path can mask
+  inside its data.
+- `:redact` does not find a secret inside a message or another text (mask the
+  whole message with `[:error :message]`), inside a map key, or in args
+  echoed under any other key.
+- Everything the journal keeps of a call is bounded. An entry that was cut
+  says so with `:args/truncated?`, `:answer/truncated?`, `:error/truncated?`
+  or `:caller/truncated?`. The replay of a specified machine's journal answers
+  `:incomplete` for an entry that was cut or masked.

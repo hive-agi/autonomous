@@ -194,7 +194,17 @@
 
 (def CallDetail
   "What an app lets the journal keep about each tool call, beyond actor, tool,
-   outcome and duration. Every flag is off by default."
+   outcome and duration. Every flag is off by default.
+
+   :redact holds paths. One that starts with :answer, :error, :caller or
+   :approval masks inside that part of the entry; any other masks inside the
+   args, and inside a map kept under a key named input or args in an answer
+   or in a refusal's data, where a tool echoes its args. Keys are compared by
+   name: :token names the string key token and :user/token too.
+
+   Not covered, whatever the paths: a secret inside a text (a message, an
+   exception's message), unless the path masks the whole text; a secret
+   inside a map key; args echoed under any other key."
   [:map {:closed true}
    [:args? {:optional true} :boolean]
    [:answers? {:optional true} :boolean]

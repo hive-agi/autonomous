@@ -110,7 +110,11 @@
      :redact   paths whose values are replaced by \"<redacted>\": into the
                args, and (a path that starts with :answer) into the answer,
                (a path that starts with :error) into the refusal, and (a
-               path that starts with :caller) into the caller
+               path that starts with :caller) into the caller. Keys are compared
+               by name. A path into the args also masks them where an answer
+               or a refusal's data echoes them under input or args. A secret
+               inside a message or inside a map key is not covered: mask the
+               whole message with [:error :message]
 
    Any detail also records the caller's session. Turn :args?, :answers? or
    :errors? on only when the journal may hold what agents send or get back

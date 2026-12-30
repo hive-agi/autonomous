@@ -17,6 +17,7 @@
     autonomous.ring-contract-test
     autonomous.domain.decision-trifecta-test
     autonomous.domain.primitives-trifecta-test
+    autonomous.domain.journal-detail-test
     autonomous.domain.naming-test
     autonomous.domain.wire-test
     autonomous.domain.fleet-trifecta-test
