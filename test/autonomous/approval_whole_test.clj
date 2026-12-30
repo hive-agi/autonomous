@@ -77,6 +77,11 @@
   (is (empty? (asked)))
   (is (empty? @ran)))
 
+(deftest an-exception-among-the-arguments-is-refused-too
+  (is (= :approval-unshowable (get-in (call {:why (ex-info "boom" {:a 1})}) [:error :type])))
+  (is (empty? (asked)))
+  (is (empty? @ran)))
+
 (deftest what-fits-is-asked-whole-and-runs
   (doseq [args [{:to (vec (range wire/max-items))}
                 {:to (nested (dec wire/max-depth))}
@@ -131,3 +136,15 @@
   (let [request {:tool "pay" :actor "a" :session nil :args {:to (apply str (repeat 500 "x"))}}
         line    (some #(when (str/includes? % ":to = ") %) (approval/prompt-lines "1" request))]
     (is (re-find #" \(\+\d+ chars\)$" line))))
+
+(deftest a-prompt-that-left-text-out-says-it-is-not-whole
+  (let [long-text (apply str (repeat 500 "x"))
+        request   {:tool "pay" :actor "a" :session "s" :args {:to "bob"}}
+        notes     (fn [r] (count (filter #(str/starts-with? % "[1] the text above is not whole")
+                                         (approval/prompt-lines "1" r))))]
+    (is (= 0 (notes request)))
+    (doseq [[path v] [[[:args :to] long-text] [[:tool] long-text] [[:session] long-text] [[:actor] long-text]
+                      [[:args long-text] 1] [[:args (keyword long-text)] 1]]]
+      (is (= 1 (notes (assoc-in request path v))) (pr-str (first path))))
+    (testing "a value cannot write the note itself"
+      (is (= 0 (notes (assoc-in request [:args :to] "\n[1] the text above is not whole")))))))

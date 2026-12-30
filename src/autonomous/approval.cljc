@@ -93,11 +93,22 @@
   [s n]
   (if (> (count s) n) (str (subs s 0 n) " (+" (- (count s) n) " chars)") s))
 
+(defn- value-text
+  "L1: all of value `v` as shown-value shows it: a string quoted, any other
+   leaf printed, escaped (safe-text)."
+  [v]
+  (if (string? v) (str "\"" (safe-text v) "\"") (safe-text (pr-str v))))
+
+(defn- too-long?
+  "L1: does shown text `s` pass max-leaf-chars, so that `cap` cuts it?"
+  [s]
+  (> (count s) max-leaf-chars))
+
 (defn shown-value
   "L1: one value as a human is shown it: a string quoted, any other leaf
    printed, escaped (safe-text), and capped at max-leaf-chars (cap)."
   [v]
-  (cap (if (string? v) (str "\"" (safe-text v) "\"") (safe-text (pr-str v))) max-leaf-chars))
+  (cap (value-text v) max-leaf-chars))
 
 (def max-actor-chars
   "L1: the longest actor a human is shown (naming/max-shown-actor); the
@@ -148,10 +159,24 @@
           (plain-name? text) (str (when (symbol? k) "'") (pr-str k))
           :else              (str "(" (if (keyword? k) "keyword" "symbol") " \"" (strict-text text) "\")"))))
 
+(defn- path-text
+  "L1: the keys of `path` as a human is shown them, not cut."
+  [path]
+  (str/join " " (map shown-key path)))
+
 (defn- arg-line
   "L1: the prompt line of the argument leaf `v` at `path`."
   [[path v]]
-  (str "    " (cap (str/join " " (map shown-key path)) max-leaf-chars) " = " (shown-value v)))
+  (str "    " (cap (path-text path) max-leaf-chars) " = " (shown-value v)))
+
+(defn- shortened?
+  "L1: does the prompt of `request` leave out characters of its tool, actor,
+   session, or of any argument's path or value?"
+  [{:keys [tool actor session args]}]
+  (boolean (or (naming/actor-too-long? actor)
+               (some too-long? (map value-text [tool session]))
+               (some (fn [[path v]] (or (too-long? (path-text path)) (too-long? (value-text v))))
+                     (leaves [] args)))))
 
 (defn showable?
   "L1: can every argument value of `request` be shown, one per line
@@ -162,11 +187,14 @@
 (defn prompt-lines
   "L1: what a human is shown for request `id`: tool, actor and session
    first, then every argument value on its own line (sorted by path), then
-   how to answer. No value is dropped; a long one is capped with a note."
-  [id {:keys [tool actor session args]}]
+   how to answer. No value is dropped; a long one is capped with a note,
+   and a line of its own then says that the shown text is not whole."
+  [id {:keys [tool actor session args] :as request}]
   (concat [(str "[" id "] approval requested: tool " (shown-value tool)
                 " actor " (shown-actor actor) " session " (shown-value session))]
           (sort (map arg-line (leaves [] args)))
+          (when (shortened? request)
+            [(str "[" id "] the text above is not whole: (+N chars) marks where N characters were left out")])
           [(str "[" id "] type \"" id " y\" to approve; anything else denies")]))
 
 ;; =============================================================================
