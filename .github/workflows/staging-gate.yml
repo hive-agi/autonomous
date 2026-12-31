@@ -225,3 +225,35 @@ jobs:
         run: pip install 'websockets>=13'
       - name: Test
         run: bb test-sdk
+
+  # example/protocol-go, on the oldest Go its go.mod names: its own tests, then
+  # its conformance kit judged by `autonomous conformance`.
+  protocol-go:
+    name: Protocol example (Go)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: example/protocol-go/go.mod
+          cache: false
+      - uses: DeLaGuardo/setup-clojure@13.0
+        with:
+          bb: latest
+      - name: Format and vet
+        working-directory: example/protocol-go
+        run: |
+          test -z "$(gofmt -l . | tee /dev/stderr)"
+          go vet ./...
+      - name: Test
+        working-directory: example/protocol-go
+        run: go test -race ./...
+      - name: Conformance
+        env:
+          AUTONOMOUS_TOKEN: conformance-kit-token
+        run: |
+          (cd example/protocol-go && go build -o "$RUNNER_TEMP/protocol-go" .)
+          "$RUNNER_TEMP/protocol-go" -kit -addr 127.0.0.1:3000 &
+          curl --silent --output /dev/null --retry 30 --retry-delay 1 --retry-connrefused http://127.0.0.1:3000/autonomous
+          bb conformance --url http://127.0.0.1:3000/autonomous --token-env AUTONOMOUS_TOKEN
