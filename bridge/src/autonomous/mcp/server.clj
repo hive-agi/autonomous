@@ -14,7 +14,8 @@
             [autonomous.domain.decision :as decision]
             [autonomous.domain.manifest :as manifest]
             [autonomous.mcp.builtins :as builtins]
-            [autonomous.mcp.protocol :as p]))
+            [autonomous.mcp.protocol :as p]
+            [propolis.mcp.results :as results]))
 
 (def version "0.1.0")
 
@@ -62,14 +63,28 @@
   [srv session]
   (fleet/surface (:fleet srv) session))
 
+(defn- revision
+  "L0 Promote: the MCP revision `session` negotiated, else the newest: a
+   client may call before it initializes."
+  [session]
+  (or (:protocolVersion session) (first p/supported-versions)))
+
 (defn list-tools
-  "L2 Pipeline: MCP tool definitions `session` may call: built-ins its
-   scopes allow, then the app's (an app tool cannot shadow a built-in
-   name). In a fleet, the tools of every app that is up, prefixed by app."
+  "L2 Pipeline: MCP tool definitions `session` may call, in the revision it
+   negotiated: built-ins its scopes allow, then the app's (an app tool
+   cannot shadow a built-in name). In a fleet, the tools of every app that
+   is up, prefixed by app."
   [srv session]
-  (let [own (:tools (manifest/project (builtin-snapshot srv) (s/grant session)))
-        app (remove #(contains? (:builtins srv) (:name %)) (:tools (app-surface srv session)))]
-    (mapv p/->mcp-tool (concat own app))))
+  (let [own      (:tools (manifest/project (builtin-snapshot srv) (s/grant session)))
+        app      (remove #(contains? (:builtins srv) (:name %)) (:tools (app-surface srv session)))
+        protocol (revision session)]
+    (mapv #(p/->mcp-tool % protocol) (concat own app))))
+
+(defn- fleet-for
+  "L1 Promote: the fleet a builtin runs on: with the :caller of this call,
+   when there is one, for a builtin that calls app tools itself."
+  [srv caller]
+  (cond-> (:fleet srv) caller (assoc :caller caller)))
 
 (defn- call-builtin
   "L2 Pipeline: {:answer :session} of planning and running builtin
@@ -80,7 +95,7 @@
    (let [plan (decision/plan-call (builtin-snapshot srv) tool-name args (s/grant session) 0)]
      (case (:plan/action plan)
        :refuse {:answer (:refusal plan) :session session}
-       :invoke ((get-in plan [:tool :run]) (:fleet srv) session (:args plan))))))
+       :invoke ((get-in plan [:tool :run]) (fleet-for srv caller) session (:args plan))))))
 
 (defn call-tool
   "L2 Pipeline: Answer and next session of calling `tool-name` with
@@ -114,13 +129,13 @@
   {:response response :session session})
 
 (defn- call-response
-  "L1 Promote: the step result of a tools/call `answer`: an unknown tool is
-   a protocol error, every other Answer a CallToolResult."
-  ([session id answer] (call-response session id answer (first p/supported-versions)))
-  ([session id answer version]
-   (if (= :unknown-tool (get-in answer [:error :type]))
-     (respond session (p/refusal-error id answer (get-in answer [:error :data])))
-     (reply session id (p/tool-result answer version)))))
+  "L1 Promote: the step result of a tools/call `answer`, in the revision
+   `session` speaks: an unknown tool is a protocol error, every other Answer
+   a CallToolResult."
+  [session id answer]
+  (if (= :unknown-tool (get-in answer [:error :type]))
+    (respond session (p/refusal-error id answer (get-in answer [:error :data])))
+    (reply session id (p/tool-result answer (revision session)))))
 
 (defmethod handle-method "initialize" [srv session {:keys [id params]}]
   (let [protocol (p/negotiate (:protocolVersion params))
@@ -131,7 +146,7 @@
   (reply session id {}))
 
 (defmethod handle-method "tools/list" [srv session {:keys [id]}]
-  (reply session id {:tools (list-tools srv session)}))
+  (reply session id (results/list-tools-result (revision session) (list-tools srv session))))
 
 (defmethod handle-method "tools/call" [srv session {:keys [id params]}]
   (let [{:keys [caller]} (caller/from-meta params)
@@ -142,21 +157,20 @@
   (reply session id {:resources (mapv p/->mcp-resource (:resources (app-surface srv session)))}))
 
 (defn- read-response
-  "L1 Promote: the step result of a resources/read Answer `a` for `uri`."
-  ([session id uri a] (read-response session id uri a (first p/supported-versions)))
-  ([session id uri a version]
-   (if (answer/ok? a)
-     (reply session id (p/resource-contents uri a version))
-     (respond session (p/refusal-error id a (:error a))))))
+  "L1 Promote: the step result of a resources/read Answer `a` for `uri`, in
+   the revision `session` speaks."
+  [session id uri a]
+  (if (answer/ok? a)
+    (reply session id (p/resource-contents uri a (revision session)))
+    (respond session (p/refusal-error id a (:error a)))))
 
 (defmethod handle-method "resources/read" [srv session {:keys [id params]}]
-  (let [version (or (:protocolVersion session) (first p/supported-versions))]
-    (read-response session id (:uri params)
-                   (fleet/read-resource (:fleet srv) session (:uri params)) version)))
+  (read-response session id (:uri params)
+                 (fleet/read-resource (:fleet srv) session (:uri params))))
 
 (defmethod handle-method :default [_ session msg]
   (respond session (when-not (p/notification? msg)
-                         (p/error (:id msg) :method-not-found (str "method not found: " (:method msg))))))
+                         (p/error (:id msg) :jsonrpc/method-not-found (str "method not found: " (:method msg))))))
 
 (defn- unhandled-notification?
   "L1 Promote: true for a notification no handle-method method claims; it
@@ -169,7 +183,7 @@
    internal error, none for a notification."
   [session msg e]
   (respond session (when (contains? msg :id)
-                     (p/error (:id msg) :internal (or (ex-message e) (str e))))))
+                     (p/error (:id msg) :jsonrpc/internal-error (or (ex-message e) (str e))))))
 
 (defn- message?
   "L1 Promote: is JSON value `msg` a JSON-RPC request or notification?"
@@ -183,7 +197,7 @@
   [srv session msg]
   (cond
     (not (message? msg))
-    (respond session (p/error (when (map? msg) (:id msg)) :invalid-request "not a JSON-RPC 2.0 request"))
+    (respond session (p/error (p/readable-id msg) :jsonrpc/invalid-request "not a JSON-RPC 2.0 request"))
 
     (unhandled-notification? msg) (respond session nil)
 

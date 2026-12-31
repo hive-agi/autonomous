@@ -27,7 +27,7 @@
           (Thread/sleep (long watch-ms))
           (let [fp (server/tools-fingerprint srv @session-atom)]
             (when (and @seen (not= fp @seen))
-              (write! (p/notification "notifications/tools/list_changed" nil)))
+              (write! p/list-changed))
             (reset! seen fp))
           (catch Exception e (log "tool watcher:" (ex-message e))))))))
 
@@ -53,7 +53,7 @@
            (when-not (str/blank? line)
              (let [msg (:ok (json/read-message line) ::unparseable)]
                (if (= ::unparseable msg)
-                 (write! (p/error nil :parse "parse error: one JSON-RPC message per line"))
+                 (write! (p/error nil :jsonrpc/parse-error "parse error: one JSON-RPC message per line"))
                  (let [{:keys [response] next-session :session} (server/handle srv @session msg)]
                    (reset! session next-session)
                    (when response (write! response))))))

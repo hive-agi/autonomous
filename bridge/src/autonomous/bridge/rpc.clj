@@ -9,13 +9,14 @@
    failure."
   (:require [autonomous.domain.answer :as answer]
             [autonomous.mcp.json :as json]
-            [clojure.string :as str]))
+            [clojure.string :as str]
+            [propolis.mcp.methods :as methods]))
 
 (def protocol-version "2025-06-18")
 
 (def client-info {:name "autonomous-bridge" :version "0.1.0"})
 
-(def list-changed "notifications/tools/list_changed")
+(def list-changed (methods/method-name :notifications/tools-list-changed))
 
 (def sse-accept "text/event-stream")
 

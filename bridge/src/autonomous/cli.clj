@@ -27,6 +27,10 @@
                                otlp-json (default) | jsonl | edn
             --trace-poll-ms N  collect spans every N ms, not only when an
                                agent asks (autonomous_trace)
+            --sandbox-guest FILE  let agents send programs (autonomous_run),
+                               each run in this cljw.wasm (doc/sandbox.md);
+                               off without it. --sandbox-cljw PATH names the
+                               cljw that hosts it (default: on the PATH)
             --actor NAME --scopes read,write   (stdio identity; --actor or
                                AUTONOMOUS_ACTOR also names the caller of
                                HTTP without tokens)
@@ -51,6 +55,8 @@
             [autonomous.bridge.fleet :as fleet]
             [autonomous.bridge.trace :as trace]
             [autonomous.domain.naming :as naming]
+            [autonomous.sandbox.cljw :as cljw]
+            [autonomous.sandbox.tool :as sandbox]
             [clojure.string :as str]
             [clojure.java.io :as io]))
 
@@ -89,20 +95,29 @@
   (cond-> (select-keys target [:target/kind :target/id :nrepl/host :nrepl/port :nrepl/port-file])
     (:url target) (assoc :url (url/redacted (:url target)))))
 
+(defn- sandbox-builtins
+  "L3 Boundary: the built-ins SandboxConfig `cfg` adds: autonomous_run, or
+   none without one. Throws when its guest file does not exist."
+  [cfg]
+  (if cfg [(sandbox/entry (sandbox/sandbox cfg (cljw/runner cfg)))] []))
+
 (defn build-server
   "MCP server for validated `cfg`: one target in single mode, or a fleet of
    :targets sharing one ledger."
   [cfg]
   (let [ledger (some-> (:ledger cfg) ledger/open)
         coll   (trace/collector (select-keys (:trace cfg) [:exporters :cap]))
+        tools  (sandbox-builtins (:sandbox cfg))
         srv    (if-let [targets (seq (:targets cfg))]
                  (server/fleet-server
                   (fleet/make (mapv (fn [t] [(:target/id t) (member-context cfg ledger t)]) targets)
-                              {:mode :fleet :probe-ms (:probe-ms cfg) :trace coll}))
+                              {:mode :fleet :probe-ms (:probe-ms cfg) :trace coll})
+                  tools)
                  (let [t (:target cfg)]
                    (server/fleet-server
                     (fleet/make [[(:target/id t "app") (member-context cfg ledger t)]]
-                                {:mode :single :trace coll}))))]
+                                {:mode :single :trace coll})
+                    tools)))]
     (doseq [[n a] (:failed coll)]
       (err "autonomous: span exporter" n "not started:" (get-in a [:error :message])))
     (when-let [ms (get-in cfg [:trace :poll-ms])]

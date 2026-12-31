@@ -58,6 +58,7 @@ MCP server: CallToolResult {content, structuredContent}
 | adapter (cljs + cljc) | `autonomous.re-frame`, `autonomous.re-frame.model` | events and subscriptions as tools, app-db as a resource, event origin in the journal; the pure half is `.model` |
 | bridge | `autonomous.bridge.port`, `schema`, `session`, `auth`, `client`, `endpoint`, `eval-source`, `channel`, `nrepl`, `nrepl-wire`, `local`, `ws` (with `ws.codec`, `ws.hello`, `ws.hub`), `http`, `protocol`, `ledger`, `ledger.memory`, `ledger.datahike` | ports; value objects of the bridge; sessions; bearer tokens; the client pipeline; nREPL port discovery; request source text and its parsing; channel adapters; ledger adapters |
 | MCP | `autonomous.mcp.protocol`, `json`, `builtins`, `server`, `stdio`, `http`, `http.start`, `http.jdk`, `http.kit` | JSON-RPC mapping as pure functions; JSON codec; the session tools as data; the server pipeline; stdio and HTTP transports with JDK and http-kit socket adapters |
+| sandbox | `autonomous.sandbox.schema`, `narrow`, `output`, `frame`, `guest`, `ending`, `replay`, `run`, `port`, `cljw`, `tool` | an agent's program in a guest ([sandbox](sandbox.md)): values; pure rules; the pipeline; the port and its `cljw` adapter; the session tool |
 | app endpoints (Ring) | `autonomous.ws.ring`, `autonomous.ring`, `autonomous.ring.protocol` | where runtimes dial in; MCP from the app's own stack; the [protocol](protocol.md) over HTTP |
 | service descriptions | `autonomous.openapi`, `autonomous.protobuf` and their namespaces | a description of a service that already exists ([OpenAPI](openapi.md), [protobuf](protobuf.md)) becomes tool specs; calls go to the service over HTTP or to handlers in process |
 | conformance | `autonomous.conformance`, `.pattern`, `.report`, `.http`, `.kit`, `.cli` | the protocol's cases as data, run against any runtime through any channel; what an answer must look like and the verdict are pure |
@@ -83,6 +84,9 @@ exception.
 | `IRuntimeChannel` | `-send request runtime-id` | `NreplChannel` (JVM, `nrepl.core`), `WireChannel` (babashka and ClojureWasm, bb-mcp's bencode client), `LocalChannel` (in process), `WsChannel` (the runtime dialed in), `ProtocolChannel` (the app behind a URL) |
 | `IRuntimeDirectory` | `-runtimes` | the same |
 | `ILedger` | `-append! entries`, `-query q` | memory, datahike |
+
+The sandbox has one port of its own, `autonomous.sandbox.port/IGuestRunner`
+(`-run-step step`), with one adapter, a `cljw` process per step.
 
 `autonomous.bridge.channel/make` picks the channel by `:target/kind`, and
 reader conditionals pick the nREPL adapter per runtime. The wire is one

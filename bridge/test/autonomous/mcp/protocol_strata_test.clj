@@ -1,16 +1,67 @@
 (ns autonomous.mcp.protocol-strata-test
   "Focused tests for the pure strata of MCP: JSON-RPC message predicates,
    the per-variant CallToolResults, and the server's response steps."
-  (:require [autonomous.mcp.protocol :as p]
+  (:require [autonomous.bridge.rpc :as rpc]
+            [autonomous.mcp.protocol :as p]
             [autonomous.mcp.server :as server]
-            [clojure.test :refer [deftest is testing]]))
+            [clojure.test :refer [deftest is testing]]
+            [propolis.mcp.methods :as mcp-methods]
+            [propolis.mcp.revisions :as revisions]))
+
+(deftest every-supported-version-is-a-revision-with-a-handshake
+  (is (seq p/supported-versions))
+  (doseq [version p/supported-versions]
+    (is (contains? revisions/revisions version) version)
+    (is (revisions/feature? version :initialize) version)))
+
+(deftest list-changed-is-the-notification-the-client-side-reads
+  (is (= {:jsonrpc "2.0" :method "notifications/tools/list_changed"} p/list-changed))
+  (is (= "notifications/tools/list_changed" rpc/list-changed))
+  (is (rpc/list-changed? p/list-changed)))
+
+(deftest methods-served-and-sent-are-server-methods-of-every-supported-version
+  (let [served (remove #{:default} (keys (methods server/handle-method)))
+        sent   (map :method [(rpc/initialize-msg 1) (rpc/initialized-msg) (rpc/list-msg 1)
+                             (rpc/call-msg 1 "t" {}) (rpc/read-msg 1 "u")])]
+    (is (seq served))
+    (doseq [version p/supported-versions, method (concat served sent)]
+      (is (contains? (mcp-methods/served-by version :server) method) (str method " in " version)))))
 
 (deftest requests-need-version-two-and-a-string-method
   (is (p/request? {:jsonrpc "2.0" :method "ping" :id 1}))
-  (is (p/request? {:jsonrpc "2.0" :method "note"}))
-  (is (not (p/request? {:jsonrpc "1.0" :method "ping"})))
-  (is (not (p/request? {:jsonrpc "2.0" :method :ping})))
+  (is (not (p/request? {:jsonrpc "2.0" :method "note"})) "no id: a notification")
+  (is (not (p/request? {:jsonrpc "1.0" :method "ping" :id 1})))
+  (is (not (p/request? {:jsonrpc "2.0" :method :ping :id 1})))
   (is (not (p/request? "ping"))))
+
+(deftest a-message-that-is-no-json-rpc-is-refused-under-an-id-the-client-can-read
+  (let [answer (fn [msg] (:response (server/handle nil :s (merge {:jsonrpc "2.0" :id 1 :method "ping"} msg))))
+        refused (fn [id msg] (is (= [id -32600] ((juxt :id (comp :code :error)) (answer msg))) (pr-str msg)))]
+    (is (= {:jsonrpc "2.0" :id 1 :result {}} (answer {})))
+    (is (= "a" (:id (answer {:id "a"}))))
+    (testing "a malformed id is answered with a null id"
+      (doseq [id [nil true [1] {:a 1}]] (refused nil {:id id})))
+    (testing "a reserved method name, params that are no object or array, another version"
+      (refused 1 {:method "rpc.ping"})
+      (doseq [params ["x" 7 true false]] (refused 1 {:params params}))
+      (refused 1 {:jsonrpc "1.0"}))
+    (testing "null params count as none, in a request and in a notification"
+      (is (= {:jsonrpc "2.0" :id 1 :result {}} (answer {:params nil})))
+      (is (p/notification? {:jsonrpc "2.0" :method "notifications/initialized" :params nil}))
+      (is (= {:response nil :session :s}
+             (server/handle nil :s {:jsonrpc "2.0" :method "notifications/initialized" :params nil}))))
+    (testing "a notification nobody handles gets no answer"
+      (is (= {:response nil :session :s}
+             (server/handle nil :s {:jsonrpc "2.0" :method "notifications/initialized"}))))))
+
+(deftest errors-are-named-by-their-propolis-kind
+  (doseq [[kind code] {:jsonrpc/parse-error      -32700
+                       :jsonrpc/invalid-request  -32600
+                       :jsonrpc/method-not-found -32601
+                       :jsonrpc/invalid-params   -32602
+                       :jsonrpc/internal-error   -32603}]
+    (is (= {:jsonrpc "2.0" :id 1 :error {:code code :message "m"}} (p/error 1 kind "m")))
+    (is (= {:k 1} (get-in (p/error 1 kind "m" {:k 1}) [:error :data])))))
 
 (deftest refusal-errors-are-invalid-params-with-the-refusal-message
   (is (= {:jsonrpc "2.0" :id 3 :error {:code -32602 :message "no" :data {:k 1}}}
