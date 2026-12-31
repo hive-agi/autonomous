@@ -80,6 +80,12 @@
         protocol (revision session)]
     (mapv #(p/->mcp-tool % protocol) (concat own app))))
 
+(defn- fleet-for
+  "L1 Promote: the fleet a builtin runs on: with the :caller of this call,
+   when there is one, for a builtin that calls app tools itself."
+  [srv caller]
+  (cond-> (:fleet srv) caller (assoc :caller caller)))
+
 (defn- call-builtin
   "L2 Pipeline: {:answer :session} of planning and running builtin
    `tool-name`; the domain refuses scope and argument errors. `caller` is the
@@ -89,7 +95,7 @@
    (let [plan (decision/plan-call (builtin-snapshot srv) tool-name args (s/grant session) 0)]
      (case (:plan/action plan)
        :refuse {:answer (:refusal plan) :session session}
-       :invoke ((get-in plan [:tool :run]) (:fleet srv) session (:args plan))))))
+       :invoke ((get-in plan [:tool :run]) (fleet-for srv caller) session (:args plan))))))
 
 (defn call-tool
   "L2 Pipeline: Answer and next session of calling `tool-name` with

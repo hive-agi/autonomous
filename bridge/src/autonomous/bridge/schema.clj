@@ -14,7 +14,8 @@
    Config       everything `autonomous.cli serve` runs on."
   (:require [autonomous.bridge.url :as url]
             [autonomous.domain.schema :as ds]
-            [autonomous.domain.naming :as naming]))
+            [autonomous.domain.naming :as naming]
+            [autonomous.sandbox.schema :as sandbox]))
 
 (def Mode [:enum :shadow :clj])
 
@@ -232,6 +233,7 @@
     [:stdio/scopes {:optional true} [:set :keyword]]
     [:ledger {:optional true} LedgerConfig]
     [:trace {:optional true} TraceConfig]
+    [:sandbox {:optional true} sandbox/SandboxConfig]
     [:call-timeout-ms {:optional true} [:int {:min 100}]]]
    [:fn {:error/message "configure :target or :targets"}
     (fn [c] (or (:target c) (seq (:targets c))))]])

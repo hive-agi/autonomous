@@ -196,6 +196,7 @@ run, and declared tools are described for both generations in
 | [re-frame](doc/re-frame.md) | the re-frame 1 and re-frame2 adapters, one artifact per domino: journal effect, actor coeffect, journal interceptor, settle and dry run, tools declared at registration |
 | [naming](doc/naming.md) | how a tool id becomes its MCP name: `[A-Za-z0-9_-]{1,64}`, hyphens kept, fleet names |
 | [security](doc/security.md) | remote exposure, tokens, Origin checks, tunnels, secrets via hive-compose |
+| [sandbox](doc/sandbox.md) | an agent's program in a WebAssembly guest: budgets, what is confined and what is not |
 | [swarms](doc/swarms.md) | many agents on one app: spread over instances or share one under leases |
 | [fleet](doc/fleet.md) | one bridge over many apps: UI builds and microservices, each with its own tools and nREPL |
 | [fleet demo](doc/fleet-demo.md) | one bridge drives the todo UI, a JVM orders service and a bb inventory service |
@@ -232,6 +233,14 @@ run, and declared tools are described for both generations in
 - **Cheap hosts:** the same bridge runs on babashka (`bb serve`, stdio and
   HTTP, same security pipeline) and on ClojureWasm (stdio). `bb e2e` proves the
   swarm story live from a bb bridge.
+
+### Programs in a sandbox
+
+An agent can send one small Clojure program instead of many single calls. It
+runs as a WebAssembly guest with no network, environment or files, under
+budgets of fuel, memory, time, output and calls, and each call it makes is the
+agent's own: same scopes, lease and journal. Off by default; it needs `cljw`
+and a guest file ([doc/sandbox.md](doc/sandbox.md)).
 
 ## Develop and test
 

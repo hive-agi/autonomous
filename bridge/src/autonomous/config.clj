@@ -66,7 +66,8 @@
    "--port-file" :port-file "--http" :http "--ledger" :ledger "--datahike-path" :datahike-path
    "--actor" :actor "--scopes" :scopes "--target-id" :target-id "--timeout-ms" :timeout-ms "--probe-ms" :probe-ms
    "--ws" :ws "--trace-otlp" :trace-otlp "--trace-dir" :trace-dir "--trace-format" :trace-format
-   "--trace-poll-ms" :trace-poll-ms "--url" :url "--token-env" :token-env})
+   "--trace-poll-ms" :trace-poll-ms "--url" :url "--token-env" :token-env
+   "--sandbox-guest" :sandbox-guest "--sandbox-cljw" :sandbox-cljw})
 
 (def ^:private switches {"--clj" :clj? "--fleet" :fleet?})
 
@@ -213,6 +214,15 @@
               (:trace-poll-ms opts) (assoc :poll-ms (parse-long* (:trace-poll-ms opts))))]
     (when (seq t) t)))
 
+(defn sandbox-config
+  "Promote: SandboxConfig of the file's :sandbox with the command line's
+   --sandbox-guest FILE and --sandbox-cljw PATH over it; nil when neither
+   names any, and then agents run no programs."
+  [file-sandbox {:keys [sandbox-guest sandbox-cljw]}]
+  (cond-> file-sandbox
+    sandbox-guest (assoc :guest sandbox-guest)
+    sandbox-cljw  (assoc :cljw sandbox-cljw)))
+
 (defn- clean-target [t] (into {} (remove (comp nil? val)) t))
 
 (defn- file-target
@@ -271,6 +281,7 @@
                    http               (assoc :transport :http :http (merge (:http file) http))
                    ledger             (assoc :ledger ledger)
                    (trace-config (:trace file) opts) (assoc :trace (trace-config (:trace file) opts))
+                   (sandbox-config (:sandbox file) opts) (assoc :sandbox (sandbox-config (:sandbox file) opts))
                    (:actor opts)      (assoc :stdio/actor (:actor opts))
                    (:scopes opts)     (assoc :stdio/scopes (split-scopes (:scopes opts)))
                    (:timeout-ms opts) (assoc :call-timeout-ms (parse-long* (:timeout-ms opts)))
