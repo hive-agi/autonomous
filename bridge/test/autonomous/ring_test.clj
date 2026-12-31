@@ -168,6 +168,26 @@
       (is (= 200 (:status (h {:request-method :get :uri "/todos"})))))
     (is (not (contains? (:tools (registry/snapshot)) post)) "nothing reached the global registry")))
 
+(deftest a-schema-edn-cannot-carry-hides-no-tool
+  (doseq [[schema shown] [[[:re #"^[a-z]+$"] {:type "string" :pattern "^[a-z]+$"}]
+                          [[:fn pos?] {}]
+                          [pos-int? {:type "integer" :minimum 1}]]]
+    (let [route (fn [path m] [path {:post (merge {:summary path :autonomous {:expose true}
+                                                  :handler (fn [_] {:status 200 :body {}})} m)}])
+          h     (ar/wrap-autonomous (fn [_] {:status 404})
+                                    {:app {:name "todo"}
+                                     :routes [(route "/a" {:parameters {:body [:map [:id schema]]}})
+                                              (route "/b" {})]
+                                     :anonymous {:actor "agent-1" :scopes #{:read :write}}})
+          sid   (session! h)
+          tools (get-in (mcp! h sid (rpc 2 "tools/list" nil)) [:json :result :tools])
+          post  (some #(when (= "post_a" (:name %)) %) tools)]
+      (is (= shown (get-in post [:inputSchema :properties :id])) (pr-str schema))
+      (is (some #{"post_b"} (map :name tools)) "and the tools beside it stay listed")
+      (is (true? (get-in (mcp! h sid (rpc 3 "tools/call" {:name "post_a" :arguments {:id -1}}))
+                         [:json :result :isError]))
+          "the runtime still validates with the schema itself"))))
+
 (deftest unwrapped-handler-exposes-nothing
   (let [db (atom [])
         app (json-body (dispatch (app-routes db)))]

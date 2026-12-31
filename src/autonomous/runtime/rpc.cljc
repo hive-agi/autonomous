@@ -8,6 +8,7 @@
             [autonomous.domain.decision :as decision]
             [autonomous.domain.journal :as journal]
             [autonomous.domain.manifest :as manifest]
+            [autonomous.domain.message :as message]
             [autonomous.domain.pending :as pending]
             [autonomous.domain.schema :as s]
             [autonomous.domain.scope :as scope]
@@ -71,7 +72,7 @@
 (defmethod handle :trace-mark [req grant]
   (requires grant #{:read}
             #(answer/ok {:trace-id (trace/mark! (:label req) {:actor (:actor grant)
-                                                               :attrs (some-> (:attrs req) wire/->wire)})
+                                                               :attrs (some-> (:attrs req) journal/shown)})
                          :recorded? (trace/enabled?)})))
 
 (defmethod handle :trace-config [req grant]
@@ -93,12 +94,33 @@
     (catch #?(:clj Throwable :cljs :default) e
       (answer/from-exception e))))
 
+(defn rpc-json
+  "`rpc` over the protocol's JSON form: a Request as JSON data (string
+   keys), its Answer as JSON data. The platform's own JSON codec turns
+   either into text. Never throws."
+  [json]
+  (message/write
+   (let [req (message/read-request json)]
+     (if (map? req)
+       (rpc req)
+       (answer/refusal :bad-request "a request is a JSON object")))))
+
+(def ^:private unreadable
+  (str "the request is not EDN that can be read, or it nests more than " wire/max-depth " deep"))
+
+(defn- read-text
+  "L1 Collect: Ok of the EDN value in text `s`, or a :bad-request refusal in
+   words: a reader that ran out of stack has none of its own."
+  [s]
+  (try
+    (let [x (wire/read-edn s)]
+      (if (wire/nested-within? wire/max-depth x) (answer/ok x) (answer/refusal :bad-request unreadable)))
+    (catch #?(:clj Throwable :cljs :default) e
+      (answer/refusal :bad-request (or (ex-message e) unreadable)))))
+
 (defn ^:export rpc-str
   "`rpc` over text: read an EDN Request, answer printed EDN. A bridge
    evaluates this through a REPL, so neither side depends on how that REPL
    prints values."
   [s]
-  (wire/print-edn
-   (try (rpc (wire/read-edn s))
-        (catch #?(:clj Throwable :cljs :default) e
-          (answer/refusal :bad-request (or (ex-message e) (str e)))))))
+  (wire/print-edn (answer/bind (read-text s) rpc)))

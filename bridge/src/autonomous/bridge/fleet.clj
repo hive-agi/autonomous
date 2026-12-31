@@ -142,11 +142,29 @@
     (update views k assoc :touched now :seq (swap! view-seq inc))
     views))
 
+(defn newly-down?
+  "True when probe `p` finds its target down and the look before it, `old`
+   (nil for none), did not already say so for the same reason."
+  [old p]
+  (and (= :down (:status p))
+       (not (and (= :down (:status old))
+                 (= (get-in old [:error :type]) (get-in p [:error :type]))))))
+
+(defn- report-down!
+  "One line on stderr for a target that is down. An agent then sees none of
+   its tools, which looks like an app without tools: a person who reads the
+   log must be able to tell the two apart."
+  [{:keys [target error]}]
+  (binding [*out* *err*]
+    (println (str "[autonomous] app " target " is down, none of its tools are listed: "
+                  (:type error) " " (:message error)))))
+
 (defn- probe-targets
   "Probes of targets `tids`, in order, for `session`. All are asked at once;
    each answer is awaited until one shared deadline :probe-ms from now. Every
    probe is remembered under `session`'s view of its target, and views past
-   their TTL or the cap are forgotten."
+   their TTL or the cap are forgotten. A target that goes down is reported
+   once on stderr."
   [f session tids]
   (let [now      #(System/currentTimeMillis)
         start    (now)
@@ -155,7 +173,11 @@
         probes   (mapv (fn [[tid fut]]
                          (classify tid (deref fut (max 0 (- deadline (now))) ::slow) start))
                        futs)
-        t        ((:clock f))]
+        t        ((:clock f))
+        before   @(:last f)]
+    (doseq [p probes]
+      (when (newly-down? (get-in before [(view-key f session (:target p)) :probe]) p)
+        (report-down! p)))
     (swap! (:last f)
            (fn [views]
              (prune-views (reduce (fn [vs p] (remember vs (view-key f session (:target p)) p t)) views probes)

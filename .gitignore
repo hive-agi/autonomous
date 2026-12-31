@@ -13,3 +13,5 @@ cabi/build/
 elm-stuff/
 example/fullstack/frontend/dist/
 .jolt/
+__pycache__/
+*.egg-info/

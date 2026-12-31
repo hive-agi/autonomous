@@ -3,7 +3,7 @@
    binding is checked against.
 
    The authority here is an artifact another repository generates and releases
-   \u2014 `funeraria.domain.generated.reference`, `:domain/id :reference/v1`,
+   \u2014 for example `:domain/id :catalog/v1`,
    `:domain/version \"0.1.0\"`. It is READ (autonomous.acceptance.artifact) and
    projected here; it is never transcribed. That distinction is the whole
    point of this namespace: a fixture that lists an operation the artifact does
@@ -17,8 +17,8 @@
 (defn operations-of
   "Every qualified operation the spec DECLARES, as a set.
 
-   The generated `:operations` map is namespace-mapped (`#:reference.v1{...}`),
-   so its keys already carry the domain namespace: `:reference.v1/get-group`.
+   The generated `:operations` map is namespace-mapped (`#:catalog.v1{...}`),
+   so its keys already carry the domain namespace: `:catalog.v1/get-shelf`.
    Nothing is inferred from a type, a field or a doc string."
   [spec]
   (into #{} (keys (:operations spec))))
@@ -76,8 +76,8 @@
      :wire/source  (:wire/source inv)}))
 
 (defn- qualified-name
-  "The printed name of `k` without a leading colon: `:reference.v1/get-group`
-   reads as \"reference.v1/get-group\", which is what a Proto RPC is called in
+  "The printed name of `k` without a leading colon: `:catalog.v1/get-shelf`
+   reads as \"catalog.v1/get-shelf\", which is what a Proto RPC is called in
    the document that declares it."
   [k]
   (let [s (str k)]

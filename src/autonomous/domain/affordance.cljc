@@ -8,6 +8,7 @@
             [autonomous.domain.naming :as naming]
             [autonomous.domain.schema :as s]
             [autonomous.domain.scope :as scope]
+            [autonomous.domain.wire :as wire]
             [malli.core :as m]
             [malli.error :as me]
             [malli.json-schema :as mjs]
@@ -28,7 +29,7 @@
     (if-not (m/schema? schema)
       (answer/refusal :invalid-tool (str "tool " id " :input is not a malli schema")
                       {:cause (ex-message schema)})
-      (let [json (or json-override (mjs/transform schema))]
+      (let [json (wire/->wire (or json-override (mjs/transform schema)))]
         (if-not (= "object" (:type json))
           (answer/refusal :invalid-tool
                           (str "tool " id " :input must describe a map (an MCP tool takes an object)"))
@@ -41,10 +42,12 @@
 
 (defn ->tool
   "Validate and compile author `spec` for tool `id`. Answers {:ok Tool} or a
-   refusal of type :invalid-tool naming the problems."
+   refusal of type :invalid-tool naming the problems. The Tool's :read-only?,
+   which a lease goes by, is the readOnlyHint its annotations tell agents."
   [id spec]
-  (let [read-only? (boolean (:read-only? spec))
-        kind       (or (:kind spec) :fn)]
+  (let [read-only?  (boolean (:read-only? spec))
+        annotations (merge {:readOnlyHint read-only?} (:annotations spec))
+        kind        (or (:kind spec) :fn)]
     (if-let [problems (spec-problems s/ToolSpec spec)]
       (answer/refusal :invalid-tool (str "tool " id " spec is invalid") problems)
       (if (and (= :fn kind) (not (fn? (:handler spec))))
@@ -61,9 +64,9 @@
                              :scopes      (if (contains? spec :scopes)
                                             (scope/normalize (:scopes spec))
                                             (scope/default-for read-only?))
-                             :read-only?  read-only?
-                             :annotations (merge {:readOnlyHint read-only?} (:annotations spec))})
-               (:output spec) (assoc :output-schema (mjs/transform (:output spec)))))))))))
+                             :read-only?  (true? (:readOnlyHint annotations))
+                             :annotations annotations})
+               (:output spec) (assoc :output-schema (wire/->wire (mjs/transform (:output spec))))))))))))
 
 (defn ->resource
   "Validate author `spec` for resource `uri`. Answers {:ok Resource} or a

@@ -5,9 +5,9 @@
 
    Inject your own fn with derive-tools opts :http (a stub in tests, a
    client with mTLS or a proxy in a cluster)."
-  (:require [clojure.string :as str])
-  (:import (java.net URI)
-           (java.net.http HttpClient HttpClient$Redirect HttpRequest HttpRequest$BodyPublishers
+  (:require [autonomous.jdk-http :as jdk-http]
+            [clojure.string :as str])
+  (:import (java.net.http HttpClient HttpClient$Redirect HttpRequest HttpRequest$BodyPublishers
                           HttpResponse HttpResponse$BodyHandlers)
            (java.time Duration)))
 
@@ -24,10 +24,6 @@
   []
   (keyword (str/lower-case (str (.followRedirects ^HttpClient @client)))))
 
-(def ^:private restricted
-  "Headers java.net.http sets itself and refuses from callers."
-  #{"host" "content-length" "connection" "upgrade" "expect"})
-
 (defn- body-publisher
   "L3 Boundary: the publisher of request body text `body`, none when nil."
   [body]
@@ -38,13 +34,8 @@
 (defn- http-request
   "L3 Boundary: the java.net.http request of ring-style `req`; headers the
    client sets itself are left out."
-  ^HttpRequest [{:keys [method url headers body timeout-ms]}]
-  (let [b (-> (HttpRequest/newBuilder (URI/create url))
-              (.timeout (Duration/ofMillis timeout-ms))
-              (.method (str/upper-case (name method)) (body-publisher body)))]
-    (doseq [[k v] headers :when (not (restricted (str/lower-case (str k))))]
-      (.header b (str k) (str v)))
-    (.build b)))
+  ^HttpRequest [{:keys [method body timeout-ms] :as req}]
+  (.build (jdk-http/request-builder req method (body-publisher body) timeout-ms)))
 
 (defn- ring-response
   "L3 Boundary: {:status :headers :body} of `resp`, header names lower-cased."

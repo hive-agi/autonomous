@@ -157,6 +157,12 @@
                             {:args? true :redact [[:card :pan]]}]
            :no-args        ["ping" nil {:actor "a"} {:ok nil} 0 {:args? true}]
            :refusal-kept   ["todo_add" {} {:actor "a"} refused 1 {:errors? true}]
+           :refusal-redacted ["login" {} {:actor "a"}
+                              {:error {:type :tool-threw :message "no" :data {:token "s" :user "u"}}} 1
+                              {:errors? true :redact [[:error :data :token]]}]
+           :refusal-truncated ["t" {} {:actor "a"}
+                               {:error {:type :tool-threw :message (apply str (repeat 1001 "x"))}} 1
+                               {:errors? true}]
            :refusal-quiet  ["todo_add" {} {:actor "a"} refused 1 {:args? true}]
            :ok-no-error    ["todo_add" {:text "x"} {:actor "a"} {:ok 1} 1 {:errors? true}]
            :pending-id     ["todo_slow" {} {:actor "a"} {:pending "p7"} 2 nil]
@@ -203,6 +209,8 @@
    :cases {:ok-no-detail     ["p1" {:ok 1} nil]
            :threw-no-detail  ["p2" {:error {:type :tool-threw :message "boom"}} nil]
            :threw-kept       ["p3" {:error {:type :tool-threw :message "boom" :data {:at "db"}}} {:errors? true}]
+           :threw-redacted   ["p9" {:error {:type :tool-threw :message "boom" :data {:token "s"}}}
+                              {:errors? true :redact [[:error :data :token]]}]
            :threw-args-only  ["p4" {:error {:type :tool-threw :message "boom"}} {:args? true}]
            :ok-errors-on     ["p5" {:ok 1} {:errors? true}]
            :ok-answer        ["p6" {:ok {:id 7}} {:answers? true}]
@@ -263,6 +271,33 @@
   (testing "the CallDetail schema takes :answers? and stays closed"
     (is (m/validate s/CallDetail {:answers? true}))
     (is (not (m/validate s/CallDetail {:answers? "yes"})))))
+
+(deftest a-kept-refusal-is-bounded-and-redacted
+  (let [long-text (apply str (repeat 5000 "x"))
+        cut-size  (+ journal/max-detail-chars (count journal/cut-marker))
+        entries   (fn [error detail]
+                    [(journal/call-entry "t" {} {:actor "a"} {:error error} 1 detail)
+                     (journal/settled-entry "p1" {:error error} detail)])]
+    (testing "a long message and wide data are cut and marked"
+      (doseq [e (entries {:type :tool-threw :message long-text :data {:rows (vec (range 20000))}}
+                         {:errors? true})]
+        (is (= :tool-threw (get-in e [:error :type])))
+        (is (= cut-size (count (get-in e [:error :message]))))
+        (is (= journal/max-detail-items (count (get-in e [:error :data :rows]))))
+        (is (true? (:error/truncated? e)))))
+    (testing "a path under :error is masked inside it, in the data and the message"
+      (doseq [e (entries {:type :tool-threw :message "bad key k" :data {:token "s" :user "u"}}
+                         {:errors? true :redact [[:error :data :token] [:error :message]]})]
+        (is (= {:type :tool-threw :message journal/redacted :data {:token journal/redacted :user "u"}}
+               (:error e)))))
+    (testing "a small refusal is kept as it is, unmarked"
+      (doseq [e (entries (:error refused) {:errors? true})]
+        (is (= (:error refused) (:error e)))
+        (is (not (contains? e :error/truncated?)))))
+    (testing "without :errors? nothing of it is kept"
+      (doseq [e (entries {:type :tool-threw :message long-text} {:args? true})]
+        (is (not (contains? e :error)))
+        (is (not (contains? e :error/truncated?)))))))
 
 ;; -----------------------------------------------------------------------------
 ;; caller coordinate (MCP _meta)

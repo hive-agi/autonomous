@@ -116,12 +116,17 @@
   (let [stack #?(:cljs (when (some? e) (some-> (unchecked-get e "stack") str))
                  :cljw nil
                  :default (when (instance? Throwable e)
-                            (str/join "\n" (map str (take 20 (.getStackTrace ^Throwable e))))))]
+                            (let [frames (map str (.getStackTrace ^Throwable e))
+                                  more   (- (count frames) 20)]
+                              (str/join "\n" (cond-> (vec (take 20 frames))
+                                               (pos? more) (conj (str "... " more " more")))))))]
     (cond-> {:message (or (ex-message e) (str e))}
-      (and (ex-data e) (payloads?)) (assoc :data (wire/->wire (ex-data e)))
+      (and (ex-data e) (payloads?)) (assoc :data (journal/shown (ex-data e)))
       (some? e)   (assoc :class #?(:cljs (or (some-> (unchecked-get e "name") str) "error")
                                    :default (str (type e))))
-      stack       (assoc :stack (subs stack 0 (min 4000 (count stack)))))))
+      stack       (assoc :stack (if (> (count stack) 4000)
+                                  (str (wire/cut-text stack 4000) journal/cut-marker)
+                                  stack)))))
 
 (defn start
   "A started span named `nm` of type `type` (a keyword such as

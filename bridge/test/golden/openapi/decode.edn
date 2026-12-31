@@ -1,16 +1,16 @@
 {:no-status
  {:error
   {:type :openapi/unreachable,
-   :message "getPayment: no HTTP response (no status)"}},
+   :message "getLoan: no HTTP response (no status)"}},
  :not-found-plain
  {:error
   {:type :openapi/not-found,
-   :message "getPayment: no such payment",
+   :message "getLoan: no such loan",
    :data {:status 404}}},
  :ok-bad-json
  {:error
   {:type :openapi/bad-response,
-   :message "getPayment answered 200 with malformed JSON",
+   :message "getLoan answered 200 with malformed JSON",
    :data
    {:status 200,
     :cause
@@ -18,44 +18,44 @@
  :ok-declared
  {:ok
   {:id "550e8400-e29b-41d4-a716-446655440000",
-   :paymentDate "2026-11-10",
-   :amount "120.00",
-   :netAmount "120.00",
-   :paymentType "monthly_fee",
-   :status "paid"}},
+   :lentOn "2026-11-10",
+   :dueOn "2026-12-01",
+   :shelfmark "novel",
+   :deposit "5.00",
+   :state "on_loan"}},
  :ok-list
  {:ok
-  {:data
+  {:loans
    [{:id "550e8400-e29b-41d4-a716-446655440000",
-     :paymentDate "2026-11-10",
-     :amount "120.00",
-     :netAmount "120.00",
-     :paymentType "monthly_fee",
-     :status "paid"}],
-   :pagination {:page 1, :limit 20, :total 1, :totalPages 1}}},
+     :lentOn "2026-11-10",
+     :dueOn "2026-12-01",
+     :shelfmark "novel",
+     :deposit "5.00",
+     :state "on_loan"}],
+   :paging {:number 1, :size 25, :count 1}}},
  :ok-undeclared
  {:error
   {:type :openapi/undeclared-response,
-   :message "getPayment answered 201, which its spec does not declare",
+   :message "getLoan answered 201, which its spec does not declare",
    :data {:status 201, :declared ["200" "404" "500"]}}},
  :ok-wrong-shape
  {:error
   {:type :openapi/response-mismatch,
    :message
-   "getPayment answered 200 with a body its spec does not declare",
+   "getLoan answered 200 with a body its spec does not declare",
    :data
    {:status 200,
     :problems
-    {:amount ["missing required key"],
+    {:deposit ["missing required key"],
+     :dueOn ["missing required key"],
      :id ["should be a string" "should match regex"],
-     :netAmount ["missing required key"],
-     :paymentDate ["missing required key"],
-     :paymentType ["missing required key"],
-     :status ["missing required key"]}}}},
+     :lentOn ["missing required key"],
+     :shelfmark ["missing required key"],
+     :state ["missing required key"]}}}},
  :problem-400
  {:error
   {:type :openapi/bad-request,
-   :message "cancelPayment: reason too short",
+   :message "writeOffLoan: reason too short",
    :data
    {:status 400,
     :problem
@@ -68,25 +68,25 @@
  :problem-409
  {:error
   {:type :openapi/conflict,
-   :message "cancelPayment: payment already cancelled",
+   :message "writeOffLoan: loan has already ended",
    :data
    {:status 409,
     :problem
     {:type "https://x/problems/conflict",
      :title "Conflict",
      :status 409,
-     :detail "payment already cancelled"}}}},
+     :detail "loan has already ended"}}}},
  :server-error
  {:error
   {:type :openapi/server-error,
-   :message "getPayment: upstream down",
+   :message "getLoan: upstream down",
    :data {:status 503, :problem {:message "upstream down"}}}},
  :transport-failed
  {:error
   {:type :openapi/unreachable,
-   :message "getPayment: no HTTP response (connection refused)"}},
+   :message "getLoan: no HTTP response (connection refused)"}},
  :unauthorized
  {:error
   {:type :openapi/unauthenticated,
-   :message "getPayment: HTTP 401",
+   :message "getLoan: HTTP 401",
    :data {:status 401}}}}

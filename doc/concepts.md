@@ -80,10 +80,11 @@ Every call answers one of three shapes:
   A result still running after that is answered as pending, and the agent
   collects it later with `autonomous_poll`. A parked result is kept for
   10 minutes. Only the caller that started the call collects it: the same
-  actor, from any session, or, when the call named no actor, the same
-  session. Any other caller's poll is refused with `:not-owner` and the
-  result stays parked. A call with neither an actor nor a session has no
-  owner: every caller with no session may collect it.
+  actor, from any session, or, when the call named no actor, a caller in the
+  same session that names none either. An empty name counts as no name. Any
+  other caller's poll is refused with `:not-owner` and the result stays
+  parked. What a call with neither an actor nor a session left is collected
+  by a caller with neither.
 
 A re-frame event tool with `:async? true` answers `{:queued event}` at once,
 without waiting for the event to run.

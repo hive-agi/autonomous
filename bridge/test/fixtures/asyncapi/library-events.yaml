@@ -1,0 +1,168 @@
+# The event bus of Larkfield Library. Invented for the tests.
+asyncapi: 3.0.0
+
+info:
+  title: Larkfield Library Events
+  version: 1.4.0
+  description: What the library tells itself over NATS.
+  license:
+    name: CC0-1.0
+
+defaultContentType: application/json
+
+servers:
+  reading-room:
+    host: localhost:4222
+    protocol: nats
+    description: The one broker
+
+channels:
+  scanner-state:
+    address: desk.scanner.state.v1
+    description: A barcode scanner at a desk came up, went to sleep or fell silent.
+    messages:
+      scannerState:
+        $ref: "#/components/messages/ScannerState"
+
+  member-joined:
+    address: member.events.joined
+    description: Someone signed up for a card.
+    messages:
+      joined:
+        $ref: "#/components/messages/MemberJoined"
+
+  member-moved:
+    address: member.events.moved
+    description: A member has a new address.
+    messages:
+      moved:
+        $ref: "#/components/messages/MemberMoved"
+
+  card-lost:
+    address: member.events.card_lost
+    description: A member reports the card as lost.
+    messages:
+      lost:
+        $ref: "#/components/messages/CardLost"
+
+  card-replaced:
+    address: member.events.card_replaced
+    description: The desk printed a new card.
+    messages:
+      replaced:
+        $ref: "#/components/messages/CardReplaced"
+
+  story-hour-planned:
+    address: programme.story.hour.planned
+    description: A reader is booked for a story hour at a branch.
+    messages:
+      planned:
+        $ref: "#/components/messages/StoryHourPlanned"
+
+operations:
+  tellScannerState:
+    action: send
+    channel:
+      $ref: "#/channels/scanner-state"
+    messages:
+      - $ref: "#/channels/scanner-state/messages/scannerState"
+  tellMemberJoined:
+    action: send
+    channel:
+      $ref: "#/channels/member-joined"
+    messages:
+      - $ref: "#/channels/member-joined/messages/joined"
+  tellMemberMoved:
+    action: send
+    channel:
+      $ref: "#/channels/member-moved"
+    messages:
+      - $ref: "#/channels/member-moved/messages/moved"
+  tellCardLost:
+    action: send
+    channel:
+      $ref: "#/channels/card-lost"
+    messages:
+      - $ref: "#/channels/card-lost/messages/lost"
+  tellCardReplaced:
+    action: send
+    channel:
+      $ref: "#/channels/card-replaced"
+    messages:
+      - $ref: "#/channels/card-replaced/messages/replaced"
+  tellStoryHourPlanned:
+    action: send
+    channel:
+      $ref: "#/channels/story-hour-planned"
+    messages:
+      - $ref: "#/channels/story-hour-planned/messages/planned"
+
+components:
+  messages:
+    ScannerState:
+      name: ScannerState
+      title: Scanner state
+      contentType: application/json
+      headers:
+        type: object
+        required: [Subject]
+        properties:
+          Subject: {type: string, const: desk.scanner.state.v1}
+          Desk: {type: string}
+      payload:
+        type: object
+        additionalProperties: false
+        required: [Scanner, Before, Now, SeenAt]
+        properties:
+          Scanner:
+            type: string
+            minLength: 1
+            description: The name on the scanner's sticker
+          Before: {type: string, enum: [awake, asleep, silent]}
+          Now: {type: string, enum: [awake, asleep, silent]}
+          SeenAt: {type: string, format: date-time}
+
+    MemberJoined:
+      name: MemberJoined
+      title: Member joined
+      contentType: application/json
+      payload:
+        $ref: "./schemas/joining.json#/$defs/Joined"
+
+    MemberMoved:
+      name: MemberMoved
+      title: Member moved
+      contentType: application/json
+      payload:
+        $ref: "./schemas/members.json#/$defs/Moved"
+
+    CardLost:
+      name: CardLost
+      title: Card lost
+      contentType: application/json
+      payload:
+        $ref: "./schemas/members.json#/$defs/CardLost"
+
+    CardReplaced:
+      name: CardReplaced
+      title: Card replaced
+      contentType: application/json
+      payload:
+        $ref: "./schemas/members.json#/$defs/CardReplaced"
+
+    StoryHourPlanned:
+      name: StoryHourPlanned
+      title: Story hour planned
+      contentType: application/json
+      payload:
+        type: object
+        required: [branch, book, day]
+        properties:
+          branch: {type: string}
+          book: {type: string, description: What is read aloud}
+          day: {type: string, format: date}
+          endsAt:
+            type: string
+            format: date-time
+            nullable: true
+            description: Null while nobody knows how long the book is

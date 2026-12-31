@@ -22,4 +22,10 @@
   :outcome :tool-threw,
   :error {:type :tool-threw, :message "boom", :data {:at "db"}}},
  :threw-no-detail
- {:kind :autonomous/settled, :pending "p2", :outcome :tool-threw}}
+ {:kind :autonomous/settled, :pending "p2", :outcome :tool-threw},
+ :threw-redacted
+ {:kind :autonomous/settled,
+  :pending "p9",
+  :outcome :tool-threw,
+  :error
+  {:type :tool-threw, :message "boom", :data {:token "<redacted>"}}}}

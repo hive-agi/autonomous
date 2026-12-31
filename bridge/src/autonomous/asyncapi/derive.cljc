@@ -68,7 +68,7 @@
 (defn- bad-options [subject]
   (answer/refusal :asyncapi/bad-expose
                   (str (pr-str subject) " must map to an options map, e.g. "
-                       "{:scope :payments/read}")
+                       "{:scope :fines/read}")
                   {:subject subject}))
 
 (defn- one

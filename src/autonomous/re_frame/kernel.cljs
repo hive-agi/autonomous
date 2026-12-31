@@ -62,6 +62,8 @@
                         :probe         DispatchOpts :probe is honoured
                         :declarations  :declared-tools answers the tools
                                        declared at registration
+                        :tracing       start! takes :trace
+                        :dev-tools     start! takes :dev?
      :adapter         optional keyword naming the adapter namespace, said in
                       a refusal of a capability it lacks
      :registered?     (fn [kind id frame]) is a handler registered
@@ -113,7 +115,9 @@
    :fx-overrides [:re-frame/unsupported "fx overrides are not supported by this re-frame adapter"]
    :settle       [:re-frame/unsupported "settling a cascade is not supported by this re-frame adapter"]
    :probe        [:re-frame/unsupported "a dry-run probe is not supported by this re-frame adapter"]
-   :declarations [:re-frame/unsupported "tools declared at registration are not supported by this re-frame adapter"]})
+   :declarations [:re-frame/unsupported "tools declared at registration are not supported by this re-frame adapter"]
+   :tracing      [:re-frame/unsupported "recording the page as spans is not supported by this re-frame adapter"]
+   :dev-tools    [:re-frame/unsupported "the development tools are not supported by this re-frame adapter"]})
 
 (defn capability-refusal
   "L3 Promote: nil when `host` declares `capability` in its :capabilities,
@@ -164,7 +168,7 @@
     (when-let [{:keys [option capability]} (model/missing-capability (:capabilities host) spec)]
       (capability-refusal host capability {:option option}))))
 
-(defn- raise!
+(defn raise!
   "Throw refusal `r` as the ex-info the registration functions throw."
   [r]
   (throw (ex-info (get-in r [:error :message])
@@ -303,29 +307,40 @@
             :invoke (fn [tool query _grant]
                       (answer/ok (subscription-call host tool query)))}})
 
+(defn- event-tool
+  "L3 Promote: the [tool-id ToolSpec] of event `event-id` as a tool of
+   `kind`. How args become the event: model/args->event-fn."
+  [kind event-id spec]
+  [(or (:tool-id spec) event-id)
+   (merge (dissoc spec :tool-id :event-args)
+          {:kind kind
+           :args->event (model/args->event-fn event-id spec)})])
+
+(defn- sub-tool
+  "L3 Promote: the [tool-id ToolSpec] of subscription `query-id` as a
+   read-only tool of `kind`."
+  [kind query-id spec]
+  [(or (:tool-id spec) query-id)
+   (merge {:read-only? true}
+          (dissoc spec :tool-id)
+          {:kind kind
+           :args->query (or (:args->query spec) #(model/default-query query-id %))})])
+
 (defn reg-event-tool
   "Register event `event-id` as a tool of `kind`; see autonomous.re-frame.
    A :frame, :settle, :stub-fx or :event-args the spec gets wrong, or that
    `host` cannot honour, is refused here (frame-refusal, option-refusal),
-   before anything is registered. How args become the event:
-   model/args->event-fn."
+   before anything is registered."
   [host kind event-id spec]
   (checked-frame! host (:frame spec))
   (checked-options! host spec)
-  (core/reg-tool (or (:tool-id spec) event-id)
-                 (merge (dissoc spec :tool-id :event-args)
-                        {:kind kind
-                         :args->event (model/args->event-fn event-id spec)})))
+  (apply core/reg-tool (event-tool kind event-id spec)))
 
 (defn reg-sub-tool
   "Register subscription `query-id` as a read-only tool of `kind`."
   [host kind query-id spec]
   (checked-frame! host (:frame spec))
-  (core/reg-tool (or (:tool-id spec) query-id)
-                 (merge {:read-only? true}
-                        (dissoc spec :tool-id)
-                        {:kind kind
-                         :args->query (or (:args->query spec) #(model/default-query query-id %))})))
+  (apply core/reg-tool (sub-tool kind query-id spec)))
 
 (defn expose-db!
   "Register the app-db of `frame` (nil: the host's default) as a resource."
@@ -392,8 +407,8 @@
 (def ^:private declared-registrars
   "How each declared kind is registered: the same functions the explicit
    style calls, so both styles meet every refusal written for them."
-  {:event {:register reg-event-tool :kind-key :event-kind}
-   :sub   {:register reg-sub-tool   :kind-key :sub-kind}})
+  {:event {:register reg-event-tool :tool event-tool :kind-key :event-kind}
+   :sub   {:register reg-sub-tool   :tool sub-tool   :kind-key :sub-kind}})
 
 (defn declaration-refusal
   "L3 Promote: nil when declaration `d` ({:kind :id :spec}) can be
@@ -429,13 +444,20 @@
    declares at registration (its :declared-tools port), through
    reg-event-tool and reg-sub-tool, with the tool kinds of `kinds`
    ({:event-kind :sub-kind}). All or nothing: every declaration is
-   checked first (`declared-specs`), and the first refusal is answered as
-   a value with nothing registered. Otherwise answers Ok of the MCP names,
-   in id order. A tool keeps its id, so installing again (hot reload)
-   replaces each tool in place; a declaration removed from the source
-   leaves its tool registered until autonomous.core/unreg-tool."
+   checked (`declared-specs`) and compiled (surface/compile-tools, which
+   refuses a missing :description, a bad schema and two tools of one MCP
+   name) first, and the first refusal is answered as a value with nothing
+   registered. Otherwise answers Ok of the MCP names, in id order. A tool
+   keeps its id, so installing again (hot reload) replaces each tool in
+   place; a declaration removed from the source leaves its tool registered
+   until autonomous.core/unreg-tool."
   [host kinds]
-  (answer/let-answer [specs (declared-specs host)]
+  (answer/let-answer [specs (declared-specs host)
+                      _     (surface/compile-tools
+                             (map (fn [[kind id spec]]
+                                    (let [{:keys [tool kind-key]} (declared-registrars kind)]
+                                      (tool (get kinds kind-key) id spec)))
+                                  specs))]
     (answer/ok (mapv (fn [[kind id spec]]
                        (let [{:keys [register kind-key]} (declared-registrars kind)]
                          (register host (get kinds kind-key) id spec)))

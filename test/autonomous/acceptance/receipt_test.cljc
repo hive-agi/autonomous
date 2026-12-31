@@ -26,7 +26,7 @@
   (:require [autonomous.acceptance.adapter :as adapter]
             [autonomous.acceptance.log :as log]
             [autonomous.acceptance.plan :as plan]
-            [autonomous.acceptance.planos-fixture :as fx]
+            [autonomous.acceptance.shelf-fixture :as fx]
             [autonomous.acceptance.receipt :as receipt]
             [autonomous.acceptance.wire :as awire]
             [autonomous.domain.answer :as answer]
@@ -214,27 +214,27 @@
 ;; =============================================================================
 
 (def ^:private contract
-  {:contract/version "1.28.0" :contract/known-revisions ["1.28.0"]})
+  {:contract/version "2.5.0" :contract/known-revisions ["2.5.0"]})
 
 (def ^:private own-workflow
   "A minimal service-only workflow: one create, one delete. Written here so the
    obligations under test are visible in this file, not inferred from a fixture."
   {:workflow/id      :wf/svc-smoke
    :workflow/version "1"
-   :workflow/contract {:contract/version "1.28.0"}
+   :workflow/contract {:contract/version "2.5.0"}
    :workflow/context {:contract contract}
    :workflow/app
-   {:app/controls    {:svc/create {:control/dispatch [:svc/enviar]}
-                      :svc/delete {:control/dispatch [:svc/excluir]}}
+   {:app/controls    {:svc/create {:control/dispatch [:svc/submit]}
+                      :svc/delete {:control/dispatch [:svc/remove]}}
     :app/routes      [{:route/method :post   :route/template "/api/things"
                        :route/handler ::create}
                       {:route/method :delete :route/template "/api/things/{id}"
                        :route/handler ::delete}]
-    :app/transitions {:svc/enviar  {:transition/http [{:method :post :path "/api/things"}]}
-                      :svc/excluir {:transition/http [{:method :delete :path "/api/things/{id}"}]}}}
+    :app/transitions {:svc/submit {:transition/http [{:method :post :path "/api/things"}]}
+                      :svc/remove {:transition/http [{:method :delete :path "/api/things/{id}"}]}}}
    :workflow/cases
    [{:case/id      :case/svc-write
-     :case/persona :escritorio
+     :case/persona :librarian
      :case/intent  :intent/write
      :case/expects {:route-answered       {:expect/status 201}
                     :effect-written       {:expect/status 201}
@@ -244,29 +244,29 @@
      :case/steps
      [{:step/name "create"
        :step/binding {:binding/id :op/create :binding/control :svc/create
-                      :binding/dispatch [:svc/enviar]
+                      :binding/dispatch [:svc/submit]
                       :binding/base-path "/api/things" :binding/form nil
                       :binding/effect :create
                       :binding/expect {:expect/status 201}
                       :binding/obligations [:route-answered :effect-written
                                             :readback-independent]
                       :binding/contract {:contract/operation :svc/create-thing
-                                         :contract/revision "1.28.0"}}
+                                         :contract/revision "2.5.0"}}
        :checks [{:check/step "create" :check/obligation :route-answered}
                 {:check/step "create" :check/obligation :readback-independent}]}
       {:step/name "delete"
        :step/binding {:binding/id :op/delete :binding/control :svc/delete
-                      :binding/dispatch [:svc/excluir]
+                      :binding/dispatch [:svc/remove]
                       :binding/base-path "/api/things" :binding/form {:id "new-id"}
                       :binding/effect :delete
                       :binding/expect {:expect/status 204}
                       :binding/obligations [:route-answered :effect-deleted
                                             :readback-absent]
                       :binding/contract {:contract/operation :svc/delete-thing
-                                         :contract/revision "1.28.0"}}
+                                         :contract/revision "2.5.0"}}
        ;; no route-answered here: `:case/expects` declares ONE status per
        ;; obligation, and a delete answers 204 while a create answers 201. The
-       ;; real Planos fixture keeps them apart the same way.
+       ;; shelf fixture keeps them apart the same way.
        :checks [{:check/step "delete" :check/obligation :effect-deleted}
                 {:check/step "delete" :check/obligation :readback-absent}]}]}]})
 
@@ -295,7 +295,7 @@
    contract revision, DIFFERENT bytes."
   [p]
   (receipt/pin (update-in (:pin/plan p) [:plan/cases 0 :case/persona]
-                          (constantly :outro))))
+                          (constantly :other))))
 
 ;; =============================================================================
 ;; Positive: a service-only case runs, passes, ties its identities together
@@ -317,7 +317,7 @@
         (is (= "run-1" (:receipt/run r)))
         (is (= :case/svc-write (:receipt/case r)))
         (is (= :wf/svc-smoke (get-in r [:receipt/pin :pin/workflow])))
-        (is (= "1.28.0"
+        (is (= "2.5.0"
                (get-in r [:receipt/pin :pin/contract :contract/version])))
         (is (= 4 (count (:receipt/checks r))))
         (is (= ["run-1" :case/svc-write.create :route-answered]
@@ -333,18 +333,18 @@
           (is (= :readback (:evidence/provenance rb)))
           (is (= :ok (:evidence/observed rb))))))))
 
-(deftest the-planos-compiled-writer-case-also-runs-through-the-wrapper
+(deftest the-shelf-compiled-writer-case-also-runs-through-the-wrapper
   (testing "the compiler and the wrapper stay separable and still compose"
     (let [a (plan/generate fx/writer-workflow)]
       (is (answer/ok? a) (str "refused: " (pr-str (:error a))))
-      (let [{:keys [answer]} (execute (:ok a) :case/escritorio-write
-                                     {:run-id "run-planos"})
+      (let [{:keys [answer]} (execute (:ok a) :case/librarian-write
+                                     {:run-id "run-shelf"})
             r (:ok answer)]
         (is (answer/ok? answer) (str "refused: " (pr-str (:error answer))))
         (is (= :passed (:receipt/verdict r)))
-        (is (= :wf/planos-write (get-in r [:receipt/pin :pin/workflow])))
+        (is (= :wf/shelf-write (get-in r [:receipt/pin :pin/workflow])))
         (is (= 3 (count (:receipt/checks r))))
-        (is (= "run-planos" (:receipt/run r)))))))
+        (is (= "run-shelf" (:receipt/run r)))))))
 
 ;; =============================================================================
 ;; Missing adapter fails BEFORE any effect
@@ -475,7 +475,7 @@
     (is (= :contradictory-identity (answer/outcome a)))
     (is (= :observed/revision (get-in a [:error :data :field])))
     (is (= "9.9.9" (get-in a [:error :data :reported])))
-    (is (= "1.28.0" (get-in a [:error :data :declared])))))
+    (is (= "2.5.0" (get-in a [:error :data :declared])))))
 
 (deftest a-wrong-source-is-refused-not-relabelled
   (let [a (receipt/run {:diagnosis reference-diagnosis
@@ -498,14 +498,14 @@
 
 (deftest an-agreeing-identity-claim-is-kept-verbatim
   (let [a (receipt/run {:diagnosis reference-diagnosis
-                        :adapters  [(with-claim :observed/revision "1.28.0")]}
+                        :adapters  [(with-claim :observed/revision "2.5.0")]}
                        {:plan (own-plan) :run/id "run-18"
                         :run/case :case/svc-write})]
     (is (answer/ok? a) (str "refused: " (pr-str (:error a))))
     (let [r (:ok a)]
       (is (= :passed (:receipt/verdict r)))
       (testing "the adapter's own claim survives into the evidence"
-        (is (every? #(= "1.28.0" (:evidence/revision %))
+        (is (every? #(= "2.5.0" (:evidence/revision %))
                     (:receipt/observations r)))))))
 
 (deftest an-observation-the-plan-never-declared-is-refused
@@ -743,7 +743,7 @@
 (deftest a-changed-plan-changes-the-pin
   (let [a (receipt/pin (own-plan))
         b (receipt/pin (update-in (own-plan) [:plan/cases 0 :case/persona]
-                                  (constantly :outro)))]
+                                  (constantly :other)))]
     (is (not (receipt/same-pin? a b)))
     (is (= (:pin/workflow a) (:pin/workflow b)) "same workflow")
     (is (not= (:pin/plan a) (:pin/plan b)) "different bytes")
@@ -832,7 +832,7 @@
    Built with `wire/inventory` from a spec map rather than read off disk, so
    this proof needs no JVM file access: it is the same host-neutral wrapper a
    ClojureWasm or ClojureScript host would run. `plan-artifact-test` already
-   proves the JVM intake reads the REAL released artifact; this proves the
+   proves the JVM intake reads the artifact on disk; this proves the
    wrapper does not drop what that intake projected."
   (awire/inventory
    {:domain/id      :svc/v1
@@ -843,15 +843,15 @@
                      :svc/delete-thing {:operation/input :svc/Id}}}))
 
 (def ^:private pinned-authority
-  "An authz-contract projection, as data.
+  "An authority projection, as data.
 
-   Not a grants table: `escritorio` holds WRITE_THING because the projection's
+   Not a grants table: `librarian` holds WRITE_THING because the projection's
    own composite says so, and READ_THING is atomic yet absent from that
    composite, which is what makes a capability check mean something."
-  {:registry-version    "1.27.0"
+  {:registry-version    "2.4.0"
    :schema-version      "1.0"
    :atomic-capabilities #{"WRITE_THING" "READ_THING"}
-   :composites          {"escritorio" ["WRITE_THING" "funcionario"]}})
+   :composites          {"librarian" ["WRITE_THING" "staff"]}})
 
 (defn- anchored-workflow
   "`own-workflow` with BOTH anchors attached and a step DECLARING the capability
@@ -861,7 +861,7 @@
   (-> own-workflow
       (update :workflow/context assoc :wire wire* :authority authority*)
       (assoc-in [:workflow/cases 0 :case/steps 0 :step/binding :binding/authority]
-                {:authority/persona    :escritorio
+                {:authority/persona    :librarian
                  :authority/capability :perm/WRITE_THING})
       (assoc :workflow/id :wf/svc-pinned)))
 
@@ -941,8 +941,8 @@
         (is (= :svc/v1 (get-in anchors [:wire :wire/id])))
         (is (= "0.3.0" (get-in anchors [:wire :wire/version])))
         (is (= :domain-spec/edn (get-in anchors [:wire :wire/format])))
-        (is (= :authz/contract (get-in anchors [:authority :authority/id])))
-        (is (= "1.27.0" (get-in anchors [:authority :authority/version])))
+        (is (= :authority/contract (get-in anchors [:authority :authority/id])))
+        (is (= "2.4.0" (get-in anchors [:authority :authority/version])))
         (is (not= (get-in anchors [:wire :wire/version])
                   (get-in anchors [:authority :authority/version]))
             "a wire change must not look like an authority change"))
@@ -965,7 +965,7 @@
                             :binding/authority :authority/capability]
                            :perm/READ_THING))]
           (is (= :authority-refused (answer/outcome r))
-              "READ_THING is atomic but not in escritorio's composite")))
+              "READ_THING is atomic but not in librarian's composite")))
 
       (testing "the wrapper seals the SAME concrete pins into the receipt"
         (let [{:keys [answer]} (execute p :case/svc-write {:run-id "run-pinned"})
@@ -978,7 +978,7 @@
                   "the exact anchors the compiler projected survive into the pin")
               (is (= :svc/v1 (get-in rp [:pin/plan :plan/anchors :wire :wire/id])))
               (is (= "0.3.0" (get-in rp [:pin/plan :plan/anchors :wire :wire/version])))
-              (is (= "1.27.0"
+              (is (= "2.4.0"
                      (get-in rp [:pin/plan :plan/anchors :authority :authority/version]))))
 
             (testing "replay accepts it against its own pin, with no adapter call"
@@ -990,7 +990,7 @@
             (testing "and refuses a receipt written against ANOTHER authority edition"
               (let [drifted (receipt/pin
                              (assoc-in p [:plan/anchors :authority :authority/version]
-                                       "1.28.0"))
+                                       "2.5.0"))
                     rr      (receipt/replay {:diagnosis reference-diagnosis}
                                             r {:pin drifted})]
                 (is (= :pin-mismatch (answer/outcome rr)))

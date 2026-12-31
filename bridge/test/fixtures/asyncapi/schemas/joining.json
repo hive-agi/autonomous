@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://larkfield.example/schemas/joining.json",
+  "title": "Joining the library",
+  "x-edition": "3",
+  "$defs": {
+    "CardKind": {
+      "description": "Which card the member asked for",
+      "type": "string",
+      "enum": ["adult", "child"]
+    },
+    "Joined": {
+      "type": "object",
+      "required": ["card", "kind", "joined_at"],
+      "properties": {
+        "card": { "type": "string", "description": "Number of the new card" },
+        "kind": { "$ref": "#/$defs/CardKind" },
+        "shelf_height_cm": {
+          "type": "integer",
+          "format": "int32",
+          "description": "How high a child can reach"
+        },
+        "joined_at": { "type": "string", "format": "date-time" }
+      }
+    }
+  }
+}

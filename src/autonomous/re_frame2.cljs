@@ -25,6 +25,7 @@
   (:require [autonomous.core :as core]
             [autonomous.re-frame.kernel :as kernel]
             [autonomous.re-frame.model :as model]
+            [autonomous.re-frame.start :as start]
             [autonomous.spi :as spi]
             [re-frame.core :as rf]))
 
@@ -379,3 +380,27 @@
                        {:doc "Journal each event of this frame for agents (autonomous)."}
                        {:after (journal-after (boolean payloads?) (set ignore))})
    journal-interceptor-id))
+
+(defn start!
+  "Make the app operable by agents, in one call. Options as
+   autonomous.re-frame/start!, plus :frame, the frame of :db and of every
+   tool that names none. Call it after the namespaces that register handlers
+   and before the frame is made, which names the observer:
+
+     (autonomous.re-frame2/start!
+       {:app    {:name \"todo\" :description \"A todo list.\"}
+        :frame  :app/main
+        :tools  {:events {:todo/add {:description \"Add a todo item\"
+                                     :event-args [:text]
+                                     :result-sub [:todos/visible]}}}
+        :bridge {:url \"wss://bridge.example/autonomous/ws\" :token \"aut_...\"}})
+     (rf/make-frame {:id :app/main
+                     :interceptors [autonomous.re-frame2/journal-interceptor-id]})
+
+   :trace and :dev? are refused :re-frame/unsupported: this adapter has
+   neither yet."
+  [opts]
+  (start/start! {:host     host
+                 :kinds    {:event-kind :re-frame2/event :sub-kind :re-frame2/sub}
+                 :observe! observe-events!}
+                opts))

@@ -1,0 +1,36 @@
+;; Invented for the tests, in the form a DomainSpec generator emits:
+;; an ns form, then (def spec <data>). It is read as data, never loaded.
+(ns larkfield.domain.generated.catalog)
+
+(def spec
+  {:domain/id :catalog/v1
+   :domain/version "0.1.0"
+   :metadata {:source :protobuf
+              :proto/files ["catalog/v1/catalog.proto"
+                            "catalog/v1/catalog_service.proto"]}
+   :types {:catalog.v1/shelf {:schema [:map [:id :string] [:name :string]]}
+           :catalog.v1/shelf-id {:schema [:map [:id :string]]}}
+   ;; Reads only: the wire exports no operation that changes a shelf.
+   :operations
+   #:catalog.v1{
+                :get-shelf {:operation/input :catalog.v1/shelf-id}
+                :list-shelves {}
+                :get-author {:operation/input :catalog.v1/shelf-id}
+                :list-authors {}
+                :get-title {:operation/input :catalog.v1/shelf-id}
+                :list-titles {}
+                :get-edition {:operation/input :catalog.v1/shelf-id}
+                :list-editions {}
+                :get-publisher {:operation/input :catalog.v1/shelf-id}
+                :list-publishers {}
+                :get-subject {:operation/input :catalog.v1/shelf-id}
+                :list-subjects {}
+                :get-series {:operation/input :catalog.v1/shelf-id}
+                :list-all-series {}
+                :get-language {:operation/input :catalog.v1/shelf-id}
+                :list-languages {}
+                :get-map-sheet {:operation/input :catalog.v1/shelf-id}
+                :list-map-sheets {}
+                :get-binding {:operation/input :catalog.v1/shelf-id}
+                :list-bindings {}
+                }})

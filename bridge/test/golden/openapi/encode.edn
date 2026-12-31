@@ -1,38 +1,38 @@
-{:cancel
- {:method :post,
-  :url
-  "http://stub.invalid/api/payment/payments/550e8400-e29b-41d4-a716-446655440000/cancel",
-  :headers
-  {"accept" "application/json, application/problem+json",
-   "content-type" "application/json"},
-  :body "{\"reason\":\"duplicated at the till\"}"},
- :get
+{:get
  {:method :get,
   :url
-  "http://stub.invalid/api/payment/payments/550e8400-e29b-41d4-a716-446655440000",
+  "http://stub.invalid/api/lending/loans/550e8400-e29b-41d4-a716-446655440000",
   :headers {"accept" "application/json, application/problem+json"},
   :body nil},
  :get-escapes
  {:method :get,
-  :url "http://stub.invalid/api/payment/payments/a%20b%2Fc",
+  :url "http://stub.invalid/api/lending/loans/a%20b%2Fc",
   :headers {"accept" "application/json, application/problem+json"},
   :body nil},
  :list-empty
  {:method :get,
-  :url "http://stub.invalid/api/payment/payments",
+  :url "http://stub.invalid/api/lending/loans",
   :headers {"accept" "application/json, application/problem+json"},
   :body nil},
  :list-filters
  {:method :get,
   :url
-  "http://stub.invalid/api/payment/payments?page=2&status=paid&referenceMonth=11",
+  "http://stub.invalid/api/lending/loans?page=2&state=on_loan&renewals=1",
   :headers {"accept" "application/json, application/problem+json"},
   :body nil},
- :mark-paid
+ :settle
  {:method :post,
   :url
-  "http://stub.invalid/api/payment/boletos/550e8400-e29b-41d4-a716-446655440000/mark-paid",
+  "http://stub.invalid/api/lending/fines/550e8400-e29b-41d4-a716-446655440000/settle",
   :headers
   {"accept" "application/json, application/problem+json",
    "content-type" "application/json"},
-  :body "{\"paymentDate\":\"2026-11-10\",\"paidAmount\":\"120.00\"}"}}
+  :body "{\"settledOn\":\"2026-11-10\",\"received\":\"3.50\"}"},
+ :write-off
+ {:method :post,
+  :url
+  "http://stub.invalid/api/lending/loans/550e8400-e29b-41d4-a716-446655440000/write-off",
+  :headers
+  {"accept" "application/json, application/problem+json",
+   "content-type" "application/json"},
+  :body "{\"reason\":\"fell into the canal\"}"}}

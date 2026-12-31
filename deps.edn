@@ -35,8 +35,8 @@
   :datahike {:extra-deps {io.replikativ/datahike {:mvn/version "0.7.1624"}}}
 
   :test
-  ;; bridge/src is on the test classpath because the acceptance intake reads a
-  ;; REAL OpenAPI document with the same loader the bridge uses
+  ;; bridge/src is on the test classpath because the acceptance intake reads an
+  ;; OpenAPI document with the same loader the bridge uses
   ;; (autonomous.openapi.load + derive), rather than a second YAML reader that
   ;; could disagree with the one that actually serves tools.
   {:extra-paths ["test" "test-cljc" "bridge/src"]
@@ -102,20 +102,20 @@
                 {:local/root "hive/acceptance-replay-preview"}}
    :main-opts ["-m" "kaocha.runner" "--config-file" "tests-browser-db-witness.edn"]}
 
-  ;; Use with :test, the Hive Test provider and the pinned backend bundle.
-  :planos-denial-test
-  {:extra-paths ["test-planos-denial"]
-   :main-opts ["-m" "kaocha.runner" "--config-file" "tests-planos-denial.edn"]}
+  ;; Use with :test and the Hive Test provider.
+  :shelf-denial-test
+  {:extra-paths ["test-shelf-denial"]
+   :main-opts ["-m" "kaocha.runner" "--config-file" "tests-shelf-denial.edn"]}
 
-  ;; Combine with :planos-denial-test, the Hive CLJS provider and Chromium.
-  :planos-writer-view-test
-  {:extra-paths ["test-planos-writer-view" "test-browser"]
-   :main-opts ["-m" "kaocha.runner" "--config-file" "tests-planos-writer-view.edn"]}
+  ;; Combine with :shelf-denial-test, the Hive CLJS provider and Chromium.
+  :shelf-writer-view-test
+  {:extra-paths ["test-shelf-writer-view" "test-browser"]
+   :main-opts ["-m" "kaocha.runner" "--config-file" "tests-shelf-writer-view.edn"]}
 
-  ;; Combine with :planos-denial-test and the Hive Recife provider.
-  :planos-denial-model-test
-  {:extra-paths ["test-planos-denial-model"]
-   :main-opts ["-m" "kaocha.runner" "--config-file" "tests-planos-denial-model.edn"]}
+  ;; Combine with :shelf-denial-test and the Hive Recife provider.
+  :shelf-denial-model-test
+  {:extra-paths ["test-shelf-denial-model"]
+   :main-opts ["-m" "kaocha.runner" "--config-file" "tests-shelf-denial-model.edn"]}
 
   ;; Supply the Hive Test and Hive Compose providers on this isolated basis.
   :fixture-readiness-test
@@ -136,11 +136,6 @@
   ;; Use with :test and the JVM Hive Recife dependency on the classpath.
   :recife-test {:extra-paths ["test-recife"]
                 :main-opts ["-m" "kaocha.runner" "--config-file" "tests-recife.edn"]}
-
-  ;; Supply the pinned DomainSpec, authz contract and OpenAPI files, then use
-  ;; clojure -M:test:planos-artifact-test (see the suite for the input names).
-  :planos-artifact-test
-  {:main-opts ["-m" "kaocha.runner" "--config-file" "tests-planos-artifact.edn"]}
 
   :cli-test {:extra-paths ["bridge/src" "bridge/test"]
              :main-opts ["-m" "kaocha.runner" "--config-file" "tests-cli.edn"]}}}

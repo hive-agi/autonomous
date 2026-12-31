@@ -1,0 +1,5 @@
+{:schema-version "1.0"
+ :registry-version "2.5.0"
+ :atomic-capabilities #{"READ_CATALOG" "WRITE_CATALOG" "READ_LOANS" "WRITE_LOANS"}
+ :composites {"librarian" #{"READ_CATALOG" "WRITE_CATALOG" "staff"}
+              "volunteer" #{"READ_LOANS" "staff"}}}

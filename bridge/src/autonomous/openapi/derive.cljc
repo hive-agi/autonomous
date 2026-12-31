@@ -292,9 +292,9 @@
    opts:
      :expose     {operationId {:scope kw :scopes [kw] :read-only? bool
                                :description str}}       [required]
-     :prefix     namespace of the tool ids (\"payment\" gives
-                 :payment/listPayments, MCP name payment_listPayments)
-     :base-url   where requests go (the gateway), e.g. \"https://h/api/payment\"
+     :prefix     namespace of the tool ids (\"lending\" gives
+                 :lending/listLoans, MCP name lending_listLoans)
+     :base-url   where requests go (the gateway), e.g. \"https://h/api/lending\"
      :http       (fn [request] response), default autonomous.openapi.http
      :principal  (fn [grant request] request): adds the persona's identity
      :lenient-schemas?  true reads an unknown type (\"file\", \"int\") or a

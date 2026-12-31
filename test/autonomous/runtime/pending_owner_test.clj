@@ -7,6 +7,8 @@
             [autonomous.domain.pending :as pending]
             [autonomous.runtime.registry :as registry]
             [autonomous.support.wait :as wait]
+            [clojure.data.json :as json]
+            [clojure.java.io :as io]
             [clojure.test :refer [deftest is testing use-fixtures]])
   (:import (java.util.concurrent Callable CountDownLatch ExecutorService Executors TimeUnit)))
 
@@ -29,16 +31,22 @@
     (is (not (pending/owns? ana bia)))
     (is (not (pending/owns? ana {:actor "bia" :session "s1"})))
     (is (not (pending/owns? ana {:actor nil :session "s1"}))))
-  (testing "a result with no actor belongs to its session"
+  (testing "a result with no actor belongs to its session, for callers with none"
     (let [owner {:actor nil :session "s1"}]
       (is (pending/owns? owner {:actor nil :session "s1"}))
-      (is (pending/owns? owner {:actor "ana" :session "s1"}))
+      (is (not (pending/owns? owner {:actor "ana" :session "s1"})))
       (is (not (pending/owns? owner {:actor nil :session "s2"})))
       (is (not (pending/owns? owner {:actor nil :session nil})))))
-  (testing "a result with neither is open to callers with no session only"
+  (testing "a result with neither is for a caller with neither"
     (is (pending/owns? {:actor nil :session nil} nil))
-    (is (pending/owns? nil {:actor "ana" :session nil}))
+    (is (not (pending/owns? nil {:actor "ana" :session nil})))
     (is (not (pending/owns? nil {:actor nil :session "s1"})))))
+
+(deftest every-runtime-knows-the-same-owners
+  (doseq [{:strs [says call poll collects]}
+          (get (json/read-str (slurp (io/resource "golden/domain/pending-owner.json"))) "rows")]
+    (let [party (fn [{:strs [actor session]}] (pending/owner-of {:actor actor :session session}))]
+      (is (= collects (pending/owns? (party call) (party poll))) says))))
 
 (defn- in [rt f] (registry/with-instance rt f))
 
@@ -94,6 +102,77 @@
     (is (= :not-owner (refusal (take! rt id {:actor nil :session "s2"}))))
     (is (= :not-owner (refusal (take! rt id nil))))
     (is (= (answer/ok :done) (take! rt id {:actor nil :session "s1"})))))
+
+(deftest an-answer-expires-a-running-call-does-not
+  (let [ttl     100
+        running (pending/entry ana 0)
+        ended   (pending/settle running (answer/ok :done) 1000)]
+    (is (= {"p1" running} (pending/expire {"p1" running} 1000000 ttl)) "however long it takes")
+    (testing "the time to collect counts from the end of the call"
+      (is (= {"p1" ended} (pending/expire {"p1" ended} 1100 ttl)))
+      (is (= {} (pending/expire {"p1" ended} 1101 ttl))))))
+
+(deftest calls-that-never-end-do-not-pile-up
+  (testing "a store with room is left as it is"
+    (is (= {"p1" {:at 1 :owner ana}} (pending/with-room {"p1" {:at 1 :owner ana}} ana 2))))
+  (testing "of two parked in the same millisecond the first goes"
+    (is (= #{"p10"} (set (keys (pending/with-room {"p10" {:at 1 :owner ana} "p9" {:at 1 :owner ana}} ana 2))))))
+  (testing "of two answers the one that came first goes, whichever call was made first"
+    (let [ended (fn [made at] (pending/settle (pending/entry ana made) (answer/ok nil) at))]
+      (is (= #{"p1"} (set (keys (pending/with-room {"p1" (ended 1 9) "p2" (ended 2 5)} ana 2)))))))
+  (let [rt (registry/make-runtime)]
+    (dotimes [_ (+ 5 registry/max-pending)] (parked! rt ana))
+    (is (= registry/max-pending (count (:pending (registry/-snapshot rt)))))))
+
+(defn- started
+  "The calls of group `g` of a row, one owner for each."
+  [{:strs [by callers n]}]
+  (mapcat #(repeat n {:actor % :session nil})
+          (if callers (map #(str by "-" %) (range callers)) [by])))
+
+(defn- after-group
+  "`state` ({:pending :ids}) after the calls of `[at g]`: group `g`, at time
+   `at`. :ids is every id there was, by actor."
+  [state [at g]]
+  (let [park (fn [{:keys [pending ids]} owner]
+               (let [id (str "p" (inc (transduce (map count) + (vals ids))))]
+                 {:pending (assoc (pending/with-room pending owner registry/max-pending) id (pending/entry owner at))
+                  :ids     (update ids (:actor owner) (fnil conj []) id)}))
+        end  (fn [e] (if (= at (:at e)) (pending/settle e (answer/ok nil) at) e))]
+    (cond-> (reduce park state (started g))
+      (get g "end") (update :pending update-vals end))))
+
+(defn- lost
+  "Which results are gone after `groups`: {actor [index ..]}."
+  [groups]
+  (let [{:keys [pending ids]} (reduce after-group {:pending {} :ids {}} (map-indexed vector groups))]
+    (into {} (keep (fn [[actor theirs]]
+                     (when-let [gone (seq (keep-indexed (fn [i id] (when-not (pending id) i)) theirs))]
+                       [actor (vec gone)])))
+          ids)))
+
+(deftest a-full-store-makes-room-by-the-table-all-runtimes-share
+  (doseq [{:strs [says calls] expected "lost"}
+          (get (json/read-str (slurp (io/resource "golden/domain/pending-room.json"))) "rows")]
+    (is (= (update-vals expected (fn [[from to]] (vec (range from to)))) (lost calls)) says)))
+
+(deftest nobody-loses-an-answer-to-the-calls-of-another
+  (testing "an actor holds from every session together"
+    (is (= #{"b1" "a2"}
+           (set (keys (pending/with-room {"b1" {:at 1 :owner bia}
+                                          "a1" {:at 2 :owner ana}
+                                          "a2" {:at 3 :owner (assoc ana :session "s7")}}
+                                         {:actor "eva" :session "s3"} 3))))))
+  (testing "an actor and a session of the same name are two callers"
+    (is (= #{"a"}
+           (set (keys (pending/with-room {"a"  {:at 1 :owner {:actor "x" :session nil}}
+                                          "s1" {:at 2 :owner {:actor nil :session "x"}}}
+                                         {:actor nil :session "x"} 2))))))
+  (let [rt (registry/make-runtime)
+        id (settled! rt ana :hers)]
+    (dotimes [_ (+ 5 registry/max-pending)] (parked! rt bia))
+    (is (= registry/max-pending (count (:pending (registry/-snapshot rt)))))
+    (is (= (answer/ok :hers) (take! rt id ana)))))
 
 (def ^:private takers 16)
 (def ^:private rounds 200)

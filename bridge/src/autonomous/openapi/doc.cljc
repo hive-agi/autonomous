@@ -3,12 +3,12 @@
 
    A Bundle is the root document plus every document it reaches by $ref:
 
-     {:root \"sisf-payment.yaml\"
-      :docs {\"sisf-payment.yaml\" {...} \"common.yaml\" {...}}}
+     {:root \"lending.yaml\"
+      :docs {\"lending.yaml\" {...} \"common.yaml\" {...}}}
 
    Documents keep the JSON/YAML shape: string keys, vectors for arrays.
    Document names are paths relative to the root's directory, so
-   \"./common.yaml\" from \"sisf-payment.yaml\" is \"common.yaml\". Reading
+   \"./common.yaml\" from \"lending.yaml\" is \"common.yaml\". Reading
    files is the loader's job (autonomous.openapi.load); nothing here does IO."
   (:require [clojure.string :as str]))
 
@@ -58,7 +58,7 @@
 
 (defn join-path
   "L1 Promote: document name of `rel` (a $ref's file part) seen from
-   document `base`: \"./common.yaml\" from \"api/payment.yaml\" is
+   document `base`: \"./common.yaml\" from \"api/lending.yaml\" is
    \"api/common.yaml\"; \".\" and \"..\" segments fold away."
   [base rel]
   (str/join "/" (reduce fold-segment [] (str/split (str (dir-of base) rel) #"/"))))

@@ -10,18 +10,18 @@ agent reads a bounded tap instead of subscribing to the bus itself.
          '[autonomous.asyncapi.port :as port]
          '[autonomous.openapi.load :as load])
 
-(def doc (:ok (load/load-bundle "libs/asyncapi/nats-events.yaml")))
+(def doc (:ok (load/load-bundle "api/library-events.yaml")))
 
 (def port (:ok (port/connect :asyncapi.memory/bus {:bus (memory/bus)})))
 
 (def s (:ok (asyncapi/surface doc
               {:port   port
-               :expose {"user.events.created" {:scope :events/read}
-                        "sisf.payment.*.entry"  {:scope :payments/read
-                                                 :capacity 20}}})))
+               :expose {"member.events.joined" {:scope :events/read}
+                        "lending.fine.*.entry" {:scope :fines/read
+                                                :capacity 20}}})))
 
-;; agents read asyncapi://sisf.payment.*.entry through the runtime:
-;; {:messages [{:seq 41 :subject "sisf.payment.pix.entry"
+;; agents read asyncapi://lending.fine.*.entry through the runtime:
+;; {:messages [{:seq 41 :subject "lending.fine.late.entry"
 ;;              :payload {...} :conforms? true}]
 ;;  :cursor 41 :dropped 0}
 
@@ -56,7 +56,7 @@ Only the subjects in `:expose` become resources. Refused when the surface is
 | `:port` missing or not a port | `:asyncapi/bad-bus` |
 
 A **wildcard** the document has not caught up on is allowed on purpose:
-`sisf.payment.*.entry` is worth watching before the spec names it.
+`lending.fine.*.entry` is worth watching before the spec names it.
 
 `*` matches exactly one token and `>` one or more, as NATS has it, so `a.>`
 matches `a.b` and `a.b.c` but not `a`.
@@ -102,14 +102,12 @@ is one `defmethod`, and nothing in the pure strata changes.
 | the port, and the memory / NATS adapters | `autonomous.asyncapi.port`, `.memory`, `.nats` | IO at the edge |
 | `derive-surface :asyncapi/doc` | `autonomous.asyncapi.spi` | yes |
 
-## Alpha: what to tap first
+## What to tap first
 
-The fixture names no `sisf.payment.*` channel — those subjects live in the
-sisf-gateway and sisf-ledger configmaps — which is the wildcard case above.
-For payment consistency, in this order:
+Begin with the narrowest filter that answers the question, and widen it only
+when that one stays silent. For the fines of a library, in this order:
 
-1. `sisf.payment.*.entry` — the `financial.v1.LedgerEntry` the ledger posts,
-   `:capacity 20`. Start here.
-2. `sisf.payment.*.settled` — which invoice was paid, same ring.
-3. `sisf.payment.>` — the whole `SISF_EVENTS` tree, including sync traffic.
-   Last, because a wide tap costs context and buries the signal.
+1. `lending.fine.*.entry`: every amount added to a fine, `:capacity 20`.
+2. `lending.fine.*.settled`: which fine was paid, same ring.
+3. `lending.fine.>`: everything about fines. Last, because a wide tap costs
+   context and buries the signal.
