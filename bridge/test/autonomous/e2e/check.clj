@@ -1,7 +1,8 @@
 (ns autonomous.e2e.check
   "Pure rules of the live e2e: which runtimes a run drives, how a bridge
    host is started, and what a stdio smoke conversation must answer. The
-   orchestration (processes, sockets) is autonomous.e2e.bb-runner.")
+   orchestration (processes, sockets) is autonomous.e2e.bb-runner."
+  (:require [autonomous.mcp.json :as json]))
 
 (defn new-runtimes
   "Ids of the runtimes in `after` that are not in `before`, in the order
@@ -43,6 +44,14 @@
    {:jsonrpc "2.0" :id 4 :method "tools/call" :params {:name "autonomous_attach" :arguments {:runtime_id runtime-id}}}
    {:jsonrpc "2.0" :id 5 :method "tools/call" :params {:name "todos_stats" :arguments {}}}])
 
+(defn- answered-value
+  "The value of tools/call `response`, read from its text: smoke-version has
+   no structuredContent. nil when the text is no JSON (a call still
+   running) or absent."
+  [response]
+  (try (some-> (get-in response [:result :content 0 :text]) json/read-json)
+       (catch Exception _not-json nil)))
+
 (defn smoke-problems
   "What is wrong with the `responses` (JSON-decoded, keyword keys) a stdio
    smoke conversation for `runtime-id` got back: a vector of messages,
@@ -50,7 +59,7 @@
   [runtime-id responses]
   (let [by-id (into {} (map (juxt :id identity)) responses)
         tools (set (map :name (get-in by-id [2 :result :tools])))
-        rts   (set (map (comp str :runtime/id) (get-in by-id [3 :result :structuredContent :runtimes])))]
+        rts   (set (map (comp str :runtime/id) (:runtimes (answered-value (by-id 3)))))]
     (cond-> []
       (not= smoke-version (get-in by-id [1 :result :protocolVersion]))
       (conj (str "initialize did not negotiate " smoke-version))
@@ -61,8 +70,8 @@
       (not (contains? rts (str runtime-id)))
       (conj (str "autonomous_runtimes does not list runtime " runtime-id))
 
-      (not= (str runtime-id) (str (get-in by-id [4 :result :structuredContent :attached])))
+      (not= (str runtime-id) (str (:attached (answered-value (by-id 4)))))
       (conj "autonomous_attach did not pin the runtime")
 
-      (not (integer? (get-in by-id [5 :result :structuredContent :total])))
+      (not (integer? (:total (answered-value (by-id 5)))))
       (conj "todos_stats did not answer through the runtime"))))

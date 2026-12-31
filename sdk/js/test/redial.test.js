@@ -8,6 +8,32 @@ import { createKit } from '../conformance/kit.js'
 const backoff = { baseMs: 1, maxMs: 1 }
 const soon = (ms = 40) => new Promise((done) => { setTimeout(done, ms) })
 
+/**
+ * What a link said, and when it has said enough. `holds(n)` waits for `n`
+ * entries, however slow the machine is; past `ms` it gives up, and the
+ * assertion after it shows what is missing.
+ */
+const listener = () => {
+  const seen = []
+  let look = () => {}
+  return {
+    seen,
+    hear(entry) {
+      seen.push(entry)
+      look()
+    },
+    holds: (n, ms = 10000) => new Promise((done) => {
+      const limit = setTimeout(done, ms)
+      look = () => {
+        if (seen.length < n) return
+        clearTimeout(limit)
+        done()
+      }
+      look()
+    }),
+  }
+}
+
 /** A socket that never opens and tells `events` of it, in order. */
 const failing = (events, made) => class {
   readyState = 0
@@ -25,11 +51,12 @@ const failing = (events, made) => class {
 for (const events of [['error'], ['close'], ['error', 'close'], ['error', 'error']]) {
   test(`a socket that never opened and told ${events.join(', ')} is dialed again once`, async () => {
     const made = []
-    const seen = []
+    const { seen, hear, holds } = listener()
     const link = createKit().connect({
-      url: 'ws://b/', token: 't', WebSocket: failing(events, made), backoff, onStatus: (s, info) => seen.push([s, info.code]),
+      url: 'ws://b/', token: 't', WebSocket: failing(events, made), backoff, onStatus: (s, info) => hear([s, info.code]),
     })
-    await soon()
+    await holds(7)
+    await soon() // a dial too many would come now
     const again = ['reconnecting', 1006]
     const dial = ['connecting', undefined]
     assert.deepEqual(seen, [dial, again, dial, again, dial, again, dial])
@@ -46,13 +73,14 @@ test('an error on an open socket leaves the end to its close', async () => {
     send() {}
     close() {}
   }
-  const seen = []
-  const link = createKit().connect({ url: 'ws://b/', token: 't', WebSocket: Open, backoff, onStatus: (s) => seen.push(s) })
+  const { seen, hear, holds } = listener()
+  const link = createKit().connect({ url: 'ws://b/', token: 't', WebSocket: Open, backoff, onStatus: hear })
   made[0].onopen()
   made[0].onerror({ type: 'error' })
   await soon()
   assert.deepEqual(seen, ['connecting'])
   made[0].onclose({ code: 1006, reason: '' })
+  await holds(3)
   await soon()
   assert.deepEqual(seen, ['connecting', 'reconnecting', 'connecting'])
   link.stop()

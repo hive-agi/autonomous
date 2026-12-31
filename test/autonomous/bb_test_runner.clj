@@ -45,6 +45,13 @@
     autonomous.domain.text-test
     autonomous.ws-text-test
     autonomous.mcp.protocol-strata-test
+    autonomous.mcp.propolis-schema-test
+    autonomous.mcp.revision-test
+    autonomous.sandbox.core-test
+    autonomous.sandbox.tool-test
+    autonomous.sandbox.adapter-test
+    autonomous.sandbox.live-test
+    autonomous.sandbox.hostile-test
     autonomous.ring-test
     autonomous.e2e.check-trifecta-test
     autonomous.demo.plan-test

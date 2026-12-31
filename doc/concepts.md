@@ -28,7 +28,7 @@ A tool is something an agent may do. Register one with `reg-tool`:
 |---|---|---|
 | `:description` | what the tool does, written for the agent | required |
 | `:input` | malli schema of the args map; must describe a map | `[:map]` |
-| `:output` | malli schema of the result, advertised as `outputSchema` | none |
+| `:output` | malli schema of the result, advertised as `outputSchema` from MCP 2025-06-18 on | none |
 | `:handler` | `(fn [args grant] value)`; may return a promise or future | required for `:kind :fn` |
 | `:kind` | invocation strategy (see Extending) | `:fn` |
 | `:read-only?` | true when the tool changes nothing | `false` |
@@ -72,8 +72,9 @@ The built-in `autonomous_*` tools go through the same plan.
 
 Every call answers one of three shapes:
 
-- **Ok**: `{:ok value}`. MCP gets the value as JSON text and as
-  `structuredContent` (a non-map value is wrapped as `{:result v}`).
+- **Ok**: `{:ok value}`. MCP gets the value as JSON text and, from revision
+  `2025-06-18` on, as `structuredContent` (a non-map value is wrapped as
+  `{:result v}`).
 - **Pending**: `{:pending id}`. The handler returned a promise or future that
   had not settled. The bridge polls it with backoff (25 ms, doubling to
   500 ms) until the call timeout (30 s by default, `--timeout-ms` to change).
@@ -274,9 +275,11 @@ shadow one.
 ## MCP details
 
 The server negotiates protocol versions `2025-06-18`, `2025-03-26` and
-`2024-11-05`, and answers the newest for any other request. It offers tools
-and resources. The app's `set-app-info!` description opens the server's
-`instructions`, so write it as the first thing an agent reads: what the app is
+`2024-11-05`, and answers the newest for any other request. The answer to
+a tool call follows the negotiated version: `structuredContent` came with
+`2025-06-18`, so a client on an earlier one gets the value as JSON text only.
+The server offers tools and resources. The app's `set-app-info!` description
+opens the server's `instructions`, so write it as the first thing an agent reads: what the app is
 for and how its tools fit together. Over stdio, a watcher checks the app's
 tools every two seconds and sends `notifications/tools/list_changed` when they
 change (a hot reload, a new page).
