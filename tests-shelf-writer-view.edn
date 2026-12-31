@@ -1,0 +1,4 @@
+#kaocha/v1
+{:tests [{:id :shelf-writer-view
+          :test-paths ["test-shelf-writer-view"]
+          :ns-patterns ["-test$"]}]}

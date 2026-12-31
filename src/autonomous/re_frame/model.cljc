@@ -16,7 +16,7 @@
    Actor      who dispatched an event, the :autonomous/actor coeffect; nil
               for the app itself."
   (:require [autonomous.domain.answer :as answer]
-            [autonomous.domain.wire :as wire]))
+            [autonomous.domain.journal :as journal]))
 
 (def redacted "<redacted>")
 
@@ -108,6 +108,27 @@
       (answer/ok (cond-> (apply dissoc spec (keys hint-annotations))
                    (seq hints) (assoc :annotations (into {} hints)))))))
 
+(defn explicit-declarations
+  "L3 Promote: the declarations of `tools`, {:events {id spec} :subs {id
+   spec}}, in the shape a Host's :declared-tools port answers:
+   [{:kind :event|:sub :id id :spec spec}]."
+  [{:keys [events subs]}]
+  (into (mapv (fn [[id spec]] {:kind :event :id id :spec spec}) events)
+        (map (fn [[id spec]] {:kind :sub :id id :spec spec}))
+        subs))
+
+(defn merge-declarations
+  "L3 Promote: `declared` followed by `explicit` declarations, one per
+   [kind id]: an explicit one replaces the one declared at registration.
+   With `frame`, a spec that names no :frame gets it, so an app with one
+   frame names it once."
+  [declared explicit frame]
+  (let [framed (fn [{:keys [spec] :as d}]
+                 (if (and frame (map? spec) (nil? (:frame spec)))
+                   (assoc-in d [:spec :frame] frame)
+                   d))]
+    (vec (vals (into {} (map (juxt (juxt :kind :id) framed)) (concat declared explicit))))))
+
 (defn db-view
   "The DbView of `db`: only `paths` when given (each kept at its place),
    then every present path in `redact` replaced by the redaction marker."
@@ -138,7 +159,7 @@
     (some? actor)    (assoc :actor actor)
     (some? cause)    (assoc :cause cause)
     (some? trace-id) (assoc :trace-id trace-id)
-    payloads?        (assoc :payload (wire/->wire (vec (rest event))))))
+    payloads?        (assoc :payload (journal/shown (vec (rest event))))))
 
 (defn event-entry
   "L3 Promote: journal entry for re-frame `event` with metadata `m`: the
@@ -321,7 +342,7 @@
   "Attributes of the span of `event` (payload only when `payloads?`)."
   [event payloads?]
   (cond-> {:re-frame.event.id (first event)}
-    payloads? (assoc :re-frame.event.payload (wire/->wire (vec (rest event))))))
+    payloads? (assoc :re-frame.event.payload (journal/shown (vec (rest event))))))
 
 (defn effects-span-attrs
   "Attributes an event span ends with: what changed in app-db, which

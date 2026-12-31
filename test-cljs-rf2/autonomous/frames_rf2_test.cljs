@@ -1,7 +1,7 @@
 (ns autonomous.frames-rf2-test
   "autonomous.re-frame2 against REAL re-frame2 (day8/re-frame2 at the sha
-   fluxo-de-caixa-fe pins). Runs in the :rf2-test shadow build on the
-   :cljs-rf2 classpath, which carries re-frame2 in place of re-frame 1."
+   the :cljs-rf2 alias pins). Runs in the :rf2-test shadow build on that
+   classpath, which carries re-frame2 in place of re-frame 1."
   (:require [autonomous.core :as core]
             [autonomous.re-frame2 :as adapter]
             [autonomous.runtime.registry :as registry]

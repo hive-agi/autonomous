@@ -23,6 +23,7 @@
       (every? #(contains? granted %) required)))
 
 (defn names
-  "Sorted scope names, for messages and manifests."
+  "Sorted scope names, for messages and manifests. A namespace is part of
+   the name: `normalize` of the names is the scopes again."
   [scopes]
-  (vec (sort (map name scopes))))
+  (vec (sort (map #(if (keyword? %) (subs (str %) 1) (name %)) scopes))))

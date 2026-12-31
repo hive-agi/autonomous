@@ -510,7 +510,7 @@
       (is (url/bearer-allowed? "http://127.255.255.255/mcp"))
       (is (not (url/bearer-allowed? "http://127.0.0.999/mcp")) "an octet past 255 is no loopback address")
       (is (not (url/bearer-allowed? "http://127.300.0.1/mcp")))
-      (doseq [u ["http://[::1].evil.com" "http://[::1]evil.com:80/mcp" "http://127.0.0.1:8099.evil.com/mcp"
+      (doseq [u ["http://[::1].evil.com" "http://[::1]evil.com:80/mcp" "http://127.0.0.1:7400.evil.com/mcp"
                  "http://127.0.0.1:x/mcp" "http://localhost:80:80/mcp"]]
         (is (not (url/loopback? u)) (str u " is not a host and a port"))
         (is (not (url/bearer-allowed? u)) u))
@@ -811,6 +811,61 @@
                             (get-in % [:headers "accept"]))
                 @seen))
     (is (some #(= "application/json, text/event-stream" (get-in % [:headers "accept"])) @seen))))
+
+(defn- negotiating
+  "A client over a fresh stub whose initialize answers protocolVersion
+   `revision`, plus the [JSON-RPC-method-or-kind version-header] of every
+   request it was handed."
+  [revision]
+  (let [[client _ _] (open-stub)
+        seen   (atom [])
+        method #(:method (json/read-json (str (:body %))))
+        note!  (fn [kind req] (swap! seen conj [kind (get-in req [:headers "mcp-protocol-version"])]))]
+    [(reify port/IHttpClient
+       (-request! [_ req]
+         (let [kind (if (= :delete (:method req)) :delete (method req))]
+           (note! kind req)
+           (cond-> (port/-request! client req)
+             (= "initialize" kind)
+             (assoc-in [:ok :body] (json/write {:jsonrpc "2.0" :id (:rpc-id req)
+                                                :result {:protocolVersion revision}})))))
+       (-open-stream! [_ req sink]
+         (note! :stream req)
+         (port/-open-stream! client req sink)))
+     seen]))
+
+(deftest every-later-request-names-the-revision-the-remote-answered
+  (let [older        "2025-03-26"
+        [client seen] (negotiating older)
+        t            (assoc target :credentials (credential-policy)
+                            :credential-source (source) :http/client client)
+        c            (channel/make t)]
+    (is (answer/ok? (manifest-as c "agent-a" #{:read})))
+    (is (answer/ok? (as c "agent-a" #{:write} {:op :call :tool "todo_add"})))
+    (is (= [["initialize" rpc/protocol-version]
+            ["notifications/initialized" older]
+            [:stream older]
+            ["tools/list" older]
+            ["tools/call" older]]
+           @seen))
+    (testing "closing the session names it too"
+      (let [ses (:ok (ses/open-session! client (source) t {:actor "agent-a"} 2000))]
+        (ses/close-session! client (source) t {:actor "agent-a"} ses)
+        (is (= [:delete older] (peek @seen))))))
+  (testing "an answer that is no revision is never sent back: this bridge's own is"
+    (doseq [odd [nil "" 20250326 "2025-03-26\r\nx-evil: 1" (apply str (repeat 65 "9"))]]
+      (let [[client seen] (negotiating odd)]
+        (is (answer/ok? (ses/open-session! client (source) (assoc target :credentials (credential-policy))
+                                           {:actor "agent-a"} 2000)))
+        (is (= ["notifications/initialized" rpc/protocol-version] (peek @seen)) (pr-str odd))))))
+
+(deftest protocol-headers-take-a-session-or-its-id
+  (let [headers #(ses/protocol-headers {"authorization" "x"} "text/event-stream" %)
+        bare    {"authorization" "x" "accept" "text/event-stream" "mcp-protocol-version" rpc/protocol-version}]
+    (is (= bare (headers nil)))
+    (is (= (assoc bare "mcp-session-id" "sid-1") (headers "sid-1") (headers {:id "sid-1"})))
+    (is (= (assoc bare "mcp-session-id" "sid-1" "mcp-protocol-version" "2025-03-26")
+           (headers {:id "sid-1" :revision "2025-03-26"})))))
 
 (deftest credential-config-promotes-references-only
   (let [entry {:app "todo" :channel :http :url remote-url

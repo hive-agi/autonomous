@@ -15,20 +15,40 @@
             [autonomous.domain.answer :as answer]
             [clojure.string :as str]))
 
+(defn agreed-revision
+  "Pure: the MCP protocol revision initialize reply `msg` answered, or this
+   bridge's own when it names none. Only ten digits and dashes are taken (a
+   revision is a date), because the value goes back to the remote in a
+   header."
+  [msg]
+  (let [v (get-in msg [:result :protocolVersion])]
+    (if (and (string? v) (= 10 (count v)) (every? (set "0123456789-") v))
+      v
+      rpc/protocol-version)))
+
+(defn- session-of
+  "Pure: session `ses` as a map: itself, or {:id ses} when it is a session id."
+  [ses]
+  (if (or (nil? ses) (map? ses)) ses {:id ses}))
+
 (defn protocol-headers
   "Pure: the headers every request to a remote carries: `ident`, the MCP
-   protocol version, `accept`, and session `sid` when there is one."
-  [ident accept sid]
-  (cond-> (assoc ident "accept" accept "mcp-protocol-version" rpc/protocol-version)
-    sid (assoc "mcp-session-id" (str sid))))
+   protocol revision, `accept`, and the id when there is a session. `ses` is
+   {:id :revision} or the id alone; without a :revision (before initialize is
+   answered) the header names this bridge's own."
+  [ident accept ses]
+  (let [{:keys [id revision]} (session-of ses)]
+    (cond-> (assoc ident "accept" accept
+                   "mcp-protocol-version" (or revision rpc/protocol-version))
+      id (assoc "mcp-session-id" (str id)))))
 
 (defn- post
   "Answer of JSON-RPC message `msg` to `target`'s endpoint with `ident`
-   headers, in session `sid` (none when nil)."
-  [client target msg ident sid timeout-ms]
+   headers, in session `ses` (none when nil)."
+  [client target msg ident ses timeout-ms]
   (port/-request! client {:method :post
                           :url (http/endpoint target)
-                          :headers (assoc (protocol-headers ident rpc/post-accept sid)
+                          :headers (assoc (protocol-headers ident rpc/post-accept ses)
                                           "content-type" "application/json")
                           :body (rpc/json-text msg)
                           :rpc-id (:id msg)
@@ -62,18 +82,23 @@
     :else                  (unknown-without-reply (rpc/reply-of body (get headers "content-type") id))))
 
 (defn open-session!
-  "Ok of a session {:id :actor} opened for `grant` on `target`, or a
-   refusal. Resolves `source`'s credential reference before each exchange."
+  "Ok of a session {:id :actor :revision} opened for `grant` on `target`, or
+   a refusal; :revision is the protocol revision the remote answered, named
+   by every later request. Resolves `source`'s credential reference before
+   each exchange."
   [client source target grant timeout-ms]
   (answer/let-answer
    [ident (http/identity target source grant)
-    init  (post client target (rpc/initialize-msg (rpc/next-id)) ident nil timeout-ms)
+    hello (answer/ok (rpc/initialize-msg (rpc/next-id)))
+    init  (post client target hello ident nil timeout-ms)
     sid   (let [id (get-in init [:headers "mcp-session-id"])]
             (if (str/blank? (str id))
               (answer/refusal :channel/remote-refused "the remote opened no MCP session")
               (answer/ok (str id))))]
-   (post client target (rpc/initialized-msg) ident sid timeout-ms)
-   (answer/ok {:id sid :actor (:actor grant)})))
+   (let [reply (rpc/reply-of (:body init) (get-in init [:headers "content-type"]) (:id hello))
+         ses   {:id sid :actor (:actor grant) :revision (agreed-revision (:ok reply))}]
+     (post client target (rpc/initialized-msg) ident ses timeout-ms)
+     (answer/ok ses))))
 
 (defn close-session!
   "Release session `ses` with the same caller's credential; cleanup proceeds
@@ -83,21 +108,21 @@
     (answer/let-answer
      [ident (http/identity target source grant)]
      (port/-request! client {:method :delete :url (http/endpoint target)
-                             :headers (protocol-headers ident rpc/post-accept (:id ses))
+                             :headers (protocol-headers ident rpc/post-accept ses)
                              :timeout-ms 5000}))))
 
 (defn round
   "Answer of `msg` sent in session `ses` as `grant`: the JSON-RPC reply
    unwrapped. A session is never lent to another actor."
   [client source target grant ses msg timeout-ms]
-  (let [ses (if (map? ses) ses {:id ses})]
+  (let [ses (session-of ses)]
     (answer/let-answer
      [_     (if (and (:actor ses) (not= (:actor ses) (:actor grant)))
               (answer/refusal :channel/session-owner
                               "this remote session belongs to another agent")
               (answer/ok nil))
       ident (http/identity target source grant)
-      resp  (post client target msg ident (:id ses) timeout-ms)]
+      resp  (post client target msg ident ses timeout-ms)]
      (decode resp (:id msg)))))
 
 ;; =============================================================================
@@ -188,6 +213,6 @@
   (answer/let-answer
    [ident (http/identity target source grant)]
    (port/-open-stream! client {:url (http/endpoint target)
-                               :headers (protocol-headers ident rpc/sse-accept (:id ses))
+                               :headers (protocol-headers ident rpc/sse-accept ses)
                                :stream-timeout-ms (:timeout-ms target http/default-timeout-ms)}
                        (sink on-message on-close))))

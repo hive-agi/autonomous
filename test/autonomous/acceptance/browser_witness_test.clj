@@ -18,7 +18,7 @@
   ((:adapter/observe adapter) op {:run/id run-id :step/checked checked}))
 
 (deftest run-report-witness-links-to-autonomous-check-through-adapter
-  (let [request {:request/method :post :request/origin "https://office.test"
+  (let [request {:request/method :post :request/origin "https://library.test"
                  :request/path "/api/groups" :request/status 201
                  :request/correlation 51}
         witness {:witness/check-id :check/save
@@ -62,7 +62,7 @@
 (deftest the-browser-observation-preserves-raw-request-identity
   (let [captured (atom nil)
         request {:request/method :post
-                 :request/origin "https://office.test"
+                 :request/origin "https://library.test"
                  :request/path "/api/groups"
                  :request/status nil
                  :request/at 44

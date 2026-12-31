@@ -1,0 +1,480 @@
+# The lending desk of Larkfield Library. Invented for the tests.
+openapi: 3.1.0
+info:
+  title: Larkfield Library Lending API
+  version: 2.3.0
+  description: |
+    What the desk does all day:
+
+    - **Loans**: a book leaves with a reader and comes back
+    - **Fines**: what a late or damaged book costs
+    - **Branches**: the houses that lend
+  contact:
+    name: Lending desk
+    email: desk@larkfield.example
+  license:
+    name: CC0-1.0
+
+servers:
+  - url: https://larkfield.example/api/lending
+    description: The library
+  - url: http://localhost:8080/api/lending
+    description: A desk at home
+
+security:
+  - StaffToken: []
+
+tags:
+  - name: loans
+  - name: fines
+  - name: branches
+  - name: desk
+    description: Everything that is not about one book
+
+paths:
+  /ping:
+    get:
+      operationId: ping
+      tags: [desk]
+      summary: Is the desk open
+      security: []
+      responses:
+        "200":
+          description: It is
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  desk: {type: string, example: open}
+
+  /loans:
+    get:
+      operationId: listLoans
+      tags: [loans]
+      summary: List loans
+      description: Loans, newest first. Every filter narrows the list.
+      parameters:
+        - $ref: "./common.yaml#/components/parameters/PageNumber"
+        - $ref: "./common.yaml#/components/parameters/PageSize"
+        - name: readerId
+          in: query
+          description: Loans of one reader
+          schema:
+            $ref: "./common.yaml#/components/schemas/RecordId"
+        - name: state
+          in: query
+          description: Loans in one state
+          schema:
+            $ref: "#/components/schemas/LoanState"
+        - name: dueBefore
+          in: query
+          description: Due before this day
+          schema: {type: string, format: date}
+        - name: renewals
+          in: query
+          description: Renewed exactly this often
+          schema: {type: integer, minimum: 0, maximum: 5}
+      responses:
+        "200":
+          description: One page of loans
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoanPage"
+        "400":
+          $ref: "./common.yaml#/components/responses/Malformed"
+        "500":
+          $ref: "./common.yaml#/components/responses/Broken"
+    post:
+      operationId: lendBook
+      tags: [loans]
+      summary: Lend a book
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NewLoan"
+      responses:
+        "201":
+          description: The reader has the book
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Loan"
+        "400":
+          $ref: "./common.yaml#/components/responses/Malformed"
+        "401":
+          $ref: "./common.yaml#/components/responses/SignIn"
+        "500":
+          $ref: "./common.yaml#/components/responses/Broken"
+
+  /loans/{id}:
+    get:
+      operationId: getLoan
+      tags: [loans]
+      summary: Read one loan
+      parameters:
+        - $ref: "./common.yaml#/components/parameters/RecordId"
+      responses:
+        "200":
+          description: The loan
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Loan"
+        "404":
+          $ref: "./common.yaml#/components/responses/Missing"
+        "500":
+          $ref: "./common.yaml#/components/responses/Broken"
+
+  /loans/{id}/renew:
+    post:
+      operationId: renewLoan
+      tags: [loans]
+      summary: Give the reader more time
+      parameters:
+        - $ref: "./common.yaml#/components/parameters/RecordId"
+      requestBody:
+        required: false
+        description: Without a body the loan gets three weeks
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                weeks: {type: integer, minimum: 1, maximum: 6}
+      responses:
+        "200":
+          description: The loan with its new day
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Loan"
+        "404":
+          $ref: "./common.yaml#/components/responses/Missing"
+
+  /loans/{id}/write-off:
+    post:
+      operationId: writeOffLoan
+      tags: [loans]
+      summary: Give a book up for lost
+      description: Ends the loan for good. The reason goes on the shelf card.
+      parameters:
+        - $ref: "./common.yaml#/components/parameters/RecordId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WriteOff"
+      responses:
+        "200":
+          description: The ended loan
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Loan"
+        "400":
+          $ref: "./common.yaml#/components/responses/Malformed"
+        "404":
+          $ref: "./common.yaml#/components/responses/Missing"
+        "409":
+          description: The loan has ended before
+          content:
+            application/problem+json:
+              schema:
+                $ref: "./common.yaml#/components/schemas/Problem"
+        "500":
+          $ref: "./common.yaml#/components/responses/Broken"
+
+  /returns/scan-sheet:
+    post:
+      operationId: uploadScanSheet
+      tags: [loans]
+      summary: Book in a night's worth of returns
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [sheet]
+              properties:
+                sheet: {type: string, format: binary}
+      responses:
+        "202":
+          description: The sheet is being read
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SheetProgress"
+
+  /fines/{id}:
+    get:
+      operationId: getFine
+      tags: [fines]
+      summary: Read one fine and how it grew
+      parameters:
+        - $ref: "./common.yaml#/components/parameters/RecordId"
+      responses:
+        "200":
+          description: The fine
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FineWithSteps"
+        "404":
+          $ref: "./common.yaml#/components/responses/Missing"
+
+  /fines/{id}/settle:
+    post:
+      operationId: settleFine
+      tags: [fines]
+      summary: Take the reader's money
+      parameters:
+        - $ref: "./common.yaml#/components/parameters/RecordId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Settlement"
+      responses:
+        "200":
+          description: The settled fine
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Fine"
+        "400":
+          $ref: "./common.yaml#/components/responses/Malformed"
+        "404":
+          $ref: "./common.yaml#/components/responses/Missing"
+
+  /fines/{id}/letter:
+    get:
+      operationId: printFineLetter
+      tags: [fines]
+      summary: The letter to the reader
+      parameters:
+        - $ref: "./common.yaml#/components/parameters/RecordId"
+      responses:
+        "200":
+          description: One page to print
+          content:
+            application/pdf:
+              schema: {type: string, format: binary}
+
+  /branches:
+    get:
+      operationId: listBranches
+      tags: [branches]
+      summary: Every branch
+      parameters:
+        - $ref: "./common.yaml#/components/parameters/OpenOnly"
+      responses:
+        "200":
+          description: The branches, not paged
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Branch"
+
+  /branches/{id}:
+    delete:
+      operationId: closeBranch
+      tags: [branches]
+      summary: Close a branch
+      parameters:
+        - $ref: "./common.yaml#/components/parameters/RecordId"
+      responses:
+        "204":
+          description: Closed
+        "409":
+          description: Books of this branch are still out
+          content:
+            application/problem+json:
+              schema:
+                $ref: "./common.yaml#/components/schemas/Problem"
+
+  /branches/{id}/stocktake:
+    post:
+      operationId: startStocktake
+      tags: [branches]
+      summary: Count a branch
+      parameters:
+        - $ref: "./common.yaml#/components/parameters/RecordId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Stocktake"
+      responses:
+        "200":
+          description: The count, as a tape for the printer or as JSON
+          content:
+            application/octet-stream:
+              schema: {type: string, format: binary}
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StocktakeResult"
+
+components:
+  securitySchemes:
+    StaffToken:
+      $ref: "./common.yaml#/components/securitySchemes/StaffToken"
+
+  schemas:
+    LoanState:
+      type: string
+      description: Where the book is
+      enum: [reserved, on_loan, returned, written_off]
+
+    Shelfmark:
+      type: string
+      description: What kind of book it is
+      enum: [novel, atlas, score, picture_book]
+
+    Loan:
+      type: object
+      description: One book with one reader
+      required: [id, lentOn, dueOn, shelfmark, deposit, state]
+      properties:
+        id:
+          $ref: "./common.yaml#/components/schemas/RecordId"
+        reader:
+          $ref: "#/components/schemas/ReaderCard"
+        isbn:
+          $ref: "./common.yaml#/components/schemas/Isbn"
+        shelfmark:
+          $ref: "#/components/schemas/Shelfmark"
+        lentOn: {type: string, format: date}
+        dueOn: {type: string, format: date}
+        returnedAt: {type: string, format: date-time}
+        renewals: {type: integer, minimum: 0, maximum: 5}
+        deposit:
+          $ref: "./common.yaml#/components/schemas/Amount"
+        state:
+          $ref: "#/components/schemas/LoanState"
+
+    NewLoan:
+      type: object
+      required: [readerId, isbn]
+      properties:
+        readerId:
+          $ref: "./common.yaml#/components/schemas/RecordId"
+        isbn:
+          $ref: "./common.yaml#/components/schemas/Isbn"
+        weeks: {type: integer, minimum: 1, maximum: 6, default: 3}
+
+    WriteOff:
+      type: object
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          minLength: 10
+          description: A sentence the next librarian understands
+
+    LoanPage:
+      type: object
+      properties:
+        loans:
+          type: array
+          items:
+            $ref: "#/components/schemas/Loan"
+        paging:
+          $ref: "./common.yaml#/components/schemas/Paging"
+        perState:
+          type: object
+          description: How many loans each state has
+          additionalProperties: {type: integer}
+
+    ReaderCard:
+      type: object
+      properties:
+        card:
+          $ref: "./common.yaml#/components/schemas/CardNumber"
+        name: {type: string, maxLength: 80}
+        email:
+          $ref: "./common.yaml#/components/schemas/Email"
+
+    Fine:
+      type: object
+      required: [id, owed]
+      properties:
+        id:
+          $ref: "./common.yaml#/components/schemas/RecordId"
+        loanId:
+          $ref: "./common.yaml#/components/schemas/RecordId"
+        owed:
+          $ref: "./common.yaml#/components/schemas/Amount"
+        settledOn: {type: string, format: date}
+
+    FineWithSteps:
+      allOf:
+        - $ref: "#/components/schemas/Fine"
+        - type: object
+          properties:
+            steps:
+              type: array
+              items:
+                type: object
+                required: [day, added]
+                properties:
+                  day: {type: string, format: date}
+                  added:
+                    $ref: "./common.yaml#/components/schemas/Amount"
+
+    Settlement:
+      type: object
+      required: [settledOn, received]
+      properties:
+        settledOn: {type: string, format: date}
+        received:
+          $ref: "./common.yaml#/components/schemas/Amount"
+        waived:
+          $ref: "./common.yaml#/components/schemas/Amount"
+          description: What the desk let go
+
+    SheetProgress:
+      type: object
+      properties:
+        read: {type: integer}
+        phase:
+          type: string
+          enum: [waiting, reading, done]
+
+    Branch:
+      type: object
+      required: [id, name]
+      properties:
+        id:
+          $ref: "./common.yaml#/components/schemas/RecordId"
+        name: {type: string}
+        metresOfShelf: {type: number, format: double, minimum: 0, example: 412.5}
+        open: {type: boolean, default: true}
+
+    Stocktake:
+      type: object
+      properties:
+        shelfmarks:
+          type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/Shelfmark"
+          default: [novel]
+
+    StocktakeResult:
+      type: object
+      properties:
+        counted: {type: integer}
+        missing:
+          type: array
+          items:
+            $ref: "./common.yaml#/components/schemas/Isbn"

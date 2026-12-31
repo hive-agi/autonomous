@@ -74,3 +74,28 @@
      (is (some #{["app" nil]} @seen) "the app's own dispatch has none")
      (testing "the coeffect is not inherited by an event the agent's event dispatches"
        (is (some #{["agent/child" nil]} @seen))))))
+
+(deftest under-the-strict-mint-policy-the-app-must-supply-the-actor
+  (in-runtime
+   (fn []
+     (rf/reg-event :p/ask
+                   {:rf.cofx/requires [:autonomous/actor]}
+                   (fn [cofx [_ text]]
+                     (swap! seen conj [text (:autonomous/actor cofx)])
+                     {}))
+     (rf/make-frame {:id :app/strict :preset :test})
+     (testing "the app's own dispatch fails before its handler runs, naming the coeffect"
+       (let [e (try (rf/dispatch-sync [:p/ask "bare"] {:frame :app/strict}) nil
+                    (catch ExceptionInfo e e))]
+         (is (= {:rf.error/id :rf.error/missing-required-cofx :rf.cofx/id :autonomous/actor}
+                (select-keys (ex-data e) [:rf.error/id :rf.cofx/id])))
+         (is (= [] @seen))))
+     (testing "with the actor supplied as nil it runs"
+       (rf/dispatch-sync [:p/ask "supplied"] {:frame :app/strict :rf.cofx {:autonomous/actor nil}})
+       (is (= [["supplied" nil]] @seen)))
+     (testing "an agent's call supplies its own actor, so it runs unchanged"
+       (adapter/reg-event-tool :p/ask {:tool-id :a/ask :description "ask" :frame :app/strict
+                                       :input [:map [:text :string]]
+                                       :args->event (fn [{:keys [text]}] [:p/ask text])})
+       (is (contains? (core/rpc (merge agent {:op :call :tool "a_ask" :args {:text "agent"}})) :ok))
+       (is (= ["agent" "agent-1"] (peek @seen)))))))

@@ -1,8 +1,7 @@
 (ns autonomous.domain.caller
   "The coordinate of the agent step that issued a tool call: read from the MCP
    tools/call request _meta and kept on the call entry as :caller, so the agent
-   trace and the app trace join (decision 20261127154517-3149b4b8, the two
-   traces joined by a graph).
+   trace and the app trace join.
 
    Wire spelling (MCP 2026-07-28, SEP-414). The W3C trace context travels under
    the spec's own UNPREFIXED keys, `traceparent` and `tracestate`. The hive

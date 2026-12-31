@@ -11,4 +11,4 @@
  :leased-write [:refuse :leased {:actor "b", :until 1000, :shown-actor "b"}],
  :missing-arg [:refuse :invalid-args {:text ["missing required key"]}],
  :unknown
- [:refuse :unknown-tool {:known ["todo_add" "todo_list" "todo_purge"]}]}
+ [:refuse :unknown-tool {:known ["todo_add" "todo_list"]}]}

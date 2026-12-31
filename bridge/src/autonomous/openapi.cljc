@@ -3,13 +3,13 @@
    to the service. Opt-in: only the operationIds an author names become
    tools.
 
-     (def b (:ok (autonomous.openapi.load/load-bundle \"libs/openapi/sisf-payment.yaml\")))
+     (def b (:ok (autonomous.openapi.load/load-bundle \"api/lending.yaml\")))
      (autonomous.openapi/install! b
-       {:prefix    \"payment\"
-        :base-url  \"https://staging.example/api/payment\"
+       {:prefix    \"lending\"
+        :base-url  \"https://staging.example/api/lending\"
         :principal (autonomous.openapi.invoke/bearer token-of-persona)
-        :expose    {\"getPayment\"   {:scope :payment/read}
-                    \"listPayments\" {:scope :payment/read}}})
+        :expose    {\"getLoan\"   {:scope :lending/read}
+                    \"listLoans\" {:scope :lending/read}}})
 
    Plain functions; the derive-surface method lives in
    autonomous.openapi.spi so it can follow the SPI wherever it lands."

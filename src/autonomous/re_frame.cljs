@@ -1,6 +1,17 @@
 (ns autonomous.re-frame
   "re-frame adapter: make a re-frame app agent-operable with the vocabulary
-   it already has.
+   it already has. One call, `start!`, is the whole integration:
+
+     (autonomous.re-frame/start!
+       {:app   {:name \"todo\" :description \"A todo list.\"}
+        :tools {:events {:todo/add {:description \"Add a todo item\"
+                                    :input [:map [:text :string]]
+                                    :event-args [:text]
+                                    :result-sub [:todos/visible]}}
+                :subs   {:todos/visible {:description \"The todos shown\"}}}
+        :db    {:paths [[:todos]]}})
+
+   The parts it is made of are public too:
 
      (autonomous.re-frame/reg-event-tool :todo/add
        {:description \"Add a todo item\"
@@ -33,6 +44,7 @@
             [autonomous.domain.wire :as wire]
             [autonomous.re-frame.kernel :as kernel]
             [autonomous.re-frame.model :as model]
+            [autonomous.re-frame.start :as start]
             [autonomous.re-frame.trace :as rf-trace]
             [autonomous.runtime.invoke :as invoke]
             [autonomous.spi :as spi]
@@ -155,7 +167,7 @@
    rides on the event's metadata. Tools declared at registration are read
    from the registered handlers' metadata, which autonomous.re-frame.core
    keeps there."
-  {:capabilities   #{:fx-overrides :settle :probe :declarations}
+  {:capabilities   #{:fx-overrides :settle :probe :declarations :tracing :dev-tools}
    :adapter        :autonomous.re-frame
    :registered?    (fn [kind id _frame] (registered? kind id))
    :dispatch       dispatch!
@@ -402,3 +414,42 @@
                   :handler (fn [_ _]
                              {:events (vec (sort (map str (keys (get @tooling/kind->id->handler :event)))))
                               :subs   (vec (sort (map str (keys (get @tooling/kind->id->handler :sub)))))})}))
+
+(defn start!
+  "Make the app operable by agents, in one call. Call it once the namespaces
+   that register handlers are loaded; calling it again (hot reload) replaces
+   what it installed and keeps the connection.
+
+     (autonomous.re-frame/start!
+       {:app    {:name \"todo\" :description \"A todo list. Add with todo_add.\"}
+        :tools  {:events {:todo/add {:description \"Add a todo item\"
+                                     :input [:map [:text :string]]
+                                     :event-args [:text]
+                                     :result-sub [:todos/visible]}}
+                 :subs   {:todos/visible {:description \"The todos shown\"}}}
+        :db     {:paths [[:todos] [:filter]]}
+        :bridge {:url \"wss://bridge.example/autonomous/ws\" :token \"aut_...\"}})
+
+   opts (autonomous.re-frame.start/Options; an unknown one is refused):
+     :app      {:name :description :version}                       [required]
+     :tools    {:events {id spec} :subs {id spec}}, beside every tool
+               declared at registration under :autonomous/tool. A spec is
+               the one reg-event-tool or reg-sub-tool takes
+     :db       show app-db as a resource; expose-db!'s options. Without
+               :paths all of it is shown                   [default: not shown]
+     :observe  observe-events!'s options, or false   [default: event ids, no args]
+     :trace    record spans: true, or install-tracing!'s options [default: off]
+     :dev?     install-dev-tools!; pass goog.DEBUG, never true     [default: off]
+     :bridge   autonomous.ws/connect!'s options: dial this bridge. In
+               development the bridge can use shadow-cljs's nREPL instead
+
+   Throws ex-info ({:autonomous/error type}) for a wrong option or
+   declaration, with nothing installed. Answers {:tools [MCP name] :bridge
+   handle-or-nil}."
+  [opts]
+  (start/start! {:host       host
+                 :kinds      {:event-kind :re-frame/event :sub-kind :re-frame/sub}
+                 :observe!   observe-events!
+                 :trace!     install-tracing!
+                 :dev-tools! install-dev-tools!}
+                opts))

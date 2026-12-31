@@ -32,6 +32,7 @@
             [autonomous.bridge.local :as local]
             [autonomous.domain.answer :as answer]
             [autonomous.mcp.http :as http]
+            [autonomous.mcp.http.body :as http-body]
             [autonomous.mcp.json :as json]
             [autonomous.mcp.server :as server]
             [autonomous.ring.exchange :as exchange]
@@ -91,10 +92,16 @@
 
 (def loopback-addrs #{"127.0.0.1" "0:0:0:0:0:0:0:1" "::1" "localhost"})
 
-(defn- read-body [body]
-  (cond (nil? body) ""
-        (string? body) body
-        :else (slurp body)))
+(defn- body-text
+  "L1 Collect: the text of the body of `request`, or nil when it is over the
+   limit. Body middleware the app mounted above (muuntaja, wrap-json-body) may
+   have consumed the stream: then what it parsed, written back."
+  [request]
+  (let [bounded #(http-body/bounded-text http/max-body-bytes %)
+        raw     (bounded (:body request))]
+    (if (and raw (str/blank? raw) (some? (:body-params request)))
+      (bounded (json/write (:body-params request)))
+      raw)))
 
 (defn- caller-refusal
   "nil when `request` may reach the MCP surface, else the Ring response
@@ -114,12 +121,7 @@
   "Ring response of engine `eng` for Ring `request` aimed at the MCP path."
   [eng request]
   (or (caller-refusal (:cfg eng) request)
-      (let [raw  (read-body (:body request))
-            ;; body middleware the app mounted above (muuntaja, wrap-json-body)
-            ;; may have consumed the stream: take what it parsed
-            text (if (and (str/blank? raw) (some? (:body-params request)))
-                   (json/write (:body-params request))
-                   raw)
+      (let [text (body-text request)
             cfg  (cond-> (:cfg eng)
                    (and (:grant-fn (:cfg eng)) (empty? (:tokens (:cfg eng))))
                    (assoc :anonymous ((:grant-fn (:cfg eng)) request)))]
@@ -129,7 +131,7 @@
                               :headers (into {} (map (fn [[k v]] [(str/lower-case (name k)) v]))
                                              (:headers request))
                               :body    text
-                              :too-big (> (count text) http/max-body-bytes)}))))
+                              :too-big (nil? text)}))))
 
 ;; =============================================================================
 ;; Plain Ring: the wrap

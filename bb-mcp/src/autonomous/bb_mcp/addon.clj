@@ -1,7 +1,7 @@
 (ns autonomous.bb-mcp.addon
   "IAddon `autonomous.fleet`: an app fleet (autonomous.bridge.fleet) as a
    hive-addon brick any IAddon host can mount. bb-mcp is the first host
-   (autonomous.bb-mcp.transport); nothing here knows it.
+   (autonomous.bb-mcp.mount); nothing here knows it.
 
    A thin adapter, no kernel: the fleet's MCP server (autonomous.mcp.server)
    lists and calls the tools, this only keeps one session per acting agent

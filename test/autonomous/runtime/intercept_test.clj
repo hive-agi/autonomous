@@ -8,7 +8,8 @@
             [clojure.test :refer [deftest is testing use-fixtures]]
             [clojure.string :as str]
             [autonomous.runtime.invoke :as invoke]
-            [autonomous.domain.answer :as answer]))
+            [autonomous.domain.answer :as answer]
+            [autonomous.domain.pending :as pending]))
 
 (defn- fixture-app! []
   (a/set-app-info! {:name "intercept" :description "test app"})
@@ -195,7 +196,7 @@
                           answer/ok (partial boom nil)))
         "direct: the refusal survives without the data its projection could not make safe")
     (let [{:keys [pending]} (invoke/settle (future (throw (ex-info "late" {:token "s3cret"})))
-                                           answer/ok (partial boom nil))]
+                                           answer/ok (partial boom nil) (pending/owner-of rw))]
       (is (= {:error {:type :tool-threw :message "late"}} (poll-until-settled pending))
           "async: the same, and the call settles"))))
 

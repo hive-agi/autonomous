@@ -1,7 +1,7 @@
 (ns autonomous.asyncapi-core-test
   "Pure strata: NATS subject matching, the bounded tap, and opt-in
-   derivation against funeraria's nats-events spec (a read-only copy under
-   test/fixtures/asyncapi)."
+   derivation against the invented library's event document
+   (test/fixtures/asyncapi)."
   (:require [autonomous.asyncapi.derive :as derive]
             [autonomous.asyncapi.doc :as doc]
             [autonomous.asyncapi.subject :as subject]
@@ -11,33 +11,33 @@
             [clojure.test :refer [deftest is testing]]
             [malli.core :as m]))
 
-(def bundle (:ok (load/load-bundle "test/fixtures/asyncapi/nats-events.yaml")))
+(def bundle (:ok (load/load-bundle "test/fixtures/asyncapi/library-events.yaml")))
 
 ;; -----------------------------------------------------------------------------
 ;; Subjects: `*` is exactly one token, `>` is the rest
 
 (deftest star-matches-exactly-one-token
-  (is (subject/matches? "sisf.payment.*.entry" "sisf.payment.monero.entry"))
-  (is (subject/matches? "sisf.payment.*.entry" "sisf.payment.pix.entry"))
-  (is (not (subject/matches? "sisf.payment.*.entry" "sisf.payment.entry")))
-  (is (not (subject/matches? "sisf.payment.*.entry" "sisf.payment.a.b.entry")))
-  (is (not (subject/matches? "sisf.payment.*" "sisf.payment")))
-  (is (subject/matches? "*" "crm"))
-  (is (not (subject/matches? "*" "crm.phone"))))
+  (is (subject/matches? "lending.fine.*.entry" "lending.fine.late.entry"))
+  (is (subject/matches? "lending.fine.*.entry" "lending.fine.damage.entry"))
+  (is (not (subject/matches? "lending.fine.*.entry" "lending.fine.entry")))
+  (is (not (subject/matches? "lending.fine.*.entry" "lending.fine.a.b.entry")))
+  (is (not (subject/matches? "lending.fine.*" "lending.fine")))
+  (is (subject/matches? "*" "desk"))
+  (is (not (subject/matches? "*" "desk.scanner"))))
 
 (deftest tail-wildcard-matches-one-or-more-tokens
-  (is (subject/matches? "sisf.payment.>" "sisf.payment.monero.entry"))
-  (is (subject/matches? "sisf.payment.>" "sisf.payment.monero.settled"))
+  (is (subject/matches? "lending.fine.>" "lending.fine.late.entry"))
+  (is (subject/matches? "lending.fine.>" "lending.fine.late.settled"))
   (is (subject/matches? ">" "anything.at.all"))
-  (is (not (subject/matches? "sisf.payment.>" "sisf.payment"))
+  (is (not (subject/matches? "lending.fine.>" "lending.fine"))
       "`>` is one token or more, as NATS has it: it is not a zero-width tail")
-  (is (not (subject/matches? "sisf.payment.>" "sisf.payments.x"))))
+  (is (not (subject/matches? "lending.fine.>" "lending.fines.x"))))
 
 (deftest a-literal-filter-matches-only-itself
-  (is (subject/matches? "crm.phone.state.v1" "crm.phone.state.v1"))
-  (is (not (subject/matches? "crm.phone.state.v1" "crm.phone.state.v2")))
-  (is (subject/literal? "crm.phone.state.v1"))
-  (is (not (subject/literal? "crm.phone.*.v1"))))
+  (is (subject/matches? "desk.scanner.state.v1" "desk.scanner.state.v1"))
+  (is (not (subject/matches? "desk.scanner.state.v1" "desk.scanner.state.v2")))
+  (is (subject/literal? "desk.scanner.state.v1"))
+  (is (not (subject/literal? "desk.scanner.*.v1"))))
 
 (deftest unusable-filters-are-named
   (is (= [:blank] (subject/problems "")))
@@ -128,35 +128,35 @@
 ;; Opt-in derivation
 
 (deftest only-the-exposed-subjects-are-derived
-  (let [ts (:ok (derive/taps bundle {:expose {"user.events.created" {:scope :events/read}
-                                              "sisf.payment.*.entry" {:scope :payments/read}}}))]
-    (is (= ["asyncapi://user.events.created" "asyncapi://sisf.payment.*.entry"]
+  (let [ts (:ok (derive/taps bundle {:expose {"member.events.joined" {:scope :events/read}
+                                              "lending.fine.*.entry" {:scope :fines/read}}}))]
+    (is (= ["asyncapi://member.events.joined" "asyncapi://lending.fine.*.entry"]
            (mapv :uri ts)))
-    (is (= [#{:events/read} #{:payments/read}] (mapv :scopes ts)))))
+    (is (= [#{:events/read} #{:fines/read}] (mapv :scopes ts)))))
 
 (deftest a-declared-subject-carries-its-message-schema-and-description
-  (let [[t] (:ok (derive/taps bundle {:expose {"crm.phone.state.v1" {:scope :crm/read}}}))]
+  (let [[t] (:ok (derive/taps bundle {:expose {"desk.scanner.state.v1" {:scope :desk/read}}}))]
     (is (some? (:schema t)) "the payload schema comes from components.messages")
     (is (= 50 (:capacity t)) "default ring")
     (is (= 100 (:limit t)) "default page")
-    (is (re-find #"crm.phone.state.v1" (:description t)))))
+    (is (re-find #"desk.scanner.state.v1" (:description t)))))
 
 (deftest the-document-addresses-are-the-2-and-3-x-ones
-  (is (= #{"user.events.created" "user.events.updated" "crm.phone.state.v1"
-           "user.events.password_changed" "user.events.password_reset_requested"
-           "reference.cobrador.sector.assigned"}
+  (is (= #{"member.events.joined" "member.events.moved" "desk.scanner.state.v1"
+           "member.events.card_replaced" "member.events.card_lost"
+           "programme.story.hour.planned"}
          (set (doc/addresses bundle))))
-  (is (= :map (get (doc/schema-of bundle "crm.phone.state.v1") 0))
+  (is (= :map (get (doc/schema-of bundle "desk.scanner.state.v1") 0))
       "a payload schema resolves through the component message")
-  (is (= #{:Phone :From :To :At}
-         (set (map first (drop 1 (doc/schema-of bundle "crm.phone.state.v1")))))
+  (is (= #{:Scanner :Before :Now :SeenAt}
+         (set (map first (drop 1 (doc/schema-of bundle "desk.scanner.state.v1")))))
       "and carries the message's own required properties"))
 
 (deftest a-typo-an-empty-list-or-a-bad-filter-is-refused-at-derivation
   (testing "a literal subject the document does not declare"
-    (let [e (derive/taps bundle {:expose {"user.event.created" {}}})]
+    (let [e (derive/taps bundle {:expose {"member.event.joined" {}}})]
       (is (= :asyncapi/unknown-subject (get-in e [:error :type])))
-      (is (contains? (set (get-in e [:error :data :known])) "user.events.created"))))
+      (is (contains? (set (get-in e [:error :data :known])) "member.events.joined"))))
   (testing "an empty expose"
     (is (= :asyncapi/nothing-exposed (get-in (derive/taps bundle {:expose {}}) [:error :type]))))
   (testing "no expose at all"
@@ -165,18 +165,18 @@
     (is (= :asyncapi/bad-subject (get-in (derive/taps bundle {:expose {"a..b" {}}}) [:error :type]))))
   (testing "options that are not a map"
     (is (= :asyncapi/bad-expose
-           (get-in (derive/taps bundle {:expose {"user.events.created" :read}}) [:error :type])))))
+           (get-in (derive/taps bundle {:expose {"member.events.joined" :read}}) [:error :type])))))
 
 (deftest a-wildcard-the-document-has-not-caught-up-on-is-allowed
-  (let [ts (:ok (derive/taps bundle {:expose {"sisf.payment.*.entry" {}}}))]
-    (is (= ["sisf.payment.*.entry"] (mapv :subject ts)))
+  (let [ts (:ok (derive/taps bundle {:expose {"lending.fine.*.entry" {}}}))]
+    (is (= ["lending.fine.*.entry"] (mapv :subject ts)))
     (is (nil? (:schema (first ts))) "no schema to validate that subject against yet")
     (is (subject/valid? (:subject (first ts))))))
 
 (deftest capacity-and-limit-are-taken-from-the-author-and-sanitized
-  (let [[t] (:ok (derive/taps bundle {:expose {"user.events.created" {:capacity 5 :limit 7}}}))]
+  (let [[t] (:ok (derive/taps bundle {:expose {"member.events.joined" {:capacity 5 :limit 7}}}))]
     (is (= 5 (:capacity t)))
     (is (= 7 (:limit t))))
-  (let [[t] (:ok (derive/taps bundle {:expose {"user.events.created" {:capacity 0 :limit -3}}}))]
+  (let [[t] (:ok (derive/taps bundle {:expose {"member.events.joined" {:capacity 0 :limit -3}}}))]
     (is (= tap/default-capacity (:capacity t)))
     (is (= 100 (:limit t)))))

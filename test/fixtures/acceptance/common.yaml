@@ -1,0 +1,47 @@
+# Parts shared by the invented catalog documents.
+openapi: 3.1.0
+info: {title: Larkfield Catalog shared parts, version: 1.0.0}
+components:
+  parameters:
+    ShelfId:
+      name: id
+      in: path
+      required: true
+      schema:
+        $ref: "#/components/schemas/ShelfId"
+  responses:
+    Malformed:
+      description: The request cannot be read
+      content:
+        application/problem+json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    SignIn:
+      description: No valid staff token
+      content:
+        application/problem+json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    NotYours:
+      description: Signed in, but without the capability
+      content:
+        application/problem+json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    Missing:
+      description: No shelf has this id
+      content:
+        application/problem+json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    Broken:
+      description: The catalog failed
+      content:
+        application/problem+json:
+          schema: {$ref: "#/components/schemas/Problem"}
+  schemas:
+    ShelfId: {type: string, format: uuid}
+    Problem:
+      type: object
+      required: [type, title, status]
+      properties:
+        type: {type: string}
+        title: {type: string}
+        status: {type: integer}
+        detail: {type: string}

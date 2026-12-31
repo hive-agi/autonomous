@@ -70,6 +70,15 @@
 
 (use-fixtures :each (fn [t] (install-fixture-app!) (try (t) (finally (install-fixture-app!)))))
 
+(deftest a-request-text-nested-too-deep-is-refused-in-words
+  (let [ask (fn [n] (wire/read-edn (rpc/rpc-str (str "{:op :ping :x " (str/join (repeat n "[")) (str/join (repeat n "]")) "}"))))]
+    (is (true? (get-in (ask (dec wire/max-depth)) [:ok :pong])))
+    (doseq [n [wire/max-depth 100000]]
+      (let [{:keys [type message]} (:error (ask n))]
+        (is (= :bad-request type))
+        (is (str/includes? (str message) "nests"))
+        (is (not (str/includes? (str message) "java")))))))
+
 (def ^:private rw {:actor "agent-1" :scopes [:read :write]})
 
 (defn- call [grant tool args] (a/rpc (merge grant {:op :call :tool tool :args args})))

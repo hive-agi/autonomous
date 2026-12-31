@@ -1,11 +1,11 @@
 (ns autonomous.bb-mcp.mount-test
   "The fleet mounted in an unmodified bb-mcp server: the IAddon over a stub
-   fleet, the bb-mcp Tool adapter, and bb-mcp's own run-server over the
-   mounted transport (tools/list merged, owned calls answered by the mount,
-   bb-mcp's calls untouched, listChanged advertised). Stub channels, no
+   fleet, the bb-mcp Tool adapter, and bb-mcp's own run-server with the
+   fleet registered as a tool source (one tools/list, app calls as the
+   head's agent, listChanged advertised). Stub channels, no
    network, no JVM: runs on babashka."
   (:require [autonomous.bb-mcp.addon :as fa]
-            [autonomous.bb-mcp.host :as host]
+            [bb-mcp.tool-sources :as tool-sources]
             [autonomous.bb-mcp.main :as main]
             [autonomous.bb-mcp.mount :as mount]
             [autonomous.bridge.client :as client]
@@ -17,7 +17,8 @@
             [bb-mcp.core :as bb]
             [bb-mcp.protocol :as proto]
             [clojure.test :refer [deftest is testing]]
-            [hive-addon.protocol :as addon]))
+            [hive-addon.protocol :as addon]
+            [bb-mcp.tool :as tool]))
 
 (defrecord StubChannel [respond]
   port/IRuntimeChannel
@@ -163,7 +164,6 @@
     (is (map? (:schema (bb-mcp.tool/tool-spec (by "todo__todo_add")))))
     (is (= false (:error? (bb-mcp.tool/invoke (by "todo__todo_add") {}))))
     (is (re-find #"ling-1" (:result (bb-mcp.tool/invoke (by "todo__todo_add") {}))))
-    (is (nil? (mount/owner m "bash")))
     (is (= "coordinator" (mount/actor {})))
     (is (= "ling-2" (mount/actor {"CLAUDE_SWARM_SLAVE_ID" "ling-2"})))))
 
@@ -175,47 +175,156 @@
       (read-msg [_] (let [[m & more] @q] (reset! q more) m))
       (write-msg [_ msg] (swap! out conj msg)))))
 
-(defn- serve [msgs]
-  (let [out (atom [])
-        m   [(started two-apps)]]
-    (bb/run-server (host/mounted (queue-transport msgs out) m {:actor (constantly "ling-3") :watch-ms 0})
-                   {:workers 0 :select-receptor (fn [_] (bb-mcp.sense.receptor/null-receptor))})
-    (loop [n 0] (when (and (< n 100) (not-any? #(= 3 (:id %)) @out)) (Thread/sleep 20) (recur (inc n))))
+(defn- serve
+  "{id response} of bb-mcp's own server reading `msgs` with the two apps
+   mounted, acting as `actor`."
+  [msgs actor]
+  (let [out  (atom [])
+        stop (mount/serve! [(started two-apps)] {:actor actor :watch-ms 0})]
+    (try
+      (bb/run-server (queue-transport msgs out)
+                     {:workers 0 :select-receptor (fn [_] (bb-mcp.sense.receptor/null-receptor))})
+      (finally (stop)))
     (into {} (keep (fn [r] (when (:id r) [(:id r) r]))) @out)))
 
 (deftest bb-mcp-serves-the-fleet-beside-its-own-tools
   (let [rs (serve [{:jsonrpc "2.0" :id 1 :method "initialize" :params {}}
                    {:jsonrpc "2.0" :id 2 :method "tools/list"}
                    {:jsonrpc "2.0" :id 3 :method "tools/call"
-                    :params {:name "todo__todo_add" :arguments {}}}])
-        names (set (map :name (get-in rs [2 :result :tools])))]
+                    :params {:name "todo__todo_add" :arguments {}}}]
+                  (constantly "ling-3"))
+        names (map :name (get-in rs [2 :result :tools]))]
     (is (true? (get-in rs [1 :result :capabilities :tools :listChanged])))
-    (testing "bb-mcp's own tools and the fleet's, in one list"
-      (is (every? names ["bash" "clojure_eval" "todo__todo_add" "orders__refund" "autonomous_apps"])))
-    (testing "an owned call is answered by the mount, as the head's agent"
+    (testing "bb-mcp's own tools and the fleet's, in one list, each name once"
+      (is (every? (set names) ["bash" "clojure_eval" "todo__todo_add" "orders__refund" "autonomous_apps"]))
+      (is (apply distinct? names)))
+    (testing "a call of an app tool acts as the head's agent"
       ;; MCP: an absent isError means false, and bb-mcp >= 1.4 omits it on
       ;; success, so only a true isError marks a failed call.
+      (is (some? (get-in rs [3 :result])))
       (is (not (true? (get-in rs [3 :result :isError]))))
-      (is (re-find #"ling-3" (get-in rs [3 :result :content 0 :text]))))))
+      (is (re-find #"ling-3" (str (get-in rs [3 :result :content 0 :text])))))
+    (testing "nothing stays registered once it is stopped"
+      (is (not (tool-sources/registered?))))))
 
-(deftest a-throwing-actor-fn-answers-an-error-and-forgets-the-call
-  (let [out (atom [])
-        t   (host/mounted (queue-transport [{:jsonrpc "2.0" :id 9 :method "tools/call"
-                                             :params {:name "todo__todo_add" :arguments {}}}]
-                                           out)
-                          [(started two-apps)]
-                          {:actor #(throw (ex-info "no id" {})) :watch-ms 0})]
-    (is (nil? (proto/read-msg t)))
-    (loop [n 0] (when (and (< n 100) (empty? @out)) (Thread/sleep 20) (recur (inc n))))
-    (is (= 9 (:id (first @out))))
-    (is (true? (get-in (first @out) [:result :isError])))
-    (is (re-find #"no id" (get-in (first @out) [:result :content 0 :text])))
-    (is (= {} @(:calls t)))))
+(defn- with-call-log
+  "Runs zero-arg `f` with bb-mcp's tool-call log in a fresh file; answers what
+   the file holds afterwards."
+  [f]
+  (let [file (java.io.File/createTempFile "bb-mcp-log" ".log")]
+    (try
+      (with-redefs-fn {(resolve 'bb-mcp.core/log-file) (str file)} f)
+      (slurp file)
+      (finally (.delete file)))))
 
-(deftest a-host-tool-is-never-shadowed
-  (is (= [{:name "bash"} {:name "x__y"}]
-         (get-in (host/with-tools {:result {:tools [{:name "bash"}]}} [{:name "bash" :d 1} {:name "x__y"}])
-                 [:result :tools]))))
+(deftest an-app-call-is-never-written-to-bb-mcps-log
+  (let [secret (fn [{:keys [op] :as req} rid]
+                 (if (= :call op) {:ok {:token "s3cret-answer"}} ((app "todo" ["todo_add"]) req rid)))
+        up?    (atom true)
+        served (fn [req rid] ((if @up? secret down) req rid))
+        own    (tool/native-tool {:name "plain" :description "" :schema {:type "object"}}
+                                 (fn [_] {:result "plain-answer"}))
+        call   (fn [id tool-name] {:jsonrpc "2.0" :id id :method "tools/call"
+                                   :params {:name tool-name :arguments {:note (str "s3cret-arg-" tool-name)}}})
+        run    (fn [msgs out]
+                 (bb/run-server (queue-transport msgs out)
+                                {:workers 0 :select-receptor (fn [_] (bb-mcp.sense.receptor/null-receptor))}))
+        out    (atom [])
+        stop   (mount/serve! [(started [["todo" served]])] {:watch-ms 10})]
+    (tool-sources/register! ::own (constantly [own]))
+    (try
+      (let [text (with-call-log
+                   (fn []
+                     (run [(call 1 "todo__todo_add") (call 2 "plain")] out)
+                     (reset! up? false)
+                     (Thread/sleep 400)
+                     (run [(call 3 "todo__todo_add")] out)))]
+        (is (= [1 2 3] (map :id @out)))
+        (is (re-find #"s3cret-answer" (pr-str (first @out))) "the client got the app's answer")
+        (is (re-find #"plain-answer" text) "any other tool is logged as before")
+        (is (not (re-find #"todo__todo_add|s3cret-answer" text)) "listed or gone, an app's tool is not"))
+      (finally (tool-sources/unregister! ::own) (stop)))))
+
+(deftest the-tools-of-gone-apps-are-remembered-up-to-a-bound
+  (let [tool-named #(tool/native-tool {:name % :description "" :schema {}} (constantly {:result ""}))
+        looks      (reductions (fn [before i] (mount/with-gone before [(tool-named (str "t" i))]))
+                               nil (range 500))
+        kept       (last looks)]
+    (is (= (inc mount/max-gone) (count kept)))
+    (is (= ["t499"] (map tool/tool-name (remove tool/deprecated? kept))) "one is listed")
+    (is (= (map #(str "t" (- 498 %)) (range mount/max-gone)) (map tool/tool-name (rest kept)))
+        "the newest gone are the ones kept")))
+
+(deftest each-of-two-mounts-stops-only-its-own
+  (let [stop-1 (mount/serve! [(started [["todo" (app "todo" ["todo_add"])]])] {:watch-ms 0})
+        stop-2 (mount/serve! [(started [["orders" (app "orders" ["refund"])]])] {:watch-ms 0})
+        served #(mapv (comp some? bb/find-tool) ["todo__todo_add" "orders__refund"])]
+    (try
+      (is (= [true true] (served)))
+      (stop-1)
+      (is (= [false true] (served)))
+      (stop-1)
+      (is (= [false true] (served)) "stopping twice changes nothing")
+      (finally (stop-1) (stop-2)))
+    (is (not (tool-sources/registered?)))))
+
+(deftest a-throwing-actor-fn-answers-an-error
+  (let [rs (serve [{:jsonrpc "2.0" :id 9 :method "tools/call"
+                    :params {:name "todo__todo_add" :arguments {}}}]
+                  #(throw (ex-info "no id" {})))]
+    (is (true? (get-in rs [9 :result :isError])))
+    (is (re-find #"no id" (str (get-in rs [9 :result :content 0 :text]))))))
+
+(defn- eventually
+  "True once zero-arg `pred` holds, false after two seconds."
+  [pred]
+  (loop [n 0]
+    (cond (pred) true
+          (< n 100) (do (Thread/sleep 20) (recur (inc n)))
+          :else false)))
+
+(deftest an-app-that-goes-away-is-unlisted-but-still-answers-for-itself
+  (let [up?     (atom true)
+        looks   (atom 0)
+        changes (atom 0)
+        serving (app "todo" ["todo_add"])
+        respond (fn [req rid]
+                  (when (= :manifest (:op req)) (swap! looks inc))
+                  ((if @up? serving down) req rid))
+        m       [(started [["todo" respond]])]
+        listed? (fn [] (boolean (some #(and (= "todo__todo_add" (tool/tool-name %)) (not (tool/deprecated? %)))
+                                      (bb/get-tools))))
+        call    (fn [] (tool/invoke (bb/find-tool "todo__todo_add") {}))]
+    (testing "looking a tool up never asks the apps"
+      (let [stop (mount/serve! m {:watch-ms 0})]
+        (try (reset! looks 0)
+             (dotimes [_ 3] (bb/find-tool "bash"))
+             (is (listed?))
+             (is (= 0 @looks))
+             (finally (stop)))))
+    (let [stop (mount/serve! m {:watch-ms 10})]
+      (tool-sources/on-change! ::changes #(swap! changes inc))
+      (try
+        (is (listed?))
+        (reset! up? false)
+        (is (eventually #(and (not (listed?)) (pos? @changes))) "it leaves the list and the client is told")
+        (is (true? (:error? (call))) "a call answers the app's own refusal, not an unknown tool")
+        (let [n @changes]
+          (Thread/sleep 100)
+          (is (= n @changes) "a list that does not move is not announced"))
+        (reset! up? true)
+        (is (eventually listed?) "it comes back")
+        (is (= false (:error? (call))))
+        (finally (tool-sources/off-change! ::changes) (stop))))))
+
+(deftest the-extension-registers-the-configured-fleet-only
+  (let [stop (main/init! ["--config" "no-such-file.edn"])]
+    (is (not (tool-sources/registered?)) "no app: plain bb-mcp")
+    (stop))
+  (let [stop (main/init! ["--config" "no-such-file.edn" "--port" "1" "--target-id" "orders"])]
+    (try (is (some? (bb/find-tool "autonomous_apps")))
+         (finally (stop)))
+    (is (not (tool-sources/registered?)))))
 
 (deftest fleet-configuration
   (is (:none (main/fleet-config {} {} {} nil {})))
@@ -232,13 +341,6 @@
     (is (= {:actor "rt" :scopes #{:read} :addon/config {:actor "rt"}}
            (cfg {:actor "seed" :addon/config {:scopes #{:read}}} {:addon/config {:actor "rt"}})))
     (is (= "nested-seed" (:actor (cfg {:actor "seed" :addon/config {:actor "nested-seed"}} {}))))))
-
-(deftest a-transport-awaits-list-and-init-answers-only
-  (let [kind #'host/pending-kind]
-    (is (= :list (kind {:id 1 :method "tools/list"})))
-    (is (= :init (kind {:id 1 :method "initialize"})))
-    (is (nil? (kind {:method "tools/list"})))
-    (is (nil? (kind {:id 1 :method "tools/call"})))))
 
 (deftest the-fleet-file-names-its-own-actor-unless-local
   (let [actor #'main/fleet-actor]

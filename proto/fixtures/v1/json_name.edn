@@ -1,5 +1,5 @@
-{;; Step 1 of AUTONOMOUS-PROTO-V1-FREEZE (card 20261127170917-4749e21b).
- ;; fa8f9f: the transform reads the EFFECTIVE json_name from the descriptor.
+{;; Step 1 of the v1 freeze.
+ ;; The transform reads the EFFECTIVE json_name from the descriptor.
  ;; This file records the fixture that proves which spellings survive.
  :evidence/json-name-check
  {:date "2026-11-27"

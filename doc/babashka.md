@@ -24,7 +24,9 @@ Run from the repository root (`bb tasks` lists them):
 | `bb serve --dir ../todo` | MCP over stdio for the app in `../todo` |
 | `bb serve --dir ../todo --http 127.0.0.1:7777` | MCP over HTTP |
 | `bb token --actor agent-1 --scopes read,write` | mint a bearer token and print its config entry |
+| `bb conformance --url URL` | does an app in any language speak the [protocol](protocol.md) |
 | `bb test` | every unit suite on babashka |
+| `bb test-sdk` | the JavaScript and Python SDKs: unit tests and conformance |
 | `bb e2e` | the live end to end from a bb bridge (below) |
 
 `bb serve` takes every option of `autonomous.cli` (`--build`, `--port`,

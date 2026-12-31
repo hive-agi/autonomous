@@ -1,4 +1,4 @@
-;; ClojureWasm source-path probe for the portable half of the Planos slice.
+;; ClojureWasm source-path probe for the portable half of the acceptance slice.
 ;;
 ;; `cljw -cp src:test:test-cljc dev/native_probe.clj` runs the PORTABLE suite
 ;; only: plan_test.cljc reads no file, so it is the half a native host can

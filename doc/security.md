@@ -77,8 +77,10 @@ In this order:
    token names the actor and its scopes. Without tokens (loopback only),
    every caller acts as the configured actor (`--actor`, else
    `AUTONOMOUS_ACTOR`, else `local`) with `read` and `write`, so whoami, the
-   journal and the ledger name the same actor as on stdio. `--scopes` sets
-   only the stdio grant.
+   journal and the ledger name the same actor as on stdio. Two agents without
+   tokens are therefore one actor, and each may collect what the other's calls
+   left pending: give each a token to tell them apart. `--scopes` sets only
+   the stdio grant.
 4. **Session ownership.** A session id is honoured only for the actor that
    opened it. Another actor's token with that id gets 404, the same answer as
    for an unknown session.
@@ -184,6 +186,23 @@ event and read any app-db path. They require `:admin`, so an agent without it
 neither sees nor calls them. Still, install them only in development builds
 (the example passes `goog.DEBUG`).
 
+## What an approval request holds
+
+A `require-approval` tool asks a human about the whole call. A call whose
+request could not hold all of its arguments is refused `:approval-unshowable`
+before anybody is asked, and the tool does not run: a list of more than 10000
+items, values nested more than 128 deep, two map keys or set items with the
+same text, text with half a character, or an object that is not data. The
+refusal names what it met and the limit. Two things are shown in a shorter
+form, and say so: a value behind a `:redact` path is `<redacted>`, in the
+request and in its hash, and the terminal prompt cuts a long value or path
+with a `(+N chars)` note and a line that says the shown text is not whole.
+
+The human does not see what is behind `<redacted>`, and the hash does not
+cover it: two calls that differ only behind a `:redact` path have the same
+hash. Do not redact a value that the human must judge. Here a path matches
+exact keys only: `[:id]` hides `:id`, not `"id"` and not `:owner/id`.
+
 ## The signed approval gate's console
 
 `autonomous.approval.signed` prints each request on the gate's own console
@@ -192,8 +211,8 @@ reads the request there (hive-cloak `doc/signed-approval.md`). After the
 flush the gate checks whether a write to the console failed, and when one
 did the request is denied and nothing is asked. What it detects:
 
-- the default console: the error flag of `System/err` (stderr closed, a
-  broken pipe). The gate writes to a `PrintWriter` built straight over
+- the default console: the error flag of `System/err` (a broken pipe, a
+  full disk). The gate writes to a `PrintWriter` built straight over
   `System/err` for this, because Clojure's own `*err*` never reports the
   `IOException` that `System/err` swallows;
 - a `:console` that is a `PrintWriter`: its `checkError`, which also asks
@@ -206,9 +225,29 @@ nREPL session, a test), that writer is the console and is checked as
 itself, not as stderr. The error flags are sticky: after one
 failed write the gate denies every later request until it is restarted
 with a working console. A console that accepts the text and throws it
-away cannot be detected: with stderr redirected to `/dev/null` the ask
-still goes out and the operator sees nothing. Run the gate with its stderr
-on a terminal or a log the operator reads.
+away cannot be detected: with stderr redirected to `/dev/null`, or closed
+when the gate starts, the ask still goes out and the operator sees nothing.
+Run the gate with its stderr on a terminal or a log the operator reads.
+
+## An app that the bridge calls over HTTP
+
+A `--url` target ([protocol](protocol.md)) is an app that serves one endpoint
+to the bridge. Each request names the agent and its scopes, as the bridge
+authenticated them, so whoever can post to that endpoint can be anyone:
+
+- The bearer token (`--token-env NAME`) is what makes the bridge the only one.
+  It is a secret between the two, not an agent's token. The bridge refuses to
+  send it over plain HTTP beyond this host.
+- The endpoint refuses a request with an `Origin` header and any content type
+  but `application/json`, so a web page cannot reach it through a visitor's
+  browser.
+- `autonomous.ring.protocol` and the [SDKs](../sdk/README.md) do this, and
+  refuse to start with a missing or blank token. For an endpoint of your own,
+  `bb conformance --url ..` checks each of them.
+- For development they serve their own host without a token when told to
+  (`:loopback? true`, `{ loopback: true }`, `loopback=True`). Every process on
+  the host can then be anyone. Never do it behind a reverse proxy on the same
+  host: one that adds no `X-Forwarded-For` makes the whole network look local.
 
 ## What to check before exposing an app
 
@@ -223,3 +262,18 @@ on a terminal or a log the operator reads.
   drains into) may hold what agents send, and `:redact`s every args path
   that carries a secret or personal data. `:errors?` keeps refusal
   messages, which may quote what the tool threw.
+- `:redact` reaches the args, the args echoed under a key named `input` or
+  `args` in an answer or in a refusal's data, and, with a path that starts
+  with `:answer`, `:error`, `:caller` or `:approval`, that part of the entry.
+  In the journal keys are compared by name, so `[:token]` masks `"token"` and
+  `:user/token` as well. `redact-output`, `redact-refusal` and the arguments
+  shown for approval compare keys exactly: `[:token]` masks `:token` only. An
+  exception kept as data is its class, message and data, so a path can mask
+  inside its data; one whose data nests more than 128 deep is kept as text.
+- `:redact` does not find a secret inside a message or another text (mask the
+  whole message with `[:error :message]`), inside a map key, or in args
+  echoed under any other key.
+- Everything the journal keeps of a call is bounded. An entry that was cut
+  says so with `:args/truncated?`, `:answer/truncated?`, `:error/truncated?`
+  or `:caller/truncated?`. The replay of a specified machine's journal answers
+  `:incomplete` for an entry that was cut or masked.

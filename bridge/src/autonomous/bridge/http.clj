@@ -41,7 +41,7 @@
   (let [credentials (:credentials target)]
     (or (get credentials (:actor grant))
         (get credentials :default)
-        (some-> (:token-env target) (hash-map :token-env)))))
+        (when-let [env (:token-env target)] {:token-env env}))))
 
 (defn- visible-ascii?
   "True when every character of `s` is visible ASCII (0x21-0x7E), the only

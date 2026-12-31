@@ -46,27 +46,27 @@
 ;; =============================================================================
 
 (def ^:private contract
-  {:contract/version "1.28.0" :contract/known-revisions ["1.28.0"]})
+  {:contract/version "2.5.0" :contract/known-revisions ["2.5.0"]})
 
 (def ^:private workflow
   "One create, one delete. Service capability only: no browser is declared, so a
    browser adapter is neither required nor selected."
   {:workflow/id      :wf/svc-only
    :workflow/version "1"
-   :workflow/contract {:contract/version "1.28.0"}
+   :workflow/contract {:contract/version "2.5.0"}
    :workflow/context {:contract contract}
    :workflow/app
-   {:app/controls    {:svc/create {:control/dispatch [:svc/enviar]}
-                      :svc/delete {:control/dispatch [:svc/excluir]}}
+   {:app/controls    {:svc/create {:control/dispatch [:svc/submit]}
+                      :svc/delete {:control/dispatch [:svc/remove]}}
     :app/routes      [{:route/method :post   :route/template "/api/things"
                        :route/handler ::create}
                       {:route/method :delete :route/template "/api/things/{id}"
                        :route/handler ::delete}]
-    :app/transitions {:svc/enviar  {:transition/http [{:method :post :path "/api/things"}]}
-                      :svc/excluir {:transition/http [{:method :delete :path "/api/things/{id}"}]}}}
+    :app/transitions {:svc/submit {:transition/http [{:method :post :path "/api/things"}]}
+                      :svc/remove {:transition/http [{:method :delete :path "/api/things/{id}"}]}}}
    :workflow/cases
    [{:case/id      :case/svc-only
-     :case/persona :escritorio
+     :case/persona :librarian
      :case/intent  :intent/write
      :case/expects {:route-answered       {:expect/status 201}
                     :readback-independent {:expect/status 200}
@@ -75,26 +75,26 @@
      :case/steps
      [{:step/name "create"
        :step/binding {:binding/id :op/create :binding/control :svc/create
-                      :binding/dispatch [:svc/enviar]
+                      :binding/dispatch [:svc/submit]
                       :binding/base-path "/api/things" :binding/form nil
                       :binding/effect :create
                       :binding/expect {:expect/status 201}
                       :binding/obligations [:route-answered :effect-written
                                             :readback-independent]
                       :binding/contract {:contract/operation :svc/create-thing
-                                         :contract/revision "1.28.0"}}
+                                         :contract/revision "2.5.0"}}
        :checks [{:check/step "create" :check/obligation :route-answered}
                 {:check/step "create" :check/obligation :readback-independent}]}
       {:step/name "delete"
        :step/binding {:binding/id :op/delete :binding/control :svc/delete
-                      :binding/dispatch [:svc/excluir]
+                      :binding/dispatch [:svc/remove]
                       :binding/base-path "/api/things" :binding/form {:id "new-id"}
                       :binding/effect :delete
                       :binding/expect {:expect/status 204}
                       :binding/obligations [:route-answered :effect-deleted
                                             :readback-absent]
                       :binding/contract {:contract/operation :svc/delete-thing
-                                         :contract/revision "1.28.0"}}
+                                         :contract/revision "2.5.0"}}
        :checks [{:check/step "delete" :check/obligation :effect-deleted}
                 {:check/step "delete" :check/obligation :readback-absent}]}]}]})
 
@@ -297,7 +297,7 @@
    :evidence/run       "run-pin"
    :evidence/check-id  check-id
    :evidence/operation :svc/create-thing
-   :evidence/revision  "1.28.0"
+   :evidence/revision  "2.5.0"
    :evidence/source    :api
    :evidence/observed  observed
    :evidence/at        at})
@@ -305,7 +305,7 @@
 (deftest contradictory-positive-witness-fails-an-expected-absence
   (testing "under :want :absent, an exact :ok witness beside an :absent one is a failure, not a pass"
     (let [checks [{:check/id :c/no-dup :check/operation :svc/create-thing
-                   :check/revision "1.28.0" :check/layer :persistence
+                   :check/revision "2.5.0" :check/layer :persistence
                    :check/want :absent}]
           report (real-diagnosis "run-pin" checks
                                  {:evidence [(witness :c/no-dup :absent 1000)
@@ -318,7 +318,7 @@
 (deftest malformed-dependencies-are-reported-not-thrown
   (testing "plan validation reports a scalar :check/depends-on as a structured problem instead of throwing"
     (let [checks [{:check/id :c/bad :check/operation :svc/create-thing
-                   :check/revision "1.28.0" :check/layer :api
+                   :check/revision "2.5.0" :check/layer :api
                    :check/want :present :check/depends-on 5}]
           problems (try (evidence/plan-problems checks)
                         (catch #?(:clj Throwable :cljs :default) e

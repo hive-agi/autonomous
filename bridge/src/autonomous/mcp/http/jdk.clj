@@ -5,6 +5,7 @@
    failed write (the client went away) closes it."
   (:require [autonomous.domain.answer :as answer]
             [autonomous.mcp.http :as http]
+            [autonomous.mcp.http.body :as http-body]
             [clojure.string :as str])
   (:import (com.sun.net.httpserver HttpExchange HttpHandler HttpServer)
            (java.io OutputStream)
@@ -12,13 +13,12 @@
            (java.util.concurrent Executors)))
 
 (defn- exchange->request [^HttpExchange ex]
-  (let [in   (.getRequestBody ex)
-        body (String. (.readNBytes in (inc http/max-body-bytes)) "UTF-8")]
+  (let [text (http-body/bounded-text http/max-body-bytes (.getRequestBody ex))]
     {:method  (.getRequestMethod ex)
      :path    (.getPath (.getRequestURI ex))
      :headers (into {} (map (fn [[k vs]] [(str/lower-case k) (first vs)])) (.getRequestHeaders ex))
-     :body    body
-     :too-big (> (count body) http/max-body-bytes)}))
+     :body    text
+     :too-big (nil? text)}))
 
 (defn- send! [^HttpExchange ex {:keys [status headers body]}]
   (let [bytes (when body (.getBytes ^String body "UTF-8"))]
