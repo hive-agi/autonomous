@@ -67,7 +67,7 @@
     (testing "the admin tool is not listed for a read/write grant"
       (is (some #{"todo_add"} (map :name (get-in tools [:result :tools]))))
       (is (not (some #{"todo_wipe"} (map :name (get-in tools [:result :tools]))))))
-    (is (= {:added "milk" :by "agent-1"} (get-in call [:result :structuredContent])))
+    (is (= {:added "milk" :by "agent-1"} (json/read-json (get-in call [:result :content 0 :text]))))
     (is (true? (get-in wipe [:result :isError])))
     (is (= -32700 (get-in bad [:error :code])))))
 
@@ -147,6 +147,17 @@
         status  #(:status (http/route s st cfg {:method "POST" :path "/mcp" :headers headers :body (nested-call %)}))]
     (is (= [200 400 400] (map status [125 126 100000])))))
 
+(deftest http-keeps-a-session-only-for-an-initialize-that-was-answered
+  (doseq [[why message] {"an id that is no string or number" (assoc (rpc 1 "initialize" {}) :id {:a 1})
+                         "another JSON-RPC version"          (assoc (rpc 1 "initialize" {}) :jsonrpc "1.0")}]
+    (testing why
+      (let [st       (atom {})
+            response (post (srv) st (bearer tok-a) message)]
+        (is (= -32600 (get-in (json/read-json (:body response)) [:error :code])))
+        (is (not (contains? (:headers response) "Mcp-Session-Id")))
+        (is (empty? (:sessions @st)))
+        (is (empty? (:touched @st)))))))
+
 (deftest http-refuses-before-it-acts
   (let [s (srv) st (atom {:sessions {}})]
     (is (some? (http/exposure-refusal "0.0.0.0" [])) "a public bind needs tokens")
@@ -171,6 +182,10 @@
     (is (= {:added "x" :by "agent-a"} (get-in (json/read-json (:body (call tok-a {:text "x"}))) [:result :structuredContent])))
     (is (= 404 (:status (call tok-b {:text "x"}))) "another actor cannot ride the session")
     (is (= 404 (:status (post s st (bearer tok-a) (rpc 3 "tools/list" nil)))) "no session id, no session")
+    (doseq [[id answered] {3 3, "a" "a", [1] nil}]
+      (is (= [answered -32600] ((juxt :id (comp :code :error))
+                                (json/read-json (:body (post s st (bearer tok-a) (rpc id "tools/list" nil))))))
+          "the refusal carries the request's id when it can be read"))
     (is (= 202 (:status (post s st (assoc (bearer tok-a) "mcp-session-id" sid) (rpc nil "notifications/initialized" nil)))))
     (testing "a read-only token cannot write even through its own session"
       (let [sid-b (get-in (post s st (bearer tok-b) (rpc 1 "initialize" {})) [:headers "Mcp-Session-Id"])

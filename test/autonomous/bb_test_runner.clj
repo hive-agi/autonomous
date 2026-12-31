@@ -45,6 +45,8 @@
     autonomous.domain.text-test
     autonomous.ws-text-test
     autonomous.mcp.protocol-strata-test
+    autonomous.mcp.propolis-schema-test
+    autonomous.mcp.revision-test
     autonomous.ring-test
     autonomous.e2e.check-trifecta-test
     autonomous.demo.plan-test

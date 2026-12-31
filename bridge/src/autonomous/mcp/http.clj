@@ -87,20 +87,22 @@
                 (swap! state #(-> % (assoc-in [:sessions sid] session) (assoc-in [:touched sid] now))))]
     (cond
       (= ::unparseable msg)
-      (respond 400 (p/error nil :parse "body is not JSON"))
+      (respond 400 (p/error nil :jsonrpc/parse-error "body is not JSON"))
 
       (= "initialize" (:method msg))
       (let [sid ((:new-id cfg #(str (random-uuid))))
             session (s/open-session sid grant)
             {:keys [response] next-session :session} (server/handle srv session msg)]
-        (keep! sid next-session)
-        (respond 200 response {"Mcp-Session-Id" sid}))
+        (if (contains? response :result)
+          (do (keep! sid next-session)
+              (respond 200 response {"Mcp-Session-Id" sid}))
+          (respond 200 response)))
 
       :else
       (let [sid     (header req "mcp-session-id")
             session (get-in @state [:sessions sid])]
         (if (or (nil? session) (not (s/owned-by? session grant)))
-          (respond 404 (p/error (:id msg) :invalid-request "unknown session: initialize first"))
+          (respond 404 (p/error (p/readable-id msg) :jsonrpc/invalid-request "unknown session: initialize first"))
           (let [{:keys [response] next-session :session} (server/handle srv session msg)]
             (keep! sid next-session)
             (if response (respond 200 response) (respond 202 nil))))))))
@@ -160,8 +162,6 @@
 
 (def sse-open ": stream open\n\n")
 (def sse-keepalive ": keepalive\n\n")
-
-(def list-changed (p/notification "notifications/tools/list_changed" nil))
 
 (defn- close-sink! [stream]
   (try ((get-in stream [:sink :close!])) (catch Exception _already-closed nil)))
@@ -273,7 +273,7 @@
       (if-let [session (get-in st [:sessions sid])]
         (let [fp       (fps session)
               changed? (and (not= ::unseen fp) (not= ::unseen seen) (not= fp seen))
-              text     (cond changed?                           (sse-event list-changed)
+              text     (cond changed?                           (sse-event p/list-changed)
                              (>= (- now last-at) keepalive)     sse-keepalive)
               sent?    (or (nil? text)
                            (try ((:send! sink) text) true

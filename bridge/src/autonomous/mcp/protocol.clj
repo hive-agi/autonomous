@@ -6,11 +6,14 @@
             [propolis.core.jsonrpc :as jsonrpc]
             [propolis.core.errors :as errors]
             [propolis.core.lifecycle :as lifecycle]
+            [propolis.mcp.methods :as methods]
             [propolis.mcp.revisions :as revisions]
             [propolis.mcp.results :as results]))
 
 (def supported-versions
-  "Newest first. A client asking for another version gets the newest."
+  "The MCP revisions this server speaks, newest first: a choice, not every
+   revision propolis models. A client asking for another version gets the
+   newest."
   ["2025-06-18" "2025-03-26" "2024-11-05"])
 
 (defn negotiate
@@ -19,39 +22,25 @@
   [requested]
   (revisions/negotiate supported-versions :initialize requested))
 
-(def error-codes
-  "The public legacy keywords mapped to propolis JSON-RPC error codes."
-  {:parse            (errors/code-of :jsonrpc/parse-error)
-   :invalid-request  (errors/code-of :jsonrpc/invalid-request)
-   :method-not-found (errors/code-of :jsonrpc/method-not-found)
-   :invalid-params   (errors/code-of :jsonrpc/invalid-params)
-   :internal         (errors/code-of :jsonrpc/internal-error)})
-
 (defn result
   "L1 Promote: the JSON-RPC success response to request `id`."
   [id r]
   (jsonrpc/result id r))
 
 (defn error
-  "L1 Promote: the JSON-RPC error response to request `id`; `code-key`
-   names an entry of error-codes, `data` is left out when nil."
-  ([id code-key message] (error id code-key message nil))
-  ([id code-key message data]
-   (let [kind (case code-key
-                :parse :jsonrpc/parse-error
-                :invalid-request :jsonrpc/invalid-request
-                :method-not-found :jsonrpc/method-not-found
-                :invalid-params :jsonrpc/invalid-params
-                :internal :jsonrpc/internal-error)
-         error-value (cond-> (errors/error kind {:message message})
-                       (some? data) (assoc :data data))]
-     (errors/->jsonrpc id error-value))))
+  "L1 Promote: the JSON-RPC error response to request `id`; `kind` is a
+   propolis error kind (:jsonrpc/invalid-params), `data` is left out when
+   nil."
+  ([id kind message] (error id kind message nil))
+  ([id kind message data]
+   (errors/->jsonrpc id (cond-> (errors/error kind {:message message})
+                          (some? data) (assoc :data data)))))
 
 (defn refusal-error
-  "L1 Promote: the JSON-RPC :invalid-params error carrying refusal `a`'s
+  "L1 Promote: the JSON-RPC invalid-params error carrying refusal `a`'s
    message and `data`."
   [id a data]
-  (error id :invalid-params (get-in a [:error :message]) data))
+  (error id :jsonrpc/invalid-params (get-in a [:error :message]) data))
 
 (defn notification
   "L1 Promote: a JSON-RPC notification of `method`, `params` left out when
@@ -61,6 +50,10 @@
     (jsonrpc/notification method params)
     (jsonrpc/notification method)))
 
+(def list-changed
+  "The notification telling a client to list the tools again."
+  (notification (methods/method-name :notifications/tools-list-changed) nil))
+
 (defn notification?
   "L1 Promote: true when `msg` is a JSON-RPC notification."
   [msg]
@@ -68,29 +61,42 @@
        (= :notification (jsonrpc/classify msg))))
 
 (defn request?
-  "L1 Promote: true when `msg` is a JSON-RPC 2.0 message naming a method."
+  "L1 Promote: true when `msg` is a JSON-RPC 2.0 request: it has an id, and
+   propolis reads it as one."
   [msg]
-  (and (map? msg) (= "2.0" (:jsonrpc msg)) (string? (:method msg))))
+  (= :request (jsonrpc/classify msg)))
+
+(defn readable-id
+  "L1 Promote: the id to answer `msg` under: its own when that is a string
+   or a number, else nil, as JSON-RPC asks of an id that cannot be read."
+  [msg]
+  (let [id (when (map? msg) (:id msg))]
+    (when (or (string? id) (number? id)) id)))
 
 (defn ->mcp-tool
-  "L1 Promote: MCP tool definition of a manifest tool entry."
-  [t]
-  (let [annotations (or (:annotations t)
-                        (let [hints (keep (fn [[source target]]
-                                            (when (contains? t source)
-                                              [target (get t source)]))
-                                          [[:read-only? :readOnlyHint]
-                                           [:destructive? :destructiveHint]
-                                           [:idempotent? :idempotentHint]
-                                           [:open-world? :openWorldHint]])]
-                          (when (seq hints) (into {} hints))))]
-    (into {} (remove (comp nil? val))
-          (cond-> {:name (:name t)
-                   :title (:title t)
-                   :description (:description t)
-                   :inputSchema (or (:input-schema t) {:type "object"})
-                   :annotations annotations}
-            (:output-schema t) (assoc :outputSchema (:output-schema t))))))
+  "L1 Promote: MCP tool definition of a manifest tool entry in protocol
+   `version` (the newest by default). The output schema is left out of a
+   version that does not define it: such a client also gets no
+   structuredContent to check against it."
+  ([t] (->mcp-tool t (first supported-versions)))
+  ([t version]
+   (let [annotations (or (:annotations t)
+                         (let [hints (keep (fn [[source target]]
+                                             (when (contains? t source)
+                                               [target (get t source)]))
+                                           [[:read-only? :readOnlyHint]
+                                            [:destructive? :destructiveHint]
+                                            [:idempotent? :idempotentHint]
+                                            [:open-world? :openWorldHint]])]
+                           (when (seq hints) (into {} hints))))]
+     (into {} (remove (comp nil? val))
+           (cond-> {:name (:name t)
+                    :title (:title t)
+                    :description (:description t)
+                    :inputSchema (or (:input-schema t) {:type "object"})
+                    :annotations annotations}
+             (and (:output-schema t) (revisions/feature? version :output-schema))
+             (assoc :outputSchema (:output-schema t)))))))
 
 (defn ->mcp-resource
   "L1 Promote: MCP resource definition of a manifest resource entry."
