@@ -6,7 +6,7 @@
 
 MCP
 - A client that negotiated `2024-11-05` or `2025-03-26` no longer gets `outputSchema` in `tools/list` nor `structuredContent` in the result of a tool call: those revisions define neither. The value stays in the text content. From `2025-06-18` on nothing changes.
-- A request is refused with `-32600` when its id is no string or number, when its method starts with `rpc.`, and when its `params` are no object or array (`null` included).
+- A request is refused with `-32600` when its id is no string or number, when its method starts with `rpc.`, and when its `params` are no object or array. `"params": null` still counts as none.
 - When the id cannot be read, the answer carries `"id": null`, also in the body of an HTTP 404.
 - A refused `initialize` gets no `Mcp-Session-Id`, and no session is kept for it.
 - `autonomous.mcp.protocol/error` takes a propolis error kind, such as `:jsonrpc/invalid-params`. `error-codes` is removed.

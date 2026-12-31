@@ -43,9 +43,13 @@
       (doseq [id [nil true [1] {:a 1}]] (refused nil {:id id})))
     (testing "a reserved method name, params that are no object or array, another version"
       (refused 1 {:method "rpc.ping"})
-      (refused 1 {:params "x"})
-      (refused 1 {:params nil})
+      (doseq [params ["x" 7 true false]] (refused 1 {:params params}))
       (refused 1 {:jsonrpc "1.0"}))
+    (testing "null params count as none, in a request and in a notification"
+      (is (= {:jsonrpc "2.0" :id 1 :result {}} (answer {:params nil})))
+      (is (p/notification? {:jsonrpc "2.0" :method "notifications/initialized" :params nil}))
+      (is (= {:response nil :session :s}
+             (server/handle nil :s {:jsonrpc "2.0" :method "notifications/initialized" :params nil}))))
     (testing "a notification nobody handles gets no answer"
       (is (= {:response nil :session :s}
              (server/handle nil :s {:jsonrpc "2.0" :method "notifications/initialized"}))))))

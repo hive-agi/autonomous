@@ -54,17 +54,23 @@
   "The notification telling a client to list the tools again."
   (notification (methods/method-name :notifications/tools-list-changed) nil))
 
+(defn- message-kind
+  "L1 Promote: what propolis reads `msg` as. Null params count as none: some
+   clients send them with a method that takes no params."
+  [msg]
+  (jsonrpc/classify (if (and (map? msg) (nil? (:params msg))) (dissoc msg :params) msg)))
+
 (defn notification?
   "L1 Promote: true when `msg` is a JSON-RPC notification."
   [msg]
   (and (map? msg) (not (contains? msg :id))
-       (= :notification (jsonrpc/classify msg))))
+       (= :notification (message-kind msg))))
 
 (defn request?
   "L1 Promote: true when `msg` is a JSON-RPC 2.0 request: it has an id, and
    propolis reads it as one."
   [msg]
-  (= :request (jsonrpc/classify msg)))
+  (= :request (message-kind msg)))
 
 (defn readable-id
   "L1 Promote: the id to answer `msg` under: its own when that is a string
