@@ -70,22 +70,39 @@
         (is (= [0 "ok\n"] ((juxt :exit :out) (#'cljw/host! (:cljw runner) "" (str dir) 1000))))
         (is (not (.exists dir)) "nobody but the host process was there to remove it")))))
 
+(def ^:private patient-s
+  "The limit of a watched step, in seconds. A step that waits for its watcher
+   takes all of it. One that does not took at most 0.4 s on two busy cores, so
+   half of this is no question of how fast the machine is."
+  60)
+
 (defn- watched-step
-  "[exit-code in-time?] of `host` run by the step script with a limit of
-   `limit` seconds; in time is before half of it."
-  [host limit]
+  "[exit-code in-time?] of `host` run by the step script; in time is before
+   half of its limit."
+  [host]
   (let [dir   (io/file (System/getProperty "java.io.tmpdir") (str "autonomous-quick-" (random-uuid)))
         _     (.mkdirs dir)
         start (System/currentTimeMillis)
-        exit  (:exit (shell/sh "sh" "-c" @#'cljw/watched "sh" (str limit) host :in "" :dir (str dir)))]
-    [exit (< (- (System/currentTimeMillis) start) (* 500 limit))]))
+        exit  (:exit (shell/sh "sh" "-c" @#'cljw/watched "sh" (str patient-s) host :in "" :dir (str dir)))]
+    [exit (< (- (System/currentTimeMillis) start) (* 500 patient-s))]))
+
+(defn- watched-steps
+  "What `n` steps of `host` answer one after the other, up to the first that
+   is not in time: each of those costs the whole limit, and one says it all."
+  [n host]
+  (reduce (fn [steps _]
+            (let [[_ in-time? :as step] (watched-step host)]
+              (cond-> (conj steps step) (not in-time?) reduced)))
+          [] (range n)))
 
 (deftest a-host-that-ends-at-once-is-never-taken-for-a-late-one
+  ;; A script that loses this race loses it in 2 to 20 of 100 steps, so these
+  ;; 440 miss it less than once in 7000 runs.
   (doseq [[host code] {"/nope/cljw" 127, "true" 0}]
-    (is (= {[code true] 40} (frequencies (repeatedly 40 #(watched-step host 8)))) host))
+    (is (= {[code true] 40} (frequencies (watched-steps 40 host))) host))
   (testing "nor waited for, when many end at the same time"
-    (let [steps (doall (for [_ (range 12)] (future (doall (repeatedly 60 #(watched-step "true" 8))))))]
-      (is (= {[0 true] 720} (frequencies (mapcat deref steps)))))))
+    (let [steps (doall (for [_ (range 12)] (future (watched-steps 30 "true"))))]
+      (is (= {[0 true] 360} (frequencies (mapcat deref steps)))))))
 
 (deftest a-step-that-is-told-to-stop-leaves-no-directory-and-no-host
   (let [dir  (io/file (System/getProperty "java.io.tmpdir") (str "autonomous-stopped-" (random-uuid)))
