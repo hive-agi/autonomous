@@ -227,7 +227,8 @@ jobs:
         run: bb test-sdk
 
   # example/protocol-go, on the oldest Go its go.mod names: its own tests, then
-  # its conformance kit judged by `autonomous conformance`.
+  # its conformance kit judged by `autonomous conformance`. The levels are named,
+  # because one that is not and is missing counts as unsupported, not as failed.
   protocol-go:
     name: Protocol example (Go)
     runs-on: ubuntu-latest
@@ -256,4 +257,5 @@ jobs:
           (cd example/protocol-go && go build -o "$RUNNER_TEMP/protocol-go" .)
           "$RUNNER_TEMP/protocol-go" -kit -addr 127.0.0.1:3000 &
           curl --silent --output /dev/null --retry 30 --retry-delay 1 --retry-connrefused http://127.0.0.1:3000/autonomous
-          bb conformance --url http://127.0.0.1:3000/autonomous --token-env AUTONOMOUS_TOKEN
+          bb conformance --url http://127.0.0.1:3000/autonomous --token-env AUTONOMOUS_TOKEN \
+            --level core,resources,async,journal,lease,http
