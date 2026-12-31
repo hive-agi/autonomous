@@ -53,7 +53,7 @@ Examples and fixtures
 
 Any language
 - The autonomous protocol, version 1: one JSON request in, one JSON answer out, over HTTP or a websocket ([doc/protocol.md](doc/protocol.md)), with a JSON Schema of every message.
-- SDKs for JavaScript and Python, one file each, without dependencies in the core ([sdk/README.md](sdk/README.md)).
+- SDKs for JavaScript and Python, one file each, without dependencies; only dialing a bridge from Python needs `websockets` ([sdk/README.md](sdk/README.md)).
 - `autonomous conformance` (`bb conformance`) judges a runtime in any language through `--url`, `--ws` or `--port`.
 - The bridge calls an app at `--url`, with a bearer token from `--token-env`. `autonomous.ring.protocol` serves that endpoint from Ring.
 - `autonomous.protobuf`: a protobuf service's unary methods as agent tools ([doc/protobuf.md](doc/protobuf.md)).
